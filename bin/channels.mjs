@@ -25,6 +25,7 @@
 //   channels rename-task <session> <new-name>   renames the session in Claude Code too, as `claude agents` does
 //   channels move-task <session> <channel>   moves a task to another channel with its record whole (dismissed or not)
 //   channels dismiss <session> [--by <who>]
+//   channels terminal <session> [--json]     a Claude Code task's hidden terminal, started again if it has stopped
 //   channels listen <channel> [--once]        what the chat runs beside itself; by hand, for a look at what it would do
 //   channels pending <channel> [--hook]       events waiting for the chat's next message; --hook is the chat's own hook
 //   channels chat <channel> --bg [--json]     make sure the chat runs, in a herdr-core terminal; prints that terminal
@@ -368,6 +369,9 @@ export function defaultDeps(home = homedir()) {
     // The channel feed (bin/feed.mjs): whether Claude Code's managed settings approve it. CHANNELS_FEED_POLICY points
     // at another managed-settings folder, for tests.
     feedApproved: () => feedApproved(process.env.CHANNELS_FEED_POLICY || undefined),
+    // How Claude Code tasks run (bin/harness/claude-terminal.mjs): "bg" (background sessions) or "terminal" (hidden
+    // Herdr terminals); unset, as this Mac can (the plugin approved: bg; else terminal).
+    taskMode: process.env.CHANNELS_TASKS || null,
     // How long a send waits for the feed to take a message (CHANNELS_FEED_WAIT_MS, for tests).
     ...(process.env.CHANNELS_FEED_WAIT_MS ? { feedWait: { pushMs: Number(process.env.CHANNELS_FEED_WAIT_MS), pollMs: 20 } } : {}),
   };
@@ -448,13 +452,16 @@ function taskRow(t, sessionId, name, remote = null) {
     dismissed: Boolean(t.dismissed_at), dismissed_at: t.dismissed_at ?? null, dismissed_by: t.dismissed_by ?? null,
     superseded_by: t.superseded_by ?? null, copy_of: t.copy_of ?? null, named: t.named ?? null, unread: t.unread ?? null, asking: t.asking ?? null, wake: t.wake ?? null,
     gate: t.gate ?? null,
+    // A Claude Code task that runs in a hidden terminal of its own: that terminal's name (`channels terminal` starts it
+    // again when it has stopped). The panel shows that terminal.
+    terminal: t.terminal ?? null,
     remote_url: remote,
   };
 }
 
 // Channels in the user's order. A channel's position (1 is the top) counts the channels that aren't archived; an
 // archived channel has none. The herdr mod moves a channel with that number.
-export const FEATURES = ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task'];
+export const FEATURES = ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal'];
 
 // The harnesses this command can run tasks on, for the mod and the chat: each one's id, label, whether it is on here,
 // its version when installed, and what it offers (caps). Claude Code first.
@@ -646,9 +653,12 @@ async function start({ dir, deps, name, repo, title, model, mode = null, brief, 
   const cwd = repo ? join(deps.projects, repo) : deps.projects;
   if (!existsSync(cwd)) fail(`The projects folder ${cwd} doesn't exist. Make it, or set CHANNELS_PROJECTS.`);
   const label = cut(oneLine(title || brief || 'New session'), 60);
-  const made = empty ? await h.startEmpty({ deps, cwd, name: label, model, mode }) : await h.start({ deps, cwd, brief, name: label, model, mode });
+  const made = empty ? await h.startEmpty({ deps, dir, cwd, name: label, model, mode }) : await h.start({ deps, dir, cwd, brief, name: label, model, mode });
   const task = {
     machine: LOCAL, session_id: made.session_id, job: made.job, ...(h.id === DEFAULT_HARNESS ? {} : { harness: h.id, [h.id]: made[h.id] ?? null }),
+    // A Claude Code task in a hidden terminal of its own (bin/harness/claude-terminal.mjs): the terminal's name, and
+    // how it was started, so a stopped one starts again the same way.
+    ...(made.terminal ? { terminal: made.terminal, launch: made.launch ?? null } : {}),
     name: label, repo: repo ?? null, folder: cwd,
     added_at: new Date().toISOString(), how: 'started', dismissed_at: null, dismissed_by: null, told: null, asked: empty ? null : chatAsked('start', brief),
     ...(wake ? { wake: registration(wake, 'you started it with --wake-on') } : {}),
@@ -1108,9 +1118,19 @@ function otherHarness(dir, ref) {
   return { ...f, h };
 }
 
-async function sessionFacts(deps, ref) {
+async function sessionFacts(deps, ref, dir = null) {
   const { id } = parseSessionRef(ref);
-  return claude.facts({ deps, id, machine: LOCAL });
+  return claude.facts({ deps, id, machine: LOCAL, terminal: Boolean(dir && terminalTaskOf(dir, id)) });
+}
+
+// The task that runs in a hidden terminal of its own (bin/harness/claude-terminal.mjs) for a session id (or the start
+// of one), with its channel: { task, channel } or null.
+function terminalTaskOf(dir, id) {
+  for (const c of readStore(dir).channels) {
+    const t = c.tasks.find((x) => x.machine === LOCAL && x.terminal && x.session_id && (x.session_id === id || (id.length >= 6 && x.session_id.startsWith(id))));
+    if (t) return { task: t, channel: c.name };
+  }
+  return null;
 }
 
 // A cloud task, read from the sessions list (fetched now if the last one is older than a poll): its state, its
@@ -1135,7 +1155,7 @@ async function read({ dir, deps, ref, limit }) {
   const r = parseSessionRef(ref);
   if (r.machine === CLOUD_MACHINE) return readCloud({ dir, deps, id: r.id });
   const other = otherHarness(dir, ref);
-  const out = other ? await other.h.read({ deps, task: other.task, machine: LOCAL, limit }) : await claude.read({ deps, id: r.id, machine: LOCAL, limit });
+  const out = other ? await other.h.read({ deps, task: other.task, machine: LOCAL, limit }) : await claude.read({ deps, id: r.id, machine: LOCAL, limit, terminal: Boolean(terminalTaskOf(dir, r.id)) });
   out.summary.project = projectOf(deps.projects, out.summary.folder);
   // The prompt its hook holds, which the chat can answer (bin/prompts.mjs).
   if (!other && out.summary.state === 'waiting_on_user') {
@@ -1238,7 +1258,7 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   if (target.machine === CLOUD_MACHINE) return sendCloud({ dir, deps, id: target.id, text, wake, by });
   const other = otherHarness(dir, ref);
   if (other) return sendOther({ dir, deps, other, text, wake, by });
-  const f = await sessionFacts(deps, ref);
+  const f = await sessionFacts(deps, ref, dir);
   const { s, job } = f;
   const filed = taskOf(dir, s.session_id);
   const channel = filed?.channel ?? null;
@@ -1254,7 +1274,15 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   // into, stopped and resumed with the message, or copied; when the feed doesn't take it, nothing else is tried.
   const via = `${channel ? `#${channel}` : 'a channel'} ${by === 'user' ? 'panel' : 'chat'}`;
   let sent;
-  if (job?.job && jobHasFeed(deps.home, job.job) && (deps.feedApproved ? deps.feedApproved() : feedApproved())) {
+  // A task in a hidden terminal of its own has the feed as its development channel: the same, and a stopped one
+  // (its terminal gone) starts again in its terminal with no prompt, and the feed hands it the message as it starts.
+  const term = filed?.task?.terminal ? filed.task : null;
+  if (term) {
+    const wakeTask = f.live ? null : async () => { await claude.wakeTerminal({ deps, dir, task: term }); };
+    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, wake: wakeTask, ...(deps.feedWait ? { wait: deps.feedWait } : f.live ? {} : { wait: { pushMs: 60_000, pollMs: 500 } }) });
+    if (!pushed) fail(`${LOCAL}/${s.session_id}'s channel didn't take the message, so it wasn't delivered. Check it with \`channels read ${LOCAL}/${s.session_id}\` and send again.`);
+    sent = { delivered_as: 'channel_event', job: null, woken: !f.live };
+  } else if (job?.job && jobHasFeed(deps.home, job.job) && (deps.feedApproved ? deps.feedApproved() : feedApproved())) {
     const wakeTask = f.live ? null : async () => {
       const file = job.transcript && existsSync(job.transcript) ? job.transcript : findTranscript(deps.home, s.session_id);
       const cwd = [claude.transcriptCwd(file), job.cwd, s.cwd].find((d) => d && existsSync(d)) || deps.projects;
@@ -1310,6 +1338,17 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
     return { ...out, note: `${head} Filing the copy into #${channel} failed: ${err.message}` };
   }
   return { ...out, filed_in: channel, note: `${head} The copy is filed into #${channel} as "${task.name}" in its place, and the original task is marked superseded by it and resolved.${copyRemoteNote()}` };
+}
+
+// The hidden terminal a Claude Code task runs in, running: the one it runs in now, or, when it has stopped, a new one
+// on the same session (`claude --resume`, no prompt). What the panel shows when the task is opened.
+// Answers { terminal, address, started }.
+async function taskTerminal({ dir, deps, ref }) {
+  const { machine, id } = parseSessionRef(ref);
+  const hit = machine === LOCAL ? terminalTaskOf(dir, id) : null;
+  if (!hit) fail(`${ref} isn't a Claude Code task that runs in a terminal of its own.`);
+  const t = await claude.wakeTerminal({ deps, dir, task: hit.task });
+  return { terminal: t.terminal, address: t.address, started: !t.already };
 }
 
 // A message to a task on another harness (Codex): it never starts a copy. Its turn over, the message is its next turn
@@ -2954,7 +2993,7 @@ export function parseArgs(args) {
 
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
 
 async function routineCommand({ dir, deps, pos, opts }) {
@@ -3288,6 +3327,12 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat' });
       if (opts.json) console.log(JSON.stringify(r));
       else console.log(r.delivered_as === 'copy_started' ? r.note : `Sent to ${r.machine}/${r.id}. ${r.note}`);
+      return 0;
+    }
+    if (sub === 'terminal') {
+      if (pos.length !== 1) fail('channels terminal <session>');
+      const r = await taskTerminal({ dir, deps, ref: pos[0] });
+      console.log(opts.json ? JSON.stringify(r) : `${r.started ? 'Started' : 'Running'} in herdr-core terminal ${r.terminal} (${r.address}).`);
       return 0;
     }
     if (sub === 'archive') {

@@ -459,6 +459,7 @@ const showTasks = ({ remember: keep = true } = {}) => {
 async function openTask(task, where) {
   if (isCloud(task)) return openCloud(task, where);
   if (isOther(task)) return openOther(task, where);
+  if (task.terminal && has("task-terminal")) return openOwnTerminal(task, where);
   const machine = herdrMachine(task);
   if (machine === undefined) throw new Error(`${task.machine} can't be reached from this computer.`);
   let address = findTerm(task, machine);
@@ -476,6 +477,17 @@ async function openTask(task, where) {
     address = JSON.parse(r.stdout).address;
   }
   showInPanel(task, address, where);
+}
+
+// A Claude Code task that runs in a hidden terminal of its own (no background job: see bin/harness/claude-terminal.mjs):
+// the panel shows that very terminal, the session itself, not a view of it. One that has stopped is started again
+// there by `channels terminal`, on the same session.
+async function openOwnTerminal(task, where) {
+  const here = (address) => hereAddress(address);
+  const running = terminals().find((x) => x.name === task.terminal && x.state === "live" && (ON ? `${x.address}`.startsWith(`${ON}/`) : !`${x.address}`.includes("/")));
+  if (running) return showInPanel(task, running.address, where);
+  const r = JSON.parse(await store('channels terminal "$1" --json', [task.id], 90000));
+  showInPanel(task, here(r.address), where);
 }
 
 // A cloud task: `claude --cloud <id>` in a terminal in the panel, when that attaches for this account; else on
@@ -517,7 +529,7 @@ async function openOther(task, where) {
 // Claude Code). Codex: an empty thread in Codex's service, filed, then opened, so you type its first message there.
 async function freshSession(channel, harness) {
   const where = { channel: channels().find((c) => c.name === channel) ?? { name: channel } };
-  if (harness === "claude") {
+  if (harness === "claude" && !has("task-terminal")) {
     const out = await store(`cd "$1" && claude --bg${remoteOn() ? " --remote-control" : ""} 2>&1`, [PROJECTS], 60000);
     const job = out.match(/claude attach (\S+)/)?.[1] ?? null;
     if (!job) throw new Error(out.trim().split("\n").pop() || "claude --bg gave no session");
@@ -525,8 +537,10 @@ async function freshSession(channel, harness) {
     await store('channels file "$1" "$2" --name "$3" --folder "$4"', [channel, job, FRESH, PROJECTS]);
     return;
   }
+  // A command that has task terminals starts a Claude Code one itself: in a hidden terminal of its own, or as a
+  // background session where this Mac approves the channel plugin.
   const t = JSON.parse(await store('channels start "$1" --harness "$2" --empty --name "$3" --json', [channel, harness, FRESH], 90000));
-  await openTask({ ...t, id: `${t.machine}/${t.session_id}`, caps: { rename: true } }, where);
+  await openTask({ ...t, id: `${t.machine}/${t.session_id ?? `job:${t.job}`}`, caps: { rename: true } }, where);
 }
 
 // The panel follows the channel: it shows what this channel's panel showed last, a task (as if it

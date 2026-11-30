@@ -201,7 +201,8 @@ test('an empty Codex session (the panel\'s New Codex session) has a name and no 
   assert.equal(out.harness, 'codex');
   assert.equal(fake.threads.get(out.session_id).name, 'New session');
   assert.equal(fake.calls.filter((c) => c.method === 'turn/start').length, 0);
-  assert.match((await run(['start', 'site', '--empty'])).stderr, /Claude Code sessions with no brief start from the tasks panel/);
+  // A Claude Code one starts in a hidden terminal of its own (none here: no herdr-core).
+  assert.match((await run(['start', 'site', '--empty'])).stderr, /herdr-core didn't start a terminal/);
 });
 
 test('with Codex tasks off, nothing calls Codex: start refuses, and filed tasks stay listed', async (t) => {

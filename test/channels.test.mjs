@@ -81,9 +81,22 @@ const FAKE_HC = (home) => `#!/usr/bin/env node
 const fs = require('fs'); const path = require('path');
 const home = ${JSON.stringify(home)};
 const args = process.argv.slice(2);
-if (args[0] === 'get') { process.stdout.write(JSON.stringify({ address: args[1], status: 'idle' })); process.exit(0); }
-if (args[0] === 'read') { const f = path.join(home, 'hc-screen'); process.stdout.write(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''); process.exit(0); }
-if (args[0] === 'keys') { fs.appendFileSync(path.join(home, 'hc-keys.jsonl'), JSON.stringify({ terminal: args[1], keys: args.slice(2) }) + '\\n'); process.exit(0); }
+// A task's hidden terminal (task-…) is live from its run until it is killed (hc-term-<name> holds its address).
+const termFile = (name) => path.join(home, 'hc-term-' + name);
+if (args[0] === 'get') {
+  if (/^task-/.test(args[1]) || /^tt/.test(args[1])) {
+    const name = /^tt/.test(args[1]) ? (fs.readdirSync(home).find((f) => f.startsWith('hc-term-') && fs.readFileSync(path.join(home, f), 'utf8') === args[1]) || '').slice(8) : args[1];
+    if (name && fs.existsSync(termFile(name))) { process.stdout.write(JSON.stringify({ address: fs.readFileSync(termFile(name), 'utf8'), name, state: 'live', status: 'idle' })); process.exit(0); }
+    process.stderr.write('no terminal ' + args[1] + '\\n'); process.exit(1);
+  }
+  process.stdout.write(JSON.stringify({ address: args[1], status: 'idle' })); process.exit(0);
+}
+// The screen: Claude Code's development-channel warning (hc-screen-warning) until a key answers it, else hc-screen.
+if (args[0] === 'read') {
+  const w = path.join(home, 'hc-screen-warning'); const f = path.join(home, 'hc-screen');
+  process.stdout.write(fs.existsSync(w) ? fs.readFileSync(w, 'utf8') : fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''); process.exit(0);
+}
+if (args[0] === 'keys') { fs.appendFileSync(path.join(home, 'hc-keys.jsonl'), JSON.stringify({ terminal: args[1], keys: args.slice(2) }) + '\\n'); fs.rmSync(path.join(home, 'hc-screen-warning'), { force: true }); process.exit(0); }
 if (args[0] === 'send') {
   if (fs.existsSync(path.join(home, 'hc-fail'))) { process.stderr.write('the program is blocked\\n'); process.exit(3); }
   fs.appendFileSync(path.join(home, 'hc-sends.jsonl'), JSON.stringify({ terminal: args[1], text: args[2] }) + '\\n');
@@ -95,9 +108,22 @@ if (args[0] === 'send') {
 if (args[0] === 'run') {
   fs.appendFileSync(path.join(home, 'hc-runs.jsonl'), JSON.stringify({ args: args.slice(1) }) + '\\n');
   if (fs.existsSync(path.join(home, 'hc-run-fail'))) { process.stderr.write('herdr-core is not running\\n'); process.exit(4); }
+  // A task's hidden terminal: its claude comes up, writing its own record (a sleep stands in for its process).
+  const name = args[args.indexOf('--name') + 1];
+  if (/^task-/.test(name)) {
+    const n = fs.readdirSync(home).filter((f) => f.startsWith('hc-term-')).length + (fs.existsSync(path.join(home, 'term-pids')) ? fs.readFileSync(path.join(home, 'term-pids'), 'utf8').split('\\n').filter(Boolean).length : 0);
+    const address = 'tt' + n;
+    fs.writeFileSync(termFile(name), address);
+    const i = args.indexOf('--session-id') >= 0 ? args.indexOf('--session-id') : args.indexOf('--resume');
+    const pid = Number(require('child_process').spawnSync('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).stdout.trim());
+    fs.mkdirSync(path.join(home, '.claude', 'sessions'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude', 'sessions', 'term.json'), JSON.stringify({ pid, sessionId: args[i + 1], status: 'busy', kind: 'interactive', name: args[args.indexOf('-n') + 1] }));
+    fs.appendFileSync(path.join(home, 'term-pids'), pid + '\\n');
+    process.stdout.write(JSON.stringify({ address, name, state: 'live' })); process.exit(0);
+  }
   process.stdout.write(JSON.stringify({ address: 't9', name: args[args.indexOf('--name') + 1], state: 'live' })); process.exit(0);
 }
-if (args[0] === 'kill') { fs.appendFileSync(path.join(home, 'hc-kills.jsonl'), JSON.stringify({ terminal: args[1] }) + '\\n'); process.exit(0); }
+if (args[0] === 'kill') { for (const f of fs.readdirSync(home)) if (f.startsWith('hc-term-') && fs.readFileSync(path.join(home, f), 'utf8') === args[1]) fs.rmSync(path.join(home, f)); fs.appendFileSync(path.join(home, 'hc-kills.jsonl'), JSON.stringify({ terminal: args[1] }) + '\\n'); process.exit(0); }
 process.exit(2);
 `;
 
@@ -114,7 +140,7 @@ function setup(t) {
   const dir = join(home, 'store');
   const env = (extra = {}) => ({
     ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: projects, CHANNELS_MACHINE: HERE,
-    CHANNELS_CLAUDE: join(home, 'bin', 'claude'), CHANNELS_HC: join(home, 'bin', 'hc'), HC_TERMINAL_ID: '',
+    CHANNELS_CLAUDE: join(home, 'bin', 'claude'), CHANNELS_HC: join(home, 'bin', 'hc'), HC_TERMINAL_ID: '', CHANNELS_TASKS: 'bg',
     // As if run from inside a Claude Code session: these must not reach a task.
     CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CONFIG_DIR: join(home, '.claude'), ...extra,
   });
@@ -156,7 +182,7 @@ function setup(t) {
 
 test('an empty store lists no channels, and list --json says which machine answers', (t) => {
   const { ok, list } = setup(t);
-  assert.deepEqual(list(), { machine: HERE, features: ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' }, asked: null, behind: { channels: 0, claude: 0, restart: 0 }, chats: [] } });
+  assert.deepEqual(list(), { machine: HERE, features: ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' }, asked: null, behind: { channels: 0, claude: 0, restart: 0 }, chats: [] } });
   assert.match(ok([]), /No channels yet/);
 });
 
@@ -262,6 +288,116 @@ test('with the channel feed approved, start turns it on for the task, and send h
   assert.equal(others().length, before);
   assert.deepEqual(lines('hc-sends.jsonl'), []);
   assert.deepEqual(readdirSync(inbox), [], 'the message is taken back');
+});
+
+// Where the channel-messages plugin isn't approved (an org-managed Mac), a Claude Code task runs in a hidden Herdr
+// terminal of its own with the feed as a development channel (bin/harness/claude-terminal.mjs). Every message reaches
+// it through the feed, as one channel line, idle or mid-turn; a stopped one starts again in its terminal with no prompt.
+test('without the plugin approved, a task runs in a hidden terminal with the feed as a dev channel, and every send goes through the feed', async (t) => {
+  const { home, dir, projects, ok, run, lines, transcript, store, env } = setup(t);
+  t.after(() => { for (const pid of (existsSync(join(home, 'term-pids')) ? readFileSync(join(home, 'term-pids'), 'utf8') : '').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } } });
+  const policy = join(home, 'policy-none');
+  mkdirSync(policy, { recursive: true });
+  const extra = { CHANNELS_TASKS: '', CHANNELS_FEED_POLICY: policy };
+  const WARNING = ' WARNING: Loading development channels\n --dangerously-load-development-channels is for local channel development only.\n ❯ 1. I am using this for local development\n   2. Exit\n Enter to confirm · Esc to cancel\n';
+  writeFileSync(join(home, 'hc-screen-warning'), WARNING);
+  ok(['create', 'design']);
+  const out = ok(['start', 'design', '--repo', 'app', '--model', 'opus', 'Make', 'the', 'header', 'sticky'], undefined, extra);
+  const task = store().channels[0].tasks[0];
+  const sid = task.session_id;
+  assert.match(sid, /^[0-9a-f-]{36}$/);
+  assert.match(out, new RegExp(`^Started ${HERE}/${sid} in #design`));
+  assert.equal(task.job, null);
+  assert.equal(task.terminal, `task-${sid.replace(/-/g, '').slice(0, 12)}`);
+  assert.deepEqual(task.launch, { mode: 'auto', model: 'opus' });
+  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === '--bg'), [], 'not a background session');
+  // In the background (no tab), in the project, with the calling session's variables taken out, and the feed as its
+  // development channel; the brief after `--`.
+  const [launch] = lines('hc-runs.jsonl');
+  const a = launch.args;
+  assert.deepEqual(a.slice(0, a.indexOf('--name') + 2), ['--bg', '--json', '--no-parent', '--no-notify', '--rm', '--name', task.terminal]);
+  assert.equal(a[a.indexOf('--cwd') + 1], join(projects, 'app'));
+  const argv = a.slice(a.indexOf('--', a.indexOf('--cwd')) + 1);
+  assert.equal(argv[0], '/usr/bin/env');
+  assert.ok(argv.includes('CLAUDECODE') && argv.includes('CLAUDE_CODE_CHILD_SESSION'), 'the session variables are unset');
+  const claudeArgs = argv.slice(argv.indexOf(join(home, 'bin', 'claude')) + 1);
+  const mcp = JSON.parse(claudeArgs[claudeArgs.indexOf('--mcp-config') + 1]);
+  assert.deepEqual(claudeArgs, ['--session-id', sid, '-n', 'Make the header sticky', '--permission-mode', 'auto', '--model', 'opus', '--settings', '{"disableAgentView":true}',
+    '--mcp-config', claudeArgs[claudeArgs.indexOf('--mcp-config') + 1], '--dangerously-load-development-channels', 'server:channel', '--', 'Make the header sticky']);
+  assert.deepEqual(mcp.mcpServers.channel.args.slice(-1), ['feed']);
+  assert.equal(mcp.mcpServers.channel.env.CHANNELS_DIR, dir);
+  // Its development-channel warning was answered, as the chat's is.
+  assert.deepEqual(lines('hc-keys.jsonl'), [{ terminal: 'tt0', keys: ['enter'] }]);
+  // The panel finds its terminal in the list.
+  const listed = JSON.parse(ok(['list', '--json'])).channels[0].tasks[0];
+  assert.equal(listed.terminal, task.terminal);
+  assert.equal(listed.standing, 'working');
+
+  // A send, mid-turn and idle, from the chat and the panel: only through the feed, never typed or resumed.
+  const inbox = join(dir, 'feed', sid);
+  const pushed = [];
+  const send = async (words, more = {}) => {
+    const child = spawn(process.execPath, [cli, 'send', sid, ...words], { env: env({ ...extra, ...more }) });
+    let o = ''; let e = '';
+    child.stdout.on('data', (b) => { o += b; });
+    child.stderr.on('data', (b) => { e += b; });
+    const done = new Promise((r) => child.on('exit', r));
+    const feed = setInterval(() => {
+      for (const f of existsSync(inbox) ? readdirSync(inbox).filter((x) => x.endsWith('.json')) : []) {
+        pushed.push(JSON.parse(readFileSync(join(inbox, f), 'utf8')).content);
+        renameSync(join(inbox, f), join(inbox, f.replace(/\.json$/, '.pushed')));
+      }
+    }, 20);
+    const code = await done;
+    clearInterval(feed);
+    return { code, out: o, err: e };
+  };
+  let r = await send(['Use', 'blue']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /a channel event from the user via #design chat, one line in its view\./);
+  const rec = join(home, '.claude', 'sessions', 'term.json');
+  writeFileSync(rec, JSON.stringify({ ...JSON.parse(readFileSync(rec, 'utf8')), status: 'idle' }));
+  r = await send(['Use', 'green']);
+  assert.equal(r.code, 0, r.err);
+  r = await send(['--by', 'user', 'From', 'the', 'panel']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(pushed, ['#design chat · the user: Use blue', '#design chat · the user: Use green', '#design panel · the user: From the panel']);
+  assert.deepEqual(lines('hc-sends.jsonl'), [], 'never typed into its view');
+  assert.equal(lines('hc-runs.jsonl').length, 1, 'never started again while it runs');
+
+  // Its turn ended asking something: it waits on the user, as a background task's would.
+  transcript(sid, [{ type: 'user', message: { content: 'Make the header sticky' }, timestamp: '2026-11-30T10:00:00Z' },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Done with the header.\n\nShould it stay sticky on mobile too?' }] }, timestamp: '2026-11-30T10:01:00Z' },
+    { type: 'system', subtype: 'turn_duration', timestamp: '2026-11-30T10:01:01Z' }]);
+  let row = JSON.parse(ok(['list', '--json'])).channels[0].tasks[0];
+  assert.equal(row.state, 'blocked');
+  assert.equal(row.standing, 'needs');
+  const read = JSON.parse(ok(['read', sid, '--json']));
+  assert.equal(read.summary.waiting_on, 'Should it stay sticky on mobile too?');
+
+  // Stopped (Herdr quit, its terminal gone): started again in a hidden terminal on the same session with no prompt,
+  // with its name, mode and model, and the feed hands it the message as it starts.
+  for (const pid of readFileSync(join(home, 'term-pids'), 'utf8').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } }
+  rmSync(join(home, `hc-term-${task.terminal}`));
+  row = JSON.parse(ok(['list', '--json'])).channels[0].tasks[0];
+  assert.equal(row.standing, 'needs', 'a stopped task still shows what it asked');
+  writeFileSync(join(home, 'hc-screen-warning'), WARNING);
+  r = await send(['Yes,', 'mobile', 'too']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /it had stopped and was woken for it/);
+  const again = lines('hc-runs.jsonl')[1].args;
+  const againArgs = again.slice(again.indexOf(join(home, 'bin', 'claude')) + 1);
+  assert.deepEqual(againArgs.slice(0, 8), ['--resume', sid, '-n', 'Make the header sticky', '--permission-mode', 'auto', '--model', 'opus']);
+  assert.ok(!againArgs.includes('--'), 'no prompt: the message comes through the feed');
+  assert.ok(againArgs.includes('--dangerously-load-development-channels'));
+  assert.equal(pushed.at(-1), '#design chat · the user: Yes, mobile too');
+  assert.equal(lines('hc-keys.jsonl').length, 2, 'its warning was answered again');
+  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args.includes('--resume') || c.args[0] === 'stop'), []);
+
+  // The panel's terminal: the running one, found by name.
+  const shown = JSON.parse(ok(['terminal', sid, '--json'], undefined, extra));
+  assert.deepEqual(shown, { terminal: task.terminal, address: 'tt1', started: false });
+  assert.match(run(['terminal', 'ffffffff']).stderr, /isn't a Claude Code task that runs in a terminal of its own/);
 });
 
 test('start runs `claude --bg` in the projects folder or a project, without the calling session\'s variables, and records the task', (t) => {
