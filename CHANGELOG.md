@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [1.15.0](https://github.com/bensoutendijk/herdr-channels/compare/v1.14.2...v1.15.0) (2026-11-30)
+
+### Features
+
+* A new release shows within a minute, in one Herdr toast that says whether to click ([#67](https://github.com/bensoutendijk/herdr-channels/issues/67)) ([0ac8e26](https://github.com/bensoutendijk/herdr-channels/commit/0ac8e2690a6668d07696ced907fcec92c6bde30a))
+
 ## [1.14.2](https://github.com/bensoutendijk/herdr-channels/compare/v1.14.1...v1.14.2) (2026-11-30)
 
 ### Bug Fixes
