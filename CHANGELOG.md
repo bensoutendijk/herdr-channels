@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.4.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.3.0...v2.4.0) (2026-11-30)
+
+### Features
+
+* Answer a task's questions and permission prompts from the channel's chat ([#77](https://github.com/bensoutendijk/herdr-channels/issues/77)) ([7aaedb9](https://github.com/bensoutendijk/herdr-channels/commit/7aaedb96db3a59d25bd27cabbf1a070c071d622a))
+
 ## [2.3.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.2.0...v2.3.0) (2026-11-30)
 
 ### Features
