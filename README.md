@@ -287,9 +287,9 @@ Nothing is updated until the toast is clicked, and a chat is restarted by a clic
 update has finished. A toast closed by hand stays closed (an offer comes back when Herdr starts
 again).
 
-<img src="docs/toast-available.png" width="420" alt="Herdr's toast at the bottom right of the window: herdr-channels 1.0.1 is out. This Mac runs 1.0.0. Click to update.">
-<img src="docs/toast-updating.png" width="420" alt="The same toast while it installs: Updating herdr-channels to 1.0.1…, Installing. Nothing to do.">
-<img src="docs/toast-updated.png" width="420" alt="The same toast once it is done: Updated to 1.0.1, Every chat is up to date.">
+<img src="docs/toast-available.png" width="380" alt="Herdr's toast at the bottom right of the window: herdr-channels 1.0.1 is out. This Mac runs 1.0.0. Click to update.">
+<img src="docs/toast-updating.png" width="380" alt="The same toast while it installs: Updating herdr-channels to 1.0.1…, Installing. Nothing to do.">
+<img src="docs/toast-updated.png" width="380" alt="The same toast once it is done: Updated to 1.0.1, Restarted #general. #research restarts when its turn ends.">
 
 Update, or the same from a terminal:
 
