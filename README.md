@@ -370,6 +370,9 @@ lists the `refresh-all` feature.
 
 - **Chat.** Selecting a channel opens its chat in the main area. Ask the chat to start work and it
   creates a task with `channels start`, writing a brief that the task can follow on its own.
+  The chat acts rather than offering, and answers with Claude Code's built-in Concise output style;
+  its tasks run with the built-in Proactive style. Both are set for those sessions only, in their
+  `--settings`: your own sessions and settings files keep whatever style you chose.
   If the chat ends (`/exit`, a crash, or herdr-core losing it in an update or restart), it starts
   again in a few seconds on the same session, so its history is kept. A chat that stops within
   15 seconds of starting isn't started again on its own: the main area says why, and **Retry** (or
@@ -575,7 +578,8 @@ A registration skips the gate: it also brings the finish (or question) of a turn
 task's view, or one the judge would hold, and adds its `--why` to the notice.
 A registration is used up when it fires; `--wake-on none` cancels one. `--why` is shown in the
 wake message (for example, the words the user used to ask to be told). The chat registers when it
-is waiting on a task's answer in order to report back, or when you ask it to tell you about a task.
+judges it should hear about a task, for example when it waits on a task's answer to report back, or
+when you ask it to tell you about one.
 A message `send` delivers to a copy of the task carries the registration to the copy.
 
 An event identical to the last one recorded for its task is dropped at every level: no notice, no
@@ -1073,6 +1077,7 @@ channels routine run|on|off <channel> <name> [--by <who>] [--note <why>]
 channels routine runs <channel> [<name>] [--limit <n>] [--json]
 channels routine report <channel> <run-id> ok|failed [--note <text | ->]
 channels routine preview <schedule> [--json]
+channels routine help
 channels refresh [--auto] [--all] [--json]
 channels update [--check] [--bg] [--json]
 channels tick
@@ -1083,7 +1088,8 @@ minutes or `15m`, `2h` (up to 12 hours), and `0` means a run is done once it is 
 `channels start … --run <run-id>` ties the new task to a routine run (see [Routines](#routines)). `channels chat
 <channel> --bg` makes sure the chat runs in its herdr-core terminal and prints that terminal.
 `channels routine preview` shows a schedule in words with its next three runs, or what is wrong
-with it.
+with it. `channels routine help` prints the routine commands, schedules and options (the chat's
+prompt points there instead of repeating them).
 
 `channels refresh` restarts the idle chats that run an older herdr-channels build or an older Claude
 Code than is installed, on the same session, and says what it did; a chat in the middle of a turn is

@@ -133,7 +133,7 @@ Every one of these was checked in the code:
 | Send | `claude stop`, wait for the process, `claude --bg --resume <id> <text>`; a copy filed when Claude Code starts one | `send` |
 | Rename | Writes the job's `state.json` (`nameSource: "user"`) and reads it back | `renameJob`, `renameTask` |
 | Find a session | `claude agents --json --all`, jobs, transcripts | `findLocalSession`, `listAgents` |
-| The chat | `claude --session-id/--resume -n #<name> --append-system-prompt … --settings {…UserPromptSubmit hook…} --mcp-config <notices> --dangerously-load-development-channels` | `chatArgs`, `chatSettings`, `noticeArgs`, `chat` |
+| The chat | `claude --session-id/--resume -n #<name> --append-system-prompt … --settings {…outputStyle Concise, UserPromptSubmit hook…} --mcp-config <notices> --dangerously-load-development-channels` | `chatArgs`, `chatSettings`, `noticeArgs`, `chat` |
 | Notices | A Claude Code channel (MCP `notifications/claude/channel`), confirmed in the transcript, typed in after a minute | `noticeServer`, `settleNotices` |
 | Refresh | Idle from `~/.claude/sessions`, the Claude Code version, the `❯` prompt on screen, SIGTERM to `claude` | `updateStatus`, `promptDraft`, `restartChat` |
 | The chat's prompt | "You are one long-lived Claude Code session…" | `chatPrompt` |
@@ -421,8 +421,8 @@ from `channels capabilities --json` (§7) and offers what the task's harness has
 - **A channel's default for tasks.** `channels harness <channel> --tasks codex` (and in the channel's ···
   menu, "Tasks run on…"). A task started without `--harness` uses it; with none set, Claude Code.
 - **How the chat chooses.** The chat's prompt lists the installed harnesses and the channel's default. It starts
-  a task on the default unless the user asks for another ("have Codex do it"), or the brief clearly calls for
-  one the user has said they prefer. It says which it used when it reports starting the task.
+  a task on the default unless the user or the work calls for another ("have Codex do it"). It says which it
+  used when it reports starting the task.
 - **The chat's own harness.** `channels harness <channel> --chat codex`. Changing it starts a new chat session
   on the new harness; the old one stays in its harness's history and the channel's description carries over.
   The chat records its harness (`chat.harness`). Default: Claude Code.

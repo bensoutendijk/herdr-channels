@@ -242,15 +242,15 @@ test('the chat\'s prompt names its harness; neither speaks of cards; a Codex cha
     const claudeP = chatPrompt(root, 'site', { projects: '/p' });
     const codexP = chatPrompt(root, 'site', { projects: '/p', harness: 'codex' });
     assert.match(claudeP, /one long-lived Claude Code session/);
-    assert.match(claudeP, /The user answers tasks here/);
+    assert.match(claudeP, /the rest goes to the user/);
     assert.doesNotMatch(claudeP, /card|Tell chat/i);
     assert.match(claudeP, /<channel source="tasks"> event/);
     assert.match(codexP, /one long-lived Codex session/);
     assert.doesNotMatch(codexP, /card|<channel source=|Tell chat|Bash/i);
-    assert.match(codexP, /The user answers tasks here/);
-    assert.match(codexP, /a message opening with "\[task notice\]" \(sent by the channels listener, not typed by the user\)/);
-    assert.match(codexP, /outside the sandbox: ask for escalated permissions/);
-    assert.match(codexP, /`channels approve <session> allow\|deny` answers it too/);
+    assert.match(codexP, /the rest goes to the user/);
+    assert.match(codexP, /from the channels listener, never the user: notices \(a message opening with "\[task notice\]"\)/);
+    assert.match(codexP, /always outside the sandbox \(it writes outside this folder\): ask for escalated permissions/);
+    assert.match(codexP, /`channels approve <session> allow\|deny \[--note "<their words>"\]`: the user's yes or no to a permission prompt or Codex approval, never yours alone/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -503,6 +503,11 @@ export function withSettings(flags, extra) {
   }
   return out.length ? [...out, '--'] : [];
 }
+// Claude Code's built-in Proactive output style, for channel tasks only (through their --settings, never the user's
+// settings files): a task works from its brief without stopping to ask, as the chat that started it expects.
+export const TASK_STYLE = 'Proactive';
+// The --settings every Claude Code task starts with: its output style, and the PermissionRequest hook (bin/prompts.mjs).
+export const taskSettings = (deps) => ({ outputStyle: TASK_STYLE, ...(promptSettings(deps.bin) ?? {}) });
 export async function start({ deps, dir = null, cwd, brief, name, model = null, mode = null }) {
   checkStart({ mode });
   // A channel task runs the channel feed (bin/feed.mjs), so messages reach it as one-line events. Where this Mac's
@@ -514,7 +519,7 @@ export async function start({ deps, dir = null, cwd, brief, name, model = null, 
   const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
   const how = deps.taskMode === 'bg' || deps.taskMode === 'terminal' ? deps.taskMode : feed.length ? 'bg' : 'terminal';
   if (how === 'terminal' && dir && deps.hc) return startInTerminal({ deps, dir, cwd, brief, name, model, mode });
-  const flags = withSettings(feed, promptSettings(deps.bin));
+  const flags = withSettings(feed, taskSettings(deps));
   const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...(brief == null ? flags.filter((f) => f !== '--') : [...flags, brief])];
   const r = await deps.run(deps.claude, args, { cwd, env: cleanEnv(), timeout: 90_000 });
   const said = `${r.out}\n${r.err}`;
@@ -546,8 +551,8 @@ async function startInTerminal({ deps, dir, cwd, brief, name, model, mode }) {
   }
 }
 
-// Settings a task's terminal session starts with beside its own (the hooks a background task gets, say).
-const termSettings = (deps) => promptSettings(deps.bin) ?? {};
+// Settings a task's terminal session starts with beside its own: the same as a background task's.
+const termSettings = (deps) => taskSettings(deps);
 
 // Starts a task's hidden terminal again on its own session (`claude --resume`, no prompt: the feed hands it what
 // waits for it), with the flags it started with: its name, permission mode and model, and Remote Control as this

@@ -355,10 +355,13 @@ test('run now sends the prompt at once, marked as run now, and leaves the schedu
   assert.equal(lines('hc-runs.jsonl').length, 1);
 });
 
-test('the chat prompt tells the chat how to set up a routine when the user asks', async () => {
+test('the chat prompt tells the chat how to set up a routine when the user asks, and points to routine help for the rest', async (t) => {
+  const { ok } = setup(t);
+  const R = await import('../bin/routines.mjs');
   const { chatPrompt } = await import('../bin/channels.mjs');
   const p = chatPrompt(mkdtempSync(join(tmpdir(), 'routines-p-')), 'general', { projects: '/p' });
-  for (const s of ['channels routine add general <name> --schedule', '"weekdays 09:00"', 'cron 0 9 * * 1-5', '[routine <name> · scheduled <time> · run <id>]', 'channels routine run general <name>', 'local time']) assert.ok(p.includes(s), s);
+  for (const s of ['channels routine add general <name> --schedule', '"weekdays 09:00"', 'cron 0 9 * * 1-5', '[routine <name> · scheduled <time> · run <id>]', 'channels routine help', 'local time']) assert.ok(p.includes(s), s);
+  assert.equal(ok(['routine', 'help']), `${R.routineUsage()}\n`);
 });
 
 // ---------- the shared engine (bin/routines.mjs) and its fixes ----------
@@ -436,7 +439,7 @@ test('the routine words name who, where and which command a backend passes in', 
   const R = await import('../bin/routines.mjs');
   const words = { who: 'Sam', where: 'server', cli: 'hub channels' };
   const p = R.promptText({ name: 'general', ...words });
-  for (const s of ['hub channels routine add general <name>', 'set up by Sam', "server's local time", 'hub channels routine run general <name>', 'skipped, not stacked']) assert.ok(p.includes(s), s);
+  for (const s of ['hub channels routine add general <name>', 'set up by Sam', "server's local time", 'hub channels routine help', 'timer on server']) assert.ok(p.includes(s), s);
   assert.doesNotMatch(p, /this Mac|the user/);
   const text = R.routineText({ channel: 'general', routine: { name: 'x', prompt: 'P', schedule: 'daily 09:00' }, slot: at(2026, 11, 23, 9), now: at(2026, 11, 23, 10, 40), ...words });
   assert.match(text, /timer on server, not typed by Sam just now/);
@@ -579,21 +582,20 @@ test('a fired run states the real weekday and time, and asks for the outcome fir
   assert.doesNotMatch(manual, /say so in that one line and stop/);
 });
 
-test('the chat prompt teaches rounding, one-offs, --dry-run, passing the block on, and reading why a run didn\'t happen', async () => {
+test('the chat prompt teaches rounding, one-offs, passing the block on, and where to read why a run didn\'t happen', async () => {
   const R = await import('../bin/routines.mjs');
   const p = R.promptText({ name: 'general', who: 'Sam', where: 'server', cli: 'hub channels' });
   for (const s of [
-    'pick the nearest schedule that does, and say what you chose',
-    'a day matching either one runs',
+    'pick the nearest and say so',
     'Then remove this routine: hub channels routine rm general <name>',
     '--catchup 1d',
-    'headed "Would set up:"',
-    'Pass it on to Sam as it is',
+    'Pass the confirmation it prints on as it is',
+    'the way its "For you" lines say',
     'hub channels routine list general --json',
-    'queued (', 'delivered (', 'missed (', 'dropped (', 'skipped (', 'enabled (false: switched off',
-    'one plain line with the outcome first',
+    'hub channels routine runs general --json',
   ]) assert.ok(p.includes(s), s);
   assert.doesNotMatch(p, /this Mac|the user/);
+  assert.ok(p.split(/\s+/).length < 200, 'short: routine help and each run\'s own message carry the rest');
 });
 
 // ---------- the run ledger's seams: run ids, entries as data, one status, why a run waits, who asked ----------
@@ -913,6 +915,7 @@ test('routine list leads with the stale timer, and the chat prompt teaches repor
   const out = { timer: { last_tick_at: new Date(at(2026, 11, 23, 10, 42)).toISOString(), stale: true, hint: 'launchctl kickstart -k gui/$(id -u)/x' }, channels: [{ name: 'g', queued: 0, routines: [{ name: 'a', enabled: true, label: 'L', catchup_min: 60, next_at: null, prompt: 'P', status: { words: 'Never run' } }] }] };
   assert.match(R.listText(out), /^The timer hasn't run since Mon Nov 23, 10:42, so routines won't come due\. Start it again: launchctl kickstart/);
   assert.doesNotMatch(R.listText({ ...out, timer: { ...out.timer, stale: false } }), /timer/);
-  const p = R.promptText({ name: 'general' });
-  for (const s of ['channels routine report general <run id> ok --note', '--run <run id>', 'channels routine runs general [<routine>] --json', 'failing', 'overdue', '--note "<why>"']) assert.ok(p.includes(s), s);
+  // Reporting a run is the run message's own last line (reportLine), not the chat prompt's.
+  assert.match(R.reportLine({ channel: 'general', id: 'rt_1' }), /channels routine report general rt_1 ok --note "<one line>".*--run rt_1/);
+  assert.ok(R.promptText({ name: 'general' }).includes('channels routine runs general --json'));
 });

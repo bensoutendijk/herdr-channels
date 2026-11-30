@@ -76,7 +76,7 @@ const FRESH = "New session";
 // Remote Control: on when the installed `channels` has it on (install.mjs --remote-control), as `channels list`
 // says. Then a fresh session and an old session opened here also show at claude.ai/code.
 const remoteOn = () => shared(DATA)?.remote === true;
-const resumeSettings = () => ["--settings", JSON.stringify({ disableAgentView: true, ...(remoteOn() ? { remoteControlAtStartup: true } : {}) })];
+const resumeSettings = () => ["--settings", JSON.stringify({ disableAgentView: true, outputStyle: "Proactive", ...(remoteOn() ? { remoteControlAtStartup: true } : {}) })];
 // A task's claude.ai/code link opens in the browser with macOS `open`: only a link of that shape.
 const CLAUDE_AI = /^https:\/\/claude\.ai\/code\/session_[A-Za-z0-9]{8,64}$/;
 const remoteLink = (task) => (CLAUDE_AI.test(task?.remote_url ?? "") ? task.remote_url : null);

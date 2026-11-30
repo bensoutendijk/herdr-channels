@@ -301,7 +301,7 @@ test('list --json says whether claude --cloud attaches here, from the probe the 
 test('the chat is told about cloud tasks only when they are on', async () => {
   const was = process.env.CHANNELS_CLOUD;
   process.env.CHANNELS_CLOUD = '1';
-  assert.match(ch.chatPrompt('/nonexistent', 'design'), /Cloud tasks are on for this Mac: `channels start design --cloud --repo <project>/);
+  assert.match(ch.chatPrompt('/nonexistent', 'design'), /Cloud tasks: `channels start design --cloud --repo <project>/);
   process.env.CHANNELS_CLOUD = '';
   assert.doesNotMatch(ch.chatPrompt('/nonexistent', 'design'), /--cloud/);
   process.env.CHANNELS_CLOUD = was ?? '';
