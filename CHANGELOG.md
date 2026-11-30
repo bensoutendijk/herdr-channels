@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.3.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.2.0...v2.3.0) (2026-11-30)
+
+### Features
+
+* A task with the channel feed gets messages only as its channel line ([#76](https://github.com/bensoutendijk/herdr-channels/issues/76)) ([e208fb2](https://github.com/bensoutendijk/herdr-channels/commit/e208fb23a413e7197c7d2fcd0aeb2b71e978df94))
+
 ## [2.2.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.1.0...v2.2.0) (2026-11-30)
 
 ### Features
