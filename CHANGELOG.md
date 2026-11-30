@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.6.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.5.0...v2.6.0) (2026-11-30)
+
+### Features
+
+* The channel chat acts instead of offering, on a shorter prompt, with Concise chats and Proactive tasks ([#73](https://github.com/bensoutendijk/herdr-channels/issues/73)) ([09e4eea](https://github.com/bensoutendijk/herdr-channels/commit/09e4eeaf6f79c256ae72ef262982615fe928d6d4))
+
 ## [2.5.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.4.0...v2.5.0) (2026-11-30)
 
 ### Features
