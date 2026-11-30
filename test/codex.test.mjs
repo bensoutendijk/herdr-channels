@@ -112,9 +112,9 @@ test('a question is a "needs you" notice and a waiting mark in the panel; the an
 test('an approval rides along and marks the task waiting; approve answers it from outside, and the task goes on', async (t) => {
   const { ok, run, store, fake } = await setup(t);
   const ref = refOf(await ok(['start', 'site', '--harness', 'codex', '--name', 'Check the link', 'APPROVE a curl']));
-  assert.match(await ok(['listen', 'site', '--once']), /Rides along with the chat's next message:\n- task "Check the link" .* it shows a prompt; it waits on: Run: curl -sI https:\/\/example\.com \(Check the link works\)/);
-  const entry = store().channels[0].inbox[0];
-  assert.deepEqual({ kind: entry.kind, state: entry.state, label: entry.label, card: entry.card }, { kind: 'waits', state: 'approval', label: 'Codex', card: undefined });
+  assert.match(await ok(['listen', 'site', '--once']), /Tells the chat, in one line[^\n]*:\nTask "Check the link" .* needs you: Run: curl -sI https:\/\/example\.com \(Check the link works\)/);
+  assert.equal(store().channels[0].notices.length, 1);
+  assert.deepEqual(store().channels[0].inbox, []);
   assert.equal(store().channels[0].tasks[0].asking.state, 'approval');
   assert.match((await run(['send', ref, 'hello'])).stderr, /is waiting on an approval: answer it first/);
   assert.match(await ok(['read', ref]), /Answer it with: channels approve testmac\/.* allow\|deny/);
@@ -201,7 +201,8 @@ test('an empty Codex session (the panel\'s New Codex session) has a name and no 
   assert.equal(out.harness, 'codex');
   assert.equal(fake.threads.get(out.session_id).name, 'New session');
   assert.equal(fake.calls.filter((c) => c.method === 'turn/start').length, 0);
-  assert.match((await run(['start', 'site', '--empty'])).stderr, /Claude Code sessions with no brief start from the tasks panel/);
+  // A Claude Code one starts in a hidden terminal of its own (none here: no herdr-core).
+  assert.match((await run(['start', 'site', '--empty'])).stderr, /herdr-core didn't start a terminal/);
 });
 
 test('with Codex tasks off, nothing calls Codex: start refuses, and filed tasks stay listed', async (t) => {

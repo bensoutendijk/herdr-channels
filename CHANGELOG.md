@@ -2,6 +2,36 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.5.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.4.0...v2.5.0) (2026-11-30)
+
+### Features
+
+* Claude Code tasks run in hidden Herdr terminals, so messages reach them as one channel line on a managed Mac ([#78](https://github.com/bensoutendijk/herdr-channels/issues/78)) ([fa5b790](https://github.com/bensoutendijk/herdr-channels/commit/fa5b7907efeb8c1d8d5ca1642d5525d4d187ffd0))
+
+## [2.4.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.3.0...v2.4.0) (2026-11-30)
+
+### Features
+
+* Answer a task's questions and permission prompts from the channel's chat ([#77](https://github.com/bensoutendijk/herdr-channels/issues/77)) ([7aaedb9](https://github.com/bensoutendijk/herdr-channels/commit/7aaedb96db3a59d25bd27cabbf1a070c071d622a))
+
+## [2.3.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.2.0...v2.3.0) (2026-11-30)
+
+### Features
+
+* A task with the channel feed gets messages only as its channel line ([#76](https://github.com/bensoutendijk/herdr-channels/issues/76)) ([e208fb2](https://github.com/bensoutendijk/herdr-channels/commit/e208fb23a413e7197c7d2fcd0aeb2b71e978df94))
+
+## [2.2.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.1.0...v2.2.0) (2026-11-30)
+
+### Features
+
+* A message from the chat or panel reaches a running task as one channel event ([#75](https://github.com/bensoutendijk/herdr-channels/issues/75)) ([5b7015f](https://github.com/bensoutendijk/herdr-channels/commit/5b7015f26493f9356af585ff6da63832816b3c7b)), closes [#design](https://github.com/bensoutendijk/herdr-channels/issues/design)
+
+## [2.1.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.0.3...v2.1.0) (2026-11-30)
+
+### Features
+
+* The chat relays a task's outcome in a line or two, and fixes what you report by whatever route works ([#74](https://github.com/bensoutendijk/herdr-channels/issues/74)) ([480cdf6](https://github.com/bensoutendijk/herdr-channels/commit/480cdf6e4d237bdb37b02efcd5b6577f795e9f46))
+
 ## [2.0.3](https://github.com/bensoutendijk/herdr-channels/compare/v2.0.2...v2.0.3) (2026-11-30)
 
 ### Bug Fixes

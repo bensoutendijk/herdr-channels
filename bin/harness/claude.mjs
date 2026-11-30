@@ -9,6 +9,9 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { promptSettings } from '../prompts.mjs';
+import { feedFlags } from '../feed.mjs';
+import { launch as launchTerminal, newSessionId, runningTerm, termJobOf, termName } from './claude-terminal.mjs';
 
 // A refusal the user can act on: bin/channels.mjs prints its message and exits 1, as for its own.
 export class HarnessError extends Error {
@@ -489,9 +492,35 @@ export async function installed({ dir, deps }) {
 export function checkStart({ mode = null } = {}) {
   if (mode != null && mode !== '' && !/^[A-Za-z]{1,32}$/.test(mode)) fail('--permission-mode is one of Claude Code\'s permission modes, such as "auto" or "default".');
 }
-export async function start({ deps, cwd, brief, name, model = null, mode = null }) {
+// Flags with `extra` settings merged into their --settings (or added as one), ending with `--` when there are any, so
+// a brief that starts with "-" isn't read as an option.
+export function withSettings(flags, extra) {
+  const out = [...flags];
+  if (extra) {
+    const at = out.indexOf('--settings');
+    if (at < 0) out.push('--settings', JSON.stringify(extra));
+    else out[at + 1] = JSON.stringify({ ...JSON.parse(out[at + 1]), ...extra });
+  }
+  return out.length ? [...out, '--'] : [];
+}
+// Claude Code's built-in Proactive output style, for channel tasks only (through their --settings, never the user's
+// settings files): a task works from its brief without stopping to ask, as the chat that started it expects.
+export const TASK_STYLE = 'Proactive';
+// The --settings every Claude Code task starts with: its output style, and the PermissionRequest hook (bin/prompts.mjs).
+export const taskSettings = (deps) => ({ outputStyle: TASK_STYLE, ...(promptSettings(deps.bin) ?? {}) });
+export async function start({ deps, dir = null, cwd, brief, name, model = null, mode = null }) {
   checkStart({ mode });
-  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), brief];
+  // A channel task runs the channel feed (bin/feed.mjs), so messages reach it as one-line events. Where this Mac's
+  // managed settings approve the channel-messages plugin, it is a background session with the plugin as its channel;
+  // elsewhere it runs in a hidden Herdr terminal with the feed as a development channel (bin/harness/claude-terminal.mjs).
+  // CHANNELS_TASKS (deps.taskMode) can say which: "bg" or "terminal". Either way it gets a PermissionRequest hook
+  // (bin/prompts.mjs), so its questions and permission prompts can be answered from the channel's chat. Claude Code
+  // keeps a background session's flags for every resume; their settings go in one --settings.
+  const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
+  const how = deps.taskMode === 'bg' || deps.taskMode === 'terminal' ? deps.taskMode : feed.length ? 'bg' : 'terminal';
+  if (how === 'terminal' && dir && deps.hc) return startInTerminal({ deps, dir, cwd, brief, name, model, mode });
+  const flags = withSettings(feed, taskSettings(deps));
+  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...(brief == null ? flags.filter((f) => f !== '--') : [...flags, brief])];
   const r = await deps.run(deps.claude, args, { cwd, env: cleanEnv(), timeout: 90_000 });
   const said = `${r.out}\n${r.err}`;
   const job = (/backgrounded · (\S+)/.exec(said) || /claude attach (\S+)/.exec(said) || [])[1];
@@ -504,6 +533,49 @@ export async function start({ deps, cwd, brief, name, model = null, mode = null 
   }
   return { session_id: sessionId, job };
 }
+
+// A session with no brief (the panel's New session): you type its first message in the panel.
+export const startEmpty = (o) => start({ ...o, brief: null });
+
+// A task in a hidden Herdr terminal of its own: a new session with the brief as its first message. Answers
+// { session_id, job: null, terminal }: the store keeps the terminal's name, and how it was started (`launch`), so a
+// stopped one starts again the same way.
+async function startInTerminal({ deps, dir, cwd, brief, name, model, mode }) {
+  const sessionId = newSessionId();
+  const remote = remoteOn();
+  try {
+    const t = await launchTerminal({ deps, dir, cwd, sessionId, claudeBin: onPath(deps.claude) ?? deps.claude, name, mode, model, remote, settings: termSettings(deps), brief, readLive });
+    return { session_id: sessionId, job: null, terminal: t.terminal, launch: { mode: mode ?? null, model: model ?? null } };
+  } catch (err) {
+    fail(`Claude Code didn't start a session in ${cwd}: ${err.message}`);
+  }
+}
+
+// Settings a task's terminal session starts with beside its own: the same as a background task's.
+const termSettings = (deps) => taskSettings(deps);
+
+// Starts a task's hidden terminal again on its own session (`claude --resume`, no prompt: the feed hands it what
+// waits for it), with the flags it started with: its name, permission mode and model, and Remote Control as this
+// Mac has it now. A terminal that still runs it is left as it is. Answers { terminal, address, already? }.
+export async function wakeTerminal({ deps, dir, task, cwd }) {
+  const sessionId = task.session_id;
+  const live = readLive(deps.home).get(sessionId) ?? null;
+  const file = findTranscript(deps.home, sessionId);
+  const where = [cwd, transcriptCwd(file), live?.cwd, task.folder].find((d) => d && existsSync(d)) || deps.projects;
+  const name = task.name || transcriptTitle(deps.home, sessionId) || 'Task';
+  try {
+    return await launchTerminal({ deps, dir, cwd: where, sessionId, claudeBin: onPath(deps.claude) ?? deps.claude, resume: true, name, mode: task.launch?.mode ?? null, model: task.launch?.model ?? null, remote: remoteOn(), settings: termSettings(deps), readLive });
+  } catch (err) {
+    fail(`${task.machine}/${sessionId} didn't start again in its terminal: ${err.message}`);
+  }
+}
+
+// The task's terminal, running: { address } or null.
+export const taskTerminal = (deps, task) => runningTerm(deps, task.session_id);
+export { termName };
+
+// The job-like record of a session that runs in a terminal (claude-terminal.mjs, termJob), for the looks below.
+export const terminalJob = (home, sessionId, live) => termJobOf({ home, sessionId, live, findTranscript, turnEnd, parseTranscript });
 
 // One cheap look at every session, for the looks that follow (look, row): the jobs and the running processes.
 export function scan({ deps }) {
@@ -540,8 +612,8 @@ export function keptName(t, job) {
 export function look(sc, t) {
   const { home, jobs, live } = sc;
   const sid = sessionIdOf(home, t);
-  const job = sid ? jobs.get(sid) ?? null : null;
   const l = sid ? live.get(sid) ?? null : null;
+  const job = sid ? jobs.get(sid) ?? (t.terminal ? terminalJob(home, sid, l) : null) : null;
   const st = sessionState(home, sid, { live: l, job });
   const kind = st.state === 'done' || st.state === 'failed' ? 'done' : st.state === 'waiting_on_user' || st.state === 'blocked' ? 'needs' : null;
   let work = job?.work ?? 0;
@@ -590,8 +662,8 @@ export const standingOf = (st) => (!st ? null : st.state === 'waiting_on_user' |
 function standingRow(sc, t, sid, local) {
   const none = { standing: null, state: null, doing: null, ended_at: null, background: null, stale: false, since: null };
   if (t.machine !== local || t.dismissed_at || !sid) return none;
-  const job = sc.jobs.get(sid) ?? null;
   const l = sc.live.get(sid) ?? null;
+  const job = sc.jobs.get(sid) ?? (t.terminal ? terminalJob(sc.home, sid, l) : null);
   if (!job && !l) return none; // not a background session, or its records are gone: the store's word stands
   const st = sessionState(sc.home, sid, { live: l, job });
   return { standing: standingOf(st), state: st.state, doing: st.doing ?? null, ended_at: st.ended_at ?? null, background: st.background ?? null, stale: Boolean(st.stale), since: st.since ?? null };
@@ -624,6 +696,8 @@ export async function find({ deps, id, machine }) {
     const was = byId.get(a.sessionId) ?? { session_id: a.sessionId, job: null, name: '', cwd: null };
     byId.set(a.sessionId, { ...was, job: was.job ?? (a.kind === 'background' ? a.id ?? null : null), name: was.name || a.name || '', cwd: was.cwd || a.cwd || null });
   }
+  // A running session that isn't a background job (a task in a terminal of its own), from its process's record.
+  for (const [sessionId, l] of readLive(deps.home)) if (!byId.has(sessionId)) byId.set(sessionId, { session_id: sessionId, job: null, name: l.nameSource === 'derived' ? '' : l.name || '', cwd: l.cwd || null });
   const want = id.toLowerCase();
   const all = [...byId.values()];
   let hits = all.filter((s) => s.session_id.toLowerCase() === want || s.job?.toLowerCase() === want);
@@ -639,21 +713,22 @@ export async function find({ deps, id, machine }) {
 }
 
 // A session found by `find`, with where it stands: { s, job, live, st }.
-export async function facts({ deps, id, machine }) {
+// `terminal`: the session is a task that runs in a terminal of its own (no job), so its record is made (terminalJob).
+export async function facts({ deps, id, machine, terminal = false }) {
   const s = await find({ deps, id, machine });
-  const job = readJobs(deps.home).get(s.session_id) ?? null;
   const l = readLive(deps.home).get(s.session_id) ?? null;
+  const job = readJobs(deps.home).get(s.session_id) ?? (terminal ? terminalJob(deps.home, s.session_id, l) : null);
   return { s, job, live: l, st: sessionState(deps.home, s.session_id, { live: l, job }) };
 }
 
 // A session's state and its latest messages, as `channels read` shows them: { summary, messages, more }. The
 // summary's project is filled in by the caller, which knows the projects folder.
-export async function read({ deps, id, machine, limit }) {
-  const { s, job, live, st } = await facts({ deps, id, machine });
+export async function read({ deps, id, machine, limit, terminal = false }) {
+  const { s, job, live, st } = await facts({ deps, id, machine, terminal });
   const t = readTranscript(deps.home, s.session_id, job?.transcript);
   const summary = {
     id: s.session_id, machine, job: s.job, title: job?.name || live?.name || t?.title || s.name || '', state: st.state, doing: st.doing,
-    project: null, folder: s.cwd, waiting_on: st.state === 'waiting_on_user' ? (live?.waitingFor || 'a prompt') : st.state === 'blocked' ? st.doing : null,
+    project: null, folder: s.cwd, waiting_on: st.state === 'waiting_on_user' ? ((job?.state === 'working' && job.needs) || live?.waitingFor || 'a prompt') : st.state === 'blocked' ? st.doing : null,
     ended_at: st.ended_at ?? null, background: st.background ?? null, stale: Boolean(st.stale), since: st.since ?? null,
     result: job?.result ?? null, last_agent_message: t?.last?.text ?? null,
     remote_url: remoteUrl(deps.home, { sessionId: s.session_id, job, live, file: job?.transcript }),
@@ -946,4 +1021,4 @@ export async function takeName(deps, job, sessionId, name) {
 // The harness's own rename: true when Claude Code holds the name (a background job), false when only the store can.
 export const rename = ({ deps, task, name }) => renameJob(deps, task.job, name);
 
-export default { id, label, caps, installed, checkStart, start, scan, look, startedSince, withLast, remote, row, find, facts, read, send, rename };
+export default { id, label, caps, installed, checkStart, start, startEmpty, scan, look, startedSince, withLast, remote, row, find, facts, read, send, rename };
