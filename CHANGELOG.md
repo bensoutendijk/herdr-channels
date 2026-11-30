@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [1.14.2](https://github.com/bensoutendijk/herdr-channels/compare/v1.14.1...v1.14.2) (2026-11-30)
+
+### Bug Fixes
+
+* Dead tasks stop showing as working, and idle tasks with a background command say so ([#66](https://github.com/bensoutendijk/herdr-channels/issues/66)) ([86589de](https://github.com/bensoutendijk/herdr-channels/commit/86589deaf24e45bb7f9a8eca3e98a9768e0b3369)), closes [#65](https://github.com/bensoutendijk/herdr-channels/issues/65)
+
 ## [1.14.1](https://github.com/bensoutendijk/herdr-channels/compare/v1.14.0...v1.14.1) (2026-11-25)
 
 ### Bug Fixes
