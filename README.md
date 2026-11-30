@@ -4,7 +4,7 @@ A chat for each of your workstreams that plans the work, hands it to Claude Code
 running side by side, and tells you what came back. It runs in the [Herdr](https://herdr.dev) app on
 your Mac.
 
-![The channels layout in Herdr. Left, the channel list, where #website has a red dot on its icon because a task waits on you. Middle, the #website chat: one-line notices from the contributing and hero-headline tasks, each followed by the chat saying in a few lines what the task did and what is still open, and above the prompt a card where the Codex pricing-page task asks to run headless Chrome outside its sandbox, with Allow, Deny, Open and Dismiss. Right, the tasks panel: pricing-page under Needs input, and hero-headline, contributing and page-title ready for review](preview.png)
+![The channels layout in Herdr. Left, the channel list, where #website has a red dot on its icon because a task waits on you. Middle, the #website chat: a one-line notice that the contributing task finished, then the chat answering where each task stands: contributing and page-title done, hero-headline waiting on the user to pick a headline, pricing-page still running. Right, the tasks panel: hero-headline under Needs input, and pricing-page, page-title and contributing ready for review](preview.png)
 
 You talk to a channel's chat. It writes a brief for each piece of work and starts a task for it: a
 whole Claude Code or Codex session of its own. You keep talking while the tasks run. When one
