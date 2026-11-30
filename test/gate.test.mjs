@@ -28,8 +28,9 @@ test('clock times and quiet hours, across midnight', () => {
 test('the rules, in order: registration, prompts, the user\'s turn, looking, the panel, failure, asking, quiet, presets, the judge', () => {
   const d = (e) => G.decide({ kind: 'done', who: 'chat', ...e }).do;
   assert.equal(d({ reg: true, who: 'user' }), 'wake', 'a registration fires whoever started the turn');
-  assert.equal(d({ kind: 'prompt' }), 'ride');
-  assert.equal(d({ kind: 'prompt', who: 'legacy' }), 'ride');
+  assert.equal(d({ kind: 'prompt' }), 'wake');
+  assert.equal(d({ kind: 'prompt', who: 'legacy' }), 'wake');
+  assert.equal(d({ kind: 'prompt', viewing: true }), 'quiet', 'you were looking');
   assert.equal(d({ kind: 'prompt', who: 'user' }), 'quiet', 'you were there');
   assert.equal(d({ who: 'user' }), 'quiet');
   assert.equal(d({ who: 'user', failed: true }), 'quiet', 'you were there when it failed');

@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { promptSettings } from '../prompts.mjs';
 
 // A refusal the user can act on: bin/channels.mjs prints its message and exits 1, as for its own.
 export class HarnessError extends Error {
@@ -491,7 +492,10 @@ export function checkStart({ mode = null } = {}) {
 }
 export async function start({ deps, cwd, brief, name, model = null, mode = null }) {
   checkStart({ mode });
-  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), brief];
+  // A PermissionRequest hook (bin/prompts.mjs), so the task's questions and permission prompts can be answered from
+  // the channel's chat. Claude Code keeps the flag for every resume.
+  const hook = promptSettings(deps.bin);
+  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(hook ? ['--settings', JSON.stringify(hook)] : []), ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), brief];
   const r = await deps.run(deps.claude, args, { cwd, env: cleanEnv(), timeout: 90_000 });
   const said = `${r.out}\n${r.err}`;
   const job = (/backgrounded · (\S+)/.exec(said) || /claude attach (\S+)/.exec(said) || [])[1];
@@ -653,7 +657,7 @@ export async function read({ deps, id, machine, limit }) {
   const t = readTranscript(deps.home, s.session_id, job?.transcript);
   const summary = {
     id: s.session_id, machine, job: s.job, title: job?.name || live?.name || t?.title || s.name || '', state: st.state, doing: st.doing,
-    project: null, folder: s.cwd, waiting_on: st.state === 'waiting_on_user' ? (live?.waitingFor || 'a prompt') : st.state === 'blocked' ? st.doing : null,
+    project: null, folder: s.cwd, waiting_on: st.state === 'waiting_on_user' ? ((job?.state === 'working' && job.needs) || live?.waitingFor || 'a prompt') : st.state === 'blocked' ? st.doing : null,
     ended_at: st.ended_at ?? null, background: st.background ?? null, stale: Boolean(st.stale), since: st.since ?? null,
     result: job?.result ?? null, last_agent_message: t?.last?.text ?? null,
     remote_url: remoteUrl(deps.home, { sessionId: s.session_id, job, live, file: job?.transcript }),

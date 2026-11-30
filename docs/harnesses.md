@@ -47,8 +47,8 @@ Differences from §4, from the runs on 2026-11-24 (mock and a real model in `dev
 - **Switching back** to the other harness resumes that harness's earlier chat (`chat_was` in the store), rather than
   always starting a new one.
 - **Task cards**: none, as planned. In a Codex chat a waiting task shows in the panel and the sidebar's dot, a
-  question in a turn the chat asked for is a notice, and a prompt or approval rides along; the chat answers with
-  `channels send` or `channels approve` when told to.
+  question, prompt or approval in a turn the chat asked for is a notice; the chat answers with `channels send` or
+  `channels approve` when told to.
 
 It was checked on 2026-11-22 against Codex CLI 0.171.0 (the current release) and Claude Code 2.1.330, on macOS,
 in two rounds. The first ran Codex in a sandbox `HOME` against a small local stand-in for the OpenAI Responses API
@@ -384,8 +384,8 @@ A notice started as a turn runs any hooks the user has, like a typed message.
   followed by a short reply, so close to the Duet-style notice, but heavier. No quieter way into a Codex
   thread was found: `thread/inject_items` is quiet but starts no turn.
 - **Task cards.** Codex has no plugin surface above its prompt (its status-line extensions are experimental).
-  In a Codex chat, a task's question shows in the tasks panel and rides along with the next message; it can't
-  be answered from a card. The chat can still answer with `channels send` when the user says so.
+  In a Codex chat, a task's question shows in the tasks panel and reaches the chat as a notice; it can't be
+  answered from a card. The chat can still answer with `channels send` when the user says so.
 - **Remote Control's claude.ai link** for the chat. Codex has a remote control of its own (pairing its daemon
   with the Codex app), which is a different thing (§5).
 
