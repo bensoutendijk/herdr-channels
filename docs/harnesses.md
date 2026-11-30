@@ -421,8 +421,8 @@ from `channels capabilities --json` (§7) and offers what the task's harness has
 - **A channel's default for tasks.** `channels harness <channel> --tasks codex` (and in the channel's ···
   menu, "Tasks run on…"). A task started without `--harness` uses it; with none set, Claude Code.
 - **How the chat chooses.** The chat's prompt lists the installed harnesses and the channel's default. It starts
-  a task on the default unless the user asks for another ("have Codex do it"), or the brief clearly calls for
-  one the user has said they prefer. It says which it used when it reports starting the task.
+  a task on the default unless the user or the work calls for another ("have Codex do it"). It says which it
+  used when it reports starting the task.
 - **The chat's own harness.** `channels harness <channel> --chat codex`. Changing it starts a new chat session
   on the new harness; the old one stays in its harness's history and the channel's description carries over.
   The chat records its harness (`chat.harness`). Default: Claude Code.
