@@ -908,7 +908,7 @@ test('chat launches claude with the prompt, its own hook and its notices server;
   const settings = JSON.parse(launch.args[7]);
   assert.equal(settings.disableAgentView, true);
   assert.equal(settings.promptSuggestionEnabled, false, 'a suggestion would look like a draft to a refresh');
-  assert.equal(settings.tui, undefined, 'the layout is the user\'s own');
+  assert.equal(settings.tui, 'fullscreen', 'the layout a task runs in, so the prompt stays put while the chat scrolls');
   const [{ hooks: [h] }] = settings.hooks.UserPromptSubmit;
   assert.equal(h.type, 'command');
   assert.ok(h.command.includes(`pending '${c.id}' --hook`), h.command);
