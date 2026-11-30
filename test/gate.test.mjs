@@ -49,6 +49,10 @@ test('the rules, in order: registration, prompts, the user\'s turn, looking, the
   assert.equal(d({}), 'judge');
   assert.equal(d({ who: 'legacy' }), 'judge');
   assert.equal(d({ judge: false }), 'quiet', 'a resting judge: quiet');
+  // A turn found ended long after its process died (issue #65) is old news, even a failure; a registration still fires.
+  assert.equal(d({ late: true, failed: true }), 'quiet');
+  assert.equal(d({ late: true, kind: 'needs' }), 'quiet');
+  assert.equal(d({ late: true, reg: true }), 'wake');
 });
 
 test('the judge\'s prompt keeps every text in a data block nothing in it can close, and numbers the rules', () => {

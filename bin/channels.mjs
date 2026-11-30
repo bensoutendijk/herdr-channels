@@ -425,9 +425,12 @@ function showTask(scans, t, cache = null) {
   if (!h) return { ...taskRow(t, t.session_id ?? null, t.name || '', null), harness: harnessId(t) };
   const r = h.row(scans.get(h.id), t, { local: LOCAL });
   const row = taskRow(t, r.session_id, r.name, r.remote_url);
-  if (h.id === DEFAULT_HARNESS) return row;
+  // Where it stands, reconciled with what runs (issue #65): the panel groups it by `standing`, and shows an idle task
+  // whose background command still runs (`background`, since `ended_at`) as idle, not working.
+  const where = { standing: r.standing ?? null, state: r.state ?? null, doing: r.doing ?? null, ended_at: r.ended_at ?? null, background: r.background ?? null, stale: Boolean(r.stale), since: r.since ?? null };
+  if (h.id === DEFAULT_HARNESS) return { ...row, ...where };
   // A task on another harness says which, and where it stands (the mod reads Claude Code's own list for the rest).
-  return { ...row, harness: h.id, standing: r.standing ?? null, state: r.state ?? null, codex: t.codex ?? null, caps: capsOf(t) };
+  return { ...row, harness: h.id, ...where, codex: t.codex ?? null, caps: capsOf(t) };
 }
 
 function taskRow(t, sessionId, name, remote = null) {
@@ -1104,9 +1107,41 @@ async function read({ dir, deps, ref, limit }) {
 }
 
 const clock = (iso) => (typeof iso === 'string' ? iso.slice(0, 16).replace('T', ' ') : '');
+
+// How long ago a time was, in a few words ("4 days ago"), or '' when it isn't one.
+export function agoText(iso, nowMs = Date.now()) {
+  const t = Date.parse(iso ?? '');
+  if (!Number.isFinite(t)) return '';
+  const min = Math.max(0, Math.round((nowMs - t) / 60_000));
+  const say = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+  if (min < 1) return 'just now';
+  if (min < 60) return say(min, 'minute');
+  if (min < 48 * 60) return say(Math.round(min / 60), 'hour');
+  return say(Math.round(min / 1440), 'day');
+}
+
+// What still runs after a task's turn, in words: "a background command", "2 background tasks".
+const backgroundWords = (b) => (b === 'command' ? 'a background command' : Number(b) > 1 ? `${b} background tasks` : 'a background task');
+
+// The line under a task's state that says what its state alone doesn't (issue #65): that it is idle while background
+// work it started runs, and since when; or that its process was found gone after the fact. null when there's nothing.
+export function standingNote(s, nowMs = Date.now()) {
+  if (s?.stale) {
+    const ago = agoText(s.since, nowMs);
+    return `Nothing runs it any more, though its records still said it was working${ago ? `; its last sign of life was ${ago} (${clock(s.since)})` : ''}.`;
+  }
+  if (s?.background) {
+    const ago = agoText(s.ended_at, nowMs);
+    return `Idle${s.state === 'blocked' ? ' and waiting on you' : ''} since its turn ended${ago ? ` ${ago} (${clock(s.ended_at)})` : ''}; ${backgroundWords(s.background)} it started still runs.`;
+  }
+  return null;
+}
+
 function printSession({ summary: s, messages, more }) {
   console.log(`${s.title || '(no name yet)'}  ${s.machine}/${s.id}${s.job ? `  (job ${s.job})` : ''}`);
   console.log(`${s.state}: ${s.doing}${s.project ? `  (${s.project})` : ''}`);
+  const note = standingNote(s);
+  if (note) console.log(note);
   if (s.remote_url) console.log(`On claude.ai: ${s.remote_url}`);
   if (s.harness && s.harness !== DEFAULT_HARNESS) console.log(`Runs on ${HARNESSES[s.harness]?.label ?? s.harness}.`);
   if (s.waiting_on) console.log(`Waiting on you: ${s.waiting_on}`);
@@ -1530,6 +1565,14 @@ export async function listenTick(args) {
   const scans = new Map(); // each harness's one look this tick, closed when the tick ends
   try { return await listenOnce({ ...args, scans }); } finally { closeScans(scans); }
 }
+// Whether a state was found after the fact, long after it came about: a task whose process died GATE.lateMs or more
+// before anyone saw (a stale state with no time counts as long ago).
+export function lateFind(st, nowMs = Date.now()) {
+  if (!st?.stale) return false;
+  const since = Date.parse(st.since ?? '');
+  return !Number.isFinite(since) || nowMs - since >= G.GATE.lateMs;
+}
+
 async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look = null, scans, judge = null, pending = null }) {
   const store = readStore(dir);
   const c = store.channels.find((x) => x.id === channelId);
@@ -1543,10 +1586,10 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
   const judgeOk = judgeReady(c);
   // One event through the gate (bin/gate.mjs): who started the turn, whether the user has the task open, the
   // channel's rules. Logged, whatever it decides.
-  const gate = ({ t, ref, name, kind, failed = false, endedAt, reg }) => {
+  const gate = ({ t, ref, name, kind, failed = false, endedAt, reg, late = false }) => {
     const who = whoseTurn(t, endedAt);
-    const d = G.decide({ kind, failed, who, reg: Boolean(reg), viewing: viewingTask(dir, ref), notify, now: new Date(), judge: judgeOk });
-    gateLog(dir, { channel: c.name, task: ref, name, kind, failed, who, do: d.do, why: d.why, by: 'rule' });
+    const d = G.decide({ kind, failed, who, reg: Boolean(reg), viewing: viewingTask(dir, ref), notify, now: new Date(), judge: judgeOk, late });
+    gateLog(dir, { channel: c.name, task: ref, name, kind, failed, ...(late ? { late } : {}), who, do: d.do, why: d.why, by: 'rule' });
     return { ...d, who };
   };
   for (const t of c.tasks) {
@@ -1557,15 +1600,21 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     await withLast(now);
     const ref = `${LOCAL}/${now.sid}`;
     const { prompt, waiting } = now;
+    // A turn cut off by its process's death left no message of its own: its last words are the finish told before
+    // it, so it is told by when it was cut off, not taken for a repeat of that finish.
+    if (now.st?.stale && now.st.state === 'failed') now.mark.last = lastMark(`cut off ${now.st.since ?? ''}\n${now.mark.last ?? ''}`);
     now.mark.key = eventKey(now.kind, now.mark.last ?? lastMark(now.result), waiting);
     const repeat = isRepeat(t.told, now.kind, now.mark);
     const reg = !repeat && wakes(t.wake, now.kind) ? t.wake : null;
     const name = (now.kept || now.agentName || t.name || now.title) || ''; // as list names it
-    const at = now.at || new Date().toISOString();
+    // A turn found to have ended only after the fact (its process died while its records said working, issue #65)
+    // ended at its last sign of life; found long after that, it is old news the panel shows (the gate's `late`).
+    const at = (now.st?.stale && now.st.since) || now.at || new Date().toISOString();
+    const late = lateFind(now.st);
     const failed = now.kind === 'done' && now.st?.state === 'failed';
     const facts = { channel: c.name, ref, name, at, doing: now.st.doing, waiting, prompt, last: now.last, result: now.result };
     // A turn end answers the ask it ended after (`used`); a live prompt is mid-turn, so the ask waits for the turn's end.
-    const d = repeat ? { do: 'repeat', who: whoseTurn(t, now.at) } : gate({ t, ref, name, kind: now.kind === 'needs' && prompt ? 'prompt' : now.kind, failed, endedAt: now.at, reg });
+    const d = repeat ? { do: 'repeat', who: whoseTurn(t, at) } : gate({ t, ref, name, kind: now.kind === 'needs' && prompt ? 'prompt' : now.kind, failed, endedAt: at, reg, late });
     const used = d.who !== 'user' && (now.kind === 'done' || !prompt);
     if (now.kind === 'done') {
       const text = repeat ? null : noticeText({ ...facts, why: reg?.why, failed });
@@ -2978,6 +3027,14 @@ async function routineCommand({ dir, deps, pos, opts }) {
   fail(ROUTINE_USAGE);
 }
 
+// A task's state as `channels list` prints it: idle while background work it started runs says so, with how long ago
+// its turn ended; one found dead after the fact says when it was last seen.
+export function listState(t, nowMs = Date.now()) {
+  if (t.stale) return `${t.state} (stopped${t.since ? ` ${agoText(t.since, nowMs)}` : ''}, found after the fact)`;
+  if (t.background) return `${t.state === 'blocked' ? 'blocked, ' : ''}idle · ${backgroundWords(t.background).replace(/^an? /, '')} running · turn ended ${agoText(t.ended_at, nowMs) || 'a while ago'}`;
+  return t.state;
+}
+
 function printList(out, all) {
   const label = (id) => out.harnesses?.find((h) => h.id === id)?.label ?? HARNESSES[id]?.label ?? id;
   if (!out.channels.length) { console.log('No channels yet. Create one with: channels create <name>'); return; }
@@ -2988,7 +3045,7 @@ function printList(out, all) {
     if (!tasks.length) console.log(`  no tasks${hidden ? ` (${hidden} dismissed)` : ''}`);
     for (const t of tasks) {
       const cloud = t.cloud ? `  cloud: ${t.cloud.unknown ? `state unknown (${t.cloud.unknown})` : { working: 'working', needs: 'asks you', ready: 'done' }[t.cloud.state]}${t.cloud.cost_usd != null ? ` $${t.cloud.cost_usd.toFixed(2)}` : ''}` : '';
-      const other = t.harness && t.harness !== DEFAULT_HARNESS ? `  ${label(t.harness)}${t.state ? `: ${t.state}` : ''}` : '';
+      const other = t.harness && t.harness !== DEFAULT_HARNESS ? `  ${label(t.harness)}${t.state ? `: ${listState(t)}` : ''}` : t.state ? `  ${listState(t)}` : '';
       console.log(`  ${t.id}  ${t.how} ${when(t.added_at)}  ${t.repo ?? t.folder ?? '-'}  ${JSON.stringify(t.name)}${cloud}${other}${t.dismissed ? `  dismissed ${when(t.dismissed_at)}${t.dismissed_by ? ` by ${t.dismissed_by}` : ''}` : ''}`);
     }
     if (tasks.length && hidden) console.log(`  (${hidden} dismissed; --all shows them)`);

@@ -362,7 +362,12 @@ lists the `refresh-all` feature.
   15 seconds of starting isn't started again on its own: the main area says why, and **Retry** (or
   selecting the channel) tries again.
 - **Tasks panel.** The button at the top right toggles the panel. It groups the channel's tasks into
-  *Needs input*, *Working* and *Ready for review*. A dot marks a task that asked something you haven't
+  *Needs input*, *Working* and *Ready for review*. A task whose turn is over while a background
+  command it started still runs is idle, not working: it sits under Ready for review (or Needs input,
+  if its turn ended on a question) with a terminal mark and how long ago its turn ended ("idle 4d").
+  A task whose process died mid-turn (the Mac slept, the network dropped) shows as failed, with a
+  warning mark, once nothing has run it for a minute and a half, even while Claude Code's own records
+  still say it is working. A dot marks a task that asked something you haven't
   seen since you last opened it; a task that finished tells the chat instead ([task events](#task-events)). Click a task to open it live. Press the left arrow
   on an empty prompt to return to the list. Each channel's panel keeps its place: switch to another
   channel and back, and it shows the task you had open (or the list, if you went back to it), even
@@ -1108,7 +1113,7 @@ is showing a permission prompt, fails; answer prompts in the task's view instead
 
 A task whose turn is over while a background task it started (a subagent, a background command)
 still runs isn't stopped, since that would stop the background work. Claude Code still calls such a
-session busy; `channels read` shows it as `waiting_on_job`, and `send` types the message into the
+session busy; `channels read` shows it as `waiting_on_job`, with how long ago its turn ended, and `send` types the message into the
 task's view, as you would in the panel: its `claude attach` runs for a moment in a herdr-core
 terminal, the message is pasted into its prompt and sent, and the terminal is closed. The task takes
 it as its next turn and the background work goes on. If a draft is typed in the task's prompt,

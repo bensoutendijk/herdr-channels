@@ -147,6 +147,44 @@ export function standingOf(fromAgent, fromStore) {
   return fromAgent ?? (STANDINGS.includes(fromStore) ? fromStore : "ready");
 }
 
+// A Claude Code task's standing. A store whose command reconciles where its tasks stand with what runs (issue #65:
+// `state` beside `standing` in `list --json`) is believed first: Claude Code's own list calls a session working for
+// days after its process died mid-turn, and busy while it sits idle with a background command running. Otherwise
+// Claude Code's list (`fromAgent`), then the store's word, as standingOf.
+export function claudeStanding(task, fromAgent) {
+  if (task?.state && STANDINGS.includes(task.standing)) return task.standing;
+  return standingOf(fromAgent, task?.standing);
+}
+
+// Where a session stands, from Claude Code's own list (`claude agents --json`): needs, working or ready. Its `status`
+// is busy for a session idle with a background command or subagent too, so a job that says its turn is over is ready.
+export function agentStanding(agent) {
+  if (!agent) return "ready";
+  if (agent.state === "blocked" || agent.status === "waiting") return "needs";
+  if (agent.state === "working") return "working";
+  if (agent.status === "busy" && !["done", "failed", "stopped"].includes(agent.state)) return "working";
+  return "ready";
+}
+
+// What a task row and its header say beyond the standing (issue #65): idle while a background command or task it
+// started runs (`idle`, with how long ago its turn ended), or failed. `ago` formats a time as the row does.
+// Answers { mark: "idle" | "failed" | null, right: the row's short text or null, label: the header's words or null }.
+export function taskLook(task, ago) {
+  if (!task || task.standing === "working") return { mark: null, right: null, label: null };
+  if (task.background) {
+    const what = task.background === "command" ? "background command" : Number(task.background) > 1 ? `${task.background} background tasks` : "background task";
+    const since = task.ended_at ? ago(task.ended_at) : "";
+    const fresh = !since || since === "now";
+    return {
+      mark: task.standing === "needs" ? null : "idle",
+      right: fresh ? "idle" : `idle ${since}`,
+      label: `${task.standing === "needs" ? "Needs input" : "Idle"} · ${what} running${!since ? "" : fresh ? " · turn just ended" : ` · turn ended ${since} ago`}`,
+    };
+  }
+  if (task.state === "failed") return { mark: "failed", right: null, label: task.stale ? "Stopped mid-turn · ready for review" : "Failed · ready for review" };
+  return { mark: null, right: null, label: null };
+}
+
 // Whose clock a routine keeps, in the Routines dialog's words: this computer's, or the store machine's (`on`), where
 // the timer runs, and so what a missed run waited on.
 // `tz` is the zone that clock keeps, when the command said (capabilities' clock.tz).

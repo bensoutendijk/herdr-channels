@@ -195,14 +195,6 @@ const TASK_H = 44; // a task row's height
 const GROUP_H = 42; // a group heading's height in the task list
 
 
-// Where a session stands, from Claude Code's own list: working, needs (it waits on you) or ready.
-function standing(agent) {
-  if (!agent) return "ready";
-  if (agent.state === "blocked" || agent.status === "waiting") return "needs";
-  if (agent.state === "working" || agent.status === "busy") return "working";
-  return "ready";
-}
-
 // The channels, with each task's name and standing as Claude Code has them now.
 async function readStore() {
   const out = await store("channels list --json && printf '\\n@@\\n' && (claude agents --json 2>/dev/null || echo '[]')");
@@ -231,7 +223,7 @@ async function readStore() {
       // A copy keeps its task's name, and so does a session renamed here that Claude Code can't rename (see
       // `channels rename-task`): the list's name stands for those.
       if (a?.name && t.how !== "copied" && !t.named) t.name = a.name;
-      t.standing = B.standingOf(a ? standing(a) : null, t.standing);
+      t.standing = B.claudeStanding(t, a ? B.agentStanding(a) : null);
     }
   }
   return { machine: head.machine ?? null, features: B.featuresOf(head), remote: head.remote_control === true, cloud: head.cloud ?? null, updates: head.updates ?? null, timer: head.timer ?? null, harnesses: Array.isArray(head.harnesses) ? head.harnesses : null, channels };
@@ -1466,6 +1458,9 @@ export default class Channels extends View {
       needs: () => svg(`mods/${MOD}/needs.svg`).size(15).text_color(t.blocked),
       ready: () => svg(ICON("circle-check")).size(15).text_color(t.muted),
       resolved: () => svg(ICON("check")).size(15).text_color(t.dim),
+      // Idle while a background command it started runs (its turn is over: ready, not working), and failed.
+      idle: () => svg(ICON("square-terminal")).size(15).text_color(t.muted),
+      failed: () => svg(ICON("triangle-alert")).size(15).text_color(t.muted),
     };
 
     const row = (task, kind) => {
@@ -1480,19 +1475,20 @@ export default class Channels extends View {
       // now (the sessions list failed, or cloud tasks are off), a crossed-out cloud and "state unknown".
       const cloud = isCloud(task) ? task.cloud ?? {} : null;
       const unknown = Boolean(cloud?.unknown) && kind !== "resolved";
-      const right = kind === "resolved" ? ago(task.dismissed_at) : unknown ? "state unknown" : cloud?.cost_usd != null ? `$${cloud.cost_usd.toFixed(2)}` : ago(task.added_at);
+      const look = kind === "resolved" ? { mark: null, right: null, label: null } : B.taskLook(task, ago);
+      const right = kind === "resolved" ? ago(task.dismissed_at) : unknown ? "state unknown" : cloud?.cost_usd != null ? `$${cloud.cost_usd.toFixed(2)}` : look.right ?? ago(task.added_at);
       return h_flex().id(`tk-${task.id}`).mx(8).px(8).gap(12).items_center().rounded(8).overflow_hidden().flex_none()
         .h(closed ? 0 : TASK_H).opacity(closed ? 0 : 1).transition("height", 180).transition("opacity", 150)
         .when(reachable, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.open(task, cx)))
         .when(canMenu, (el) => el.on_mouse_down("right", () => taskMenu(task)))
         .on_hover(this.hovering(key))
-        .child(div().w(28).h(28).flex_none().rounded(8).bg(t.raised).flex().items_center().justify_center().child(mark[unknown ? "unknown" : kind]()))
+        .child(div().w(28).h(28).flex_none().rounded(8).bg(t.raised).flex().items_center().justify_center().child(mark[unknown ? "unknown" : look.mark ?? kind]()))
         .child(div().flex_1().min_w(0).truncate().text_size(14).text_color(reachable && !unknown ? t.foreground : t.dim).when(unread, (el) => el.font_medium()).child(task.name || shortId(task)))
         .when(Boolean(cloud), (el) => el.child(svg(ICON("cloud")).size(13).flex_none().text_color(t.dim)))
         .when(mixed && isOther(task), (el) => el.child(div().flex_none().tooltip(`${harnessLabel(task.harness)} task`).child(svg(ICON("square-terminal")).size(13).text_color(t.dim))))
         // A task with an event not seen yet (it finished, or asked something, since it was last opened) has a dot.
         .when(unread, (el) => el.child(div().id(`tk-new-${task.id}`).w(8).h(8).flex_none().rounded(4).bg(t.accent)))
-        .child(div().flex_none().text_size(12).text_color(t.dim).child(right))
+        .child(div().id(`tk-right-${task.id}`).flex_none().text_size(12).text_color(t.dim).when(Boolean(look.label), (el) => el.tooltip(look.label)).child(right))
         // The menu and resolve buttons keep their place whether or not they show, so hovering moves nothing.
         .child(div().w(24).flex_none().opacity(canMenu && this.hover === key ? 1 : 0).transition("opacity", 120)
           .when(canMenu, (el) => el.child(this.tool(`tk-more-${task.id}`, "···", () => taskMenu(task), t))))
@@ -1539,8 +1535,11 @@ export default class Channels extends View {
     const t = theme();
     const id = shared(TASK);
     const task = channels().flatMap((c) => c.tasks ?? []).find((x) => x.id === id) ?? null;
-    const [label, color] = task?.dismissed ? ["Resolved", t.dim]
+    const base = task?.dismissed ? ["Resolved", t.dim]
       : { needs: ["Needs input", t.blocked], working: ["Working", t.working], ready: ["Ready for review", t.ansi2] }[task?.standing ?? "ready"];
+    // Idle with a background command running, or failed, says so (issue #65).
+    const said = task?.dismissed ? null : B.taskLook(task, ago).label;
+    const [label, color] = said ? [said, base[1]] : base;
     const resolve = () => { resolveTask(id); showTasks(); };
     return div().size_full().bg(t.background).border_b(1).border_color(t.border)
       .child(h_flex().size_full().relative().left(this.arrived ? 0 : 14).opacity(this.arrived ? 1 : 0)

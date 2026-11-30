@@ -131,7 +131,7 @@ Every one of these was checked in the code:
 | Notices | A Claude Code channel (MCP `notifications/claude/channel`), confirmed in the transcript, typed in after a minute | `noticeServer`, `settleNotices` |
 | Refresh | Idle from `~/.claude/sessions`, the Claude Code version, the `❯` prompt on screen, SIGTERM to `claude` | `updateStatus`, `promptDraft`, `restartChat` |
 | The chat's prompt | "You are one long-lived Claude Code session…" | `chatPrompt` |
-| Panel standing and names | `claude agents --json` beside `channels list --json` | `readStore`, `mods/channels/main.js` |
+| Panel standing and names | `channels list --json` (each task's `standing` and `state`, reconciled with the processes that run: `sessionState`); `claude agents --json` for names, and for a store that gives no state | `readStore`, `claudeStanding`, `mods/channels/main.js` |
 | Open a task | `viewer.py` around `claude attach <job>`; `claude --resume` for a task with no job | `openTask`, `mods/channels/viewer.py` |
 | New session | `claude --bg [--remote-control]`, then `channels file` | `startFresh`, `mods/channels/main.js` |
 | Task cards | A Claude Code plugin drawn above the chat's prompt | `mods/claude` |
@@ -170,8 +170,10 @@ export default {
 };
 
 // Snap: what the listener and `list` need, in channels' own words.
-// { state: 'working' | 'waiting_on_job' | 'waiting_on_user' | 'blocked' | 'failed' | 'done' | 'paused',
-//   doing, waiting, prompt, name, named_by_user, work, updated_at, cwd, last_fp?, remote_url?, version? }
+// { state: 'working' | 'waiting_on_job' | 'waiting_on_user' | 'blocked' | 'failed' | 'done',
+//   doing, waiting, prompt, name, named_by_user, work, updated_at, cwd, last_fp?, remote_url?, version?,
+//   background?, ended_at?  (idle while background work it started runs: waiting_on_job, or blocked on a question)
+//   stale?, since?          (failed or done found after the fact: nothing ran it, though its records said working) }
 ```
 
 `work` is any value that changes when the session did more work (Claude Code: its timeline's length; Codex: the
@@ -263,7 +265,7 @@ every thread, then the session file's tail for the threads that changed.
 | `idle`, last turn ends asking something | blocked | needs: a question card with its options (see below) |
 | `idle`, last turn complete, nothing queued | done | done: a notice |
 | `idle`, last turn failed or aborted (`task_complete.error`, `turn_aborted`) | failed | done |
-| `notLoaded`, last turn started but never completed | paused | none (the daemon stopped mid-turn) |
+| `notLoaded`, last turn started but never completed (or `idle` so for 90 s) | failed, stale | done: a notice, or quiet when found 30 min or more after (the gate's `late`) |
 | `systemError` | failed | done |
 
 Claude Code says itself when a job ended its turn asking something (its `blocked` state). Codex has no such
@@ -483,7 +485,7 @@ A store on another machine (a hub's `channels`-style command) keeps the same con
 2. **Daemon life.** Codex starts its daemon on demand and can update it, and `codex app-server daemon update`
    "may interrupt running work". In the real run, `codex app-server daemon stop` was gentler than feared: it
    waited about 40 seconds for a running turn to finish before stopping, and the task was complete, not cut off.
-   A task that is cut off (by `update`, or the Mac sleeping) shows as paused (§3), and a message resumes it.
+   A task that is cut off (by `update`, or the Mac sleeping) shows as failed (§3), and a message resumes it.
 3. **~~Only tested against a stand-in model.~~** Settled by the real run (§10).
 4. **Questions are still inferred** for Codex tasks (§3), but from a rule the task is given, which held 9 of 9.
    A wrong guess shows a finish as a question card, or the reverse; both are visible and cheap to correct. If

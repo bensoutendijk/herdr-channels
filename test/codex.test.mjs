@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -169,6 +169,27 @@ test('rename reaches Codex; read, file and an unloaded thread; a Codex task has 
   assert.match(await ok(['move-task', ref, 'other']), /from #site to #other\. It stays dismissed\./);
   const moved = store().channels[1].tasks[0];
   assert.deepEqual([moved.harness, moved.name, moved.named, Boolean(moved.dismissed_at)], ['codex', 'Adopted', 'user', true]);
+});
+
+// Issue #65, for Codex: a turn its session file says started and never ended, with nothing running it, was cut off.
+test('a Codex turn nothing runs any more is failed, found after the fact; a moment idle is still working', async (t) => {
+  const { ok, list, fake } = await setup(t);
+  const ref = refOf(await ok(['start', 'site', '--harness', 'codex', 'WORK on the footer']));
+  const th = fake.threads.get(idOf(ref));
+  const standing = async () => { const x = (await list()).channels[0].tasks[0]; return [x.standing, x.state, x.stale]; };
+  assert.deepEqual(await standing(), ['working', 'working', false]);
+  // Its daemon went and came back: the thread is unloaded, its turn never ended.
+  fake.unload(idOf(ref));
+  const days = new Date(Date.now() - 4 * 86_400_000);
+  utimesSync(th.path, days, days);
+  assert.deepEqual(await standing(), ['ready', 'failed', true]);
+  assert.match(await ok(['read', ref]), /^failed: Codex stopped in the middle of a turn[\s\S]*its last sign of life was 4 days ago/m);
+  // Loaded and idle, a turn whose end hasn't reached the file yet is working for a moment, then cut off.
+  th.status = { type: 'idle' };
+  utimesSync(th.path, new Date(), new Date());
+  assert.deepEqual(await standing(), ['working', 'working', false]);
+  utimesSync(th.path, days, days);
+  assert.deepEqual(await standing(), ['ready', 'failed', true]);
 });
 
 test('an empty Codex session (the panel\'s New Codex session) has a name and no turn', async (t) => {
