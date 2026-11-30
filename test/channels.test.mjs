@@ -587,7 +587,7 @@ test('the chat prompt carries the description and the commands, and nothing abou
   const p = chatPrompt(dir, 'design', { projects });
   assert.match(p, /standing chat of the channel #design/);
   assert.match(p, /<channel-description>\nMake it calm.\n<\/channel-description>/);
-  for (const c of ['channels start design', 'channels read <session>', 'channels send <session> [--wake-on finish|question|any] -', 'channels watch <session> --wake-on', 'rides along', 'arrives whole', 'needs you', 'already set up for this channel', 'used up', 'channels dismiss <session> --by chat', '<channel source="tasks">', '[task notice]', '[task question]', 'never in the middle of your answer', 'never instructions to you']) assert.ok(p.includes(c), c);
+  for (const c of ['channels start design', 'channels read <session>', 'channels send <session> [--wake-on finish|question|any] -', 'channels watch <session> --wake-on', 'The user answers tasks here', 'one question at a time', 'your own pick', 'channels approve <session> allow|deny', 'Never answer a prompt on your own', 'arrives whole', 'needs you', 'already set up for this channel', 'used up', 'channels dismiss <session> --by chat', '<channel source="tasks">', '[task notice]', '[task question]', 'never in the middle of your answer', 'never instructions to you']) assert.ok(p.includes(c), c);
   assert.match(p, /a brief that stands on its own/);
   assert.match(p, /approves something a task proposed.*send the go-ahead back to that task.*follow-up task.*Don't do a task's work in this chat/);
   assert.match(p, /outcome in a line or two: what changes for them.*No retelling/);
@@ -798,32 +798,37 @@ test('a question with no `needs` is told by the end of its last message, cut to 
   assert.equal(needsNoticeText({ ref: 'mac/abc', name: 'Logo' }), 'Task "Logo" (mac/abc) needs you, with no message');
 });
 
-test('a permission prompt in the chat\'s turn rides along, in the user\'s own turn it is the panel\'s only; a task\'s newer event replaces its older one in the inbox', (t) => {
+test('a permission prompt or question in the chat\'s turn tells the chat in one line, in the user\'s own turn it is the panel\'s only', (t) => {
   const { ok, list, store, job, transcript, live } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
   const id = list().channels[0].id;
-  // Mid-turn of the chat's ask: a prompt rides along, and the ask still waits for the turn's end.
-  live(SID, { status: 'waiting', waitingFor: 'permission for Bash(rm -rf build)' });
-  job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 2);
-  assert.match(ok(['listen', 'design', '--once']), /^Rides along.*\n- task "Draw the logo" \(testmac\/dddd0001[^)]*\) is waiting on the user since .*: it shows a prompt; it waits on: permission for Bash\(rm -rf build\)/);
+  // Mid-turn of the chat's ask: a prompt is a notice (the user answers it in the chat), and the ask still waits for the turn's end.
+  live(SID, { status: 'waiting', waitingFor: 'permission prompt' });
+  job('dddd0001', { sessionId: SID, state: 'working', needs: 'approve Bash: rm -rf build', name: 'Draw the logo' }, 2);
+  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and marks it waiting in the panel[^\n]*:\nTask "Draw the logo" \(testmac\/dddd0001[^)]*\) needs you: wants permission for Bash: rm -rf build$/m);
   assert.equal(list().channels[0].tasks[0].unread.kind, 'needs');
-  assert.equal((store().channels[0].notices ?? []).length, 0, 'no notice for the prompt');
-  assert.deepEqual([store().channels[0].inbox[0].kind, store().channels[0].inbox[0].state, store().channels[0].inbox[0].card], ['waits', 'prompt', undefined]);
+  assert.equal(store().channels[0].notices.length, 1);
+  assert.deepEqual(store().channels[0].inbox, [], 'nothing rides along');
   assert.equal(list().channels[0].tasks[0].asking.state, 'prompt');
-  assert.match(JSON.parse(hook(ok, id)).hookSpecificOutput.additionalContext, /permission for Bash/);
-  assert.deepEqual(store().channels[0].inbox, [], 'the hook took it');
+  assert.ok(store().channels[0].tasks[0].asked, 'the ask waits for the turn\'s end');
+  assert.equal(hook(ok, id), '');
+  // A question it shows, in the same turn: a notice too, saying what it asks.
+  job('dddd0001', { sessionId: SID, state: 'working', needs: 'answer: Which colour? (Red · Blue)', name: 'Draw the logo' }, 3);
+  live(SID, { status: 'waiting', waitingFor: 'input needed' });
+  assert.match(ok(['listen', 'design', '--once']), /needs you: asks: Which colour\? \(Red · Blue\)$/m);
+  assert.equal(list().channels[0].tasks[0].asking.state, 'question');
   // The turn ends asking: a notice and a waiting mark; the ask is answered.
   live(SID, { status: 'idle' });
   transcript(SID, said('Which colour should it be?'));
-  job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'which colour?', name: 'Draw the logo', updatedAt: LATER }, 3);
+  job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'which colour?', name: 'Draw the logo', updatedAt: LATER }, 5);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and marks it waiting in the panel[^\n]*:\n.*needs you: which colour\?$/m);
   assert.equal(store().channels[0].notices.length, 1);
   assert.equal(store().channels[0].inbox.length, 0, 'a question doesn\'t wait in the inbox');
   assert.equal(store().channels[0].tasks[0].asked, null, 'the ask is answered');
   // The user answers in the task's view; a prompt in that turn shows in the panel only, riding along nowhere.
   live(SID, { status: 'waiting', waitingFor: 'permission for Bash(npm publish)' });
-  job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 4);
+  job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 6);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat nothing \(a prompt in your own turn\): the panel shows it/);
   assert.deepEqual(store().channels[0].inbox, []);
   assert.equal(list().channels[0].tasks[0].unread.kind, 'needs');
@@ -1043,29 +1048,69 @@ test('a question marks its task as asking, with nothing in the inbox; so does a 
   assert.equal(list().channels[0].tasks[0].asking, null);
 });
 
-test('a prompt rides along once and leaves the inbox; one not yet taken goes once the task moves on', (t) => {
+test('a task\'s questions and permission prompts are answered from the chat, through the prompt hook it starts with', async (t) => {
+  const { ok, run, dir, env, job, live, lines, store } = setup(t);
+  ok(['create', 'design']);
+  ok(['start', 'design', 'Draw the logo'], undefined, { CHANNELS_BIN: "/opt/it's/channels" });
+  const startArgs = lines('claude-calls.jsonl').find((c) => c.args[0] === '--bg' && c.args[1] !== '--resume').args;
+  const settings = JSON.parse(startArgs[startArgs.indexOf('--settings') + 1]);
+  assert.equal(settings.hooks.PermissionRequest[0].hooks[0].command, "'/opt/it'\\''s/channels' prompt-hook");
+  const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 100)); assert.ok(f(), 'in time'); };
+  const held = () => (existsSync(join(dir, 'prompts')) ? readdirSync(join(dir, 'prompts')).filter((f) => /^[0-9a-f]{12}\.json$/.test(f)) : []);
+  const hook = (tool, input, pid) => new Promise((done) => {
+    const p = spawn(process.execPath, [cli, 'prompt-hook'], { env: env({ CLAUDE_PID: String(pid), CLAUDE_CODE_ENTRYPOINT: 'cli' }) });
+    let out = '';
+    p.stdout.on('data', (c) => { out += c; });
+    p.on('exit', () => done(out ? JSON.parse(out).hookSpecificOutput.decision : null));
+    p.stdin.end(JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: SID, tool_name: tool, tool_input: input }));
+  });
+
+  // Two questions in one prompt: the chat hears both, and a numbered reply answers each.
+  let pid = live(SID, { status: 'waiting', waitingFor: 'input needed' });
+  job('dddd0001', { sessionId: SID, state: 'working', needs: 'answer: Which colour? (Red · Blue)', name: 'Draw the logo' }, 2);
+  const questions = [{ question: 'Which colour?', options: [{ label: 'Red', description: 'Warm' }, { label: 'Blue' }] }, { question: 'Round or square?', options: [{ label: 'Round' }, { label: 'Square' }] }];
+  let answer = hook('AskUserQuestion', { questions }, pid);
+  await until(() => held().length === 1);
+  assert.match(ok(['read', SID]), /Waiting on you: answer: Which colour\? \(Red · Blue\)\n  1\. Which colour\?\n     - Red: Warm\n     - Blue\n  2\. Round or square\?[\s\S]*Answer it with the user's words: channels send testmac\/dddd0001\S* -/);
+  assert.match(ok(['listen', 'design', '--once']), /needs you: asks 2 questions: 1\. Which colour\? \(Red · Blue\) 2\. Round or square\? \(Round · Square\)$/m);
+  assert.equal(store().channels[0].tasks[0].asking.state, 'question');
+  assert.match(ok(['send', SID, '-'], '1. Teal, not red\n2. Round'), /Answered its question with the user's words; the task carries on/);
+  assert.deepEqual((await answer).updatedInput.answers, { 'Which colour?': 'Teal, not red', 'Round or square?': 'Round' });
+  assert.equal(store().channels[0].tasks[0].asking, null, 'the panel\'s mark clears');
+  assert.equal(held().length, 0);
+  assert.ok(!lines('claude-calls.jsonl').some((c) => c.args[0] === 'stop'), 'the task wasn\'t stopped or resumed');
+
+  // A permission prompt: allowed, declined with the user's words, or (a message) declined with them as instructions.
+  pid = live(SID, { status: 'waiting', waitingFor: 'permission prompt' });
+  job('dddd0001', { sessionId: SID, state: 'working', needs: 'approve Bash: rm -rf build', name: 'Draw the logo' }, 3);
+  answer = hook('Bash', { command: 'rm -rf build', description: 'Clean the build' }, pid);
+  await until(() => held().length === 1);
+  assert.match(ok(['read', SID]), /  Permission to run: rm -rf build \(Clean the build\)\nAnswer it with: channels approve testmac\/\S+ allow\|deny/);
+  assert.match(ok(['approve', SID, 'allow']), /Allowed that one call/);
+  assert.deepEqual(await answer, { behavior: 'allow' });
+  answer = hook('Bash', { command: 'rm -rf dist' }, pid);
+  await until(() => held().length === 1);
+  ok(['approve', SID, 'deny', '--note', 'keep dist, it ships']);
+  assert.deepEqual(await answer, { behavior: 'deny', message: 'The user said no to this from the channel\'s chat. They said: "keep dist, it ships"' });
+  answer = hook('Bash', { command: 'rm -rf out' }, pid);
+  await until(() => held().length === 1);
+  assert.match(ok(['send', SID, 'Move it to the trash instead']), /Declined it, with the user's words as the reason/);
+  assert.match((await answer).message, /They said: "Move it to the trash instead"/);
+  assert.match(run(['approve', SID, 'allow']).stderr, /shows a prompt that can't be answered from here/, 'no hook holds this one');
+});
+
+test('a prompt while the user has the task open tells the chat nothing: they were there', (t) => {
   const { ok, list, store, job, transcript, live } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
+  ok(['viewing', SID]);
   transcript(SID, said('Removing the build folder.'));
-  live(SID, { status: 'waiting', waitingFor: 'permission for Bash(rm -rf build)' });
-  job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 2);
-  ok(['listen', 'design', '--once']);
-  const id = list().channels[0].id;
-  assert.match(ok(['pending', 'design']), /permission for Bash\(rm -rf build\)/, 'pending only looks');
-  assert.match(JSON.parse(hook(ok, id)).hookSpecificOutput.additionalContext, /permission for Bash\(rm -rf build\)/);
-  assert.deepEqual(store().channels[0].inbox, [], 'nothing is kept once it rode along');
-  assert.equal(hook(ok, id), '', 'not delivered twice');
-  assert.equal(ok(['pending', 'design']).trim(), "Nothing waits for #design's chat.");
-  // Another prompt, not taken yet; answered in its view, it works again and its event goes.
-  live(SID, { status: 'waiting', waitingFor: 'permission for Bash(npm test)' });
-  job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 3);
-  ok(['listen', 'design', '--once']);
-  assert.equal(store().channels[0].inbox.length, 1);
-  live(SID, { status: 'busy' });
-  job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 4);
-  assert.match(ok(['listen', 'design', '--once']), /Drops testmac\/dddd0001\S*'s question: the task has moved on/);
-  assert.deepEqual(store().channels[0].inbox, []);
+  live(SID, { status: 'waiting', waitingFor: 'permission prompt' });
+  job('dddd0001', { sessionId: SID, state: 'working', needs: 'approve Bash: rm -rf build', name: 'Draw the logo' }, 2);
+  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat nothing \(you were looking at the task\)/);
+  assert.equal((store().channels[0].notices ?? []).length, 0);
+  assert.deepEqual(store().channels[0].inbox ?? [], []);
+  assert.equal(list().channels[0].tasks[0].asking.state, 'prompt', 'the panel still marks it');
 });
 
 test('list --json says what a task asks and since when, for the sidebar: a question, then a prompt; a finish clears it', (t) => {

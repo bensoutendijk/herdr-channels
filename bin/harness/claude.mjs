@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { promptSettings } from '../prompts.mjs';
 import { feedFlags } from '../feed.mjs';
 
 // A refusal the user can act on: bin/channels.mjs prints its message and exits 1, as for its own.
@@ -490,11 +491,24 @@ export async function installed({ dir, deps }) {
 export function checkStart({ mode = null } = {}) {
   if (mode != null && mode !== '' && !/^[A-Za-z]{1,32}$/.test(mode)) fail('--permission-mode is one of Claude Code\'s permission modes, such as "auto" or "default".');
 }
+// Flags with `extra` settings merged into their --settings (or added as one), ending with `--` when there are any, so
+// a brief that starts with "-" isn't read as an option.
+export function withSettings(flags, extra) {
+  const out = [...flags];
+  if (extra) {
+    const at = out.indexOf('--settings');
+    if (at < 0) out.push('--settings', JSON.stringify(extra));
+    else out[at + 1] = JSON.stringify({ ...JSON.parse(out[at + 1]), ...extra });
+  }
+  return out.length ? [...out, '--'] : [];
+}
 export async function start({ deps, cwd, brief, name, model = null, mode = null }) {
   checkStart({ mode });
-  // A channel task runs the channel feed when this Mac can (bin/feed.mjs), so messages reach it as one-line events.
+  // A channel task runs the channel feed when this Mac can (bin/feed.mjs), so messages reach it as one-line events. It
+  // also gets a PermissionRequest hook (bin/prompts.mjs), so its questions and permission prompts can be answered from
+  // the channel's chat. Claude Code keeps both flags for every resume. Their settings go in one --settings.
   const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
-  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...(feed.length ? [...feed, '--'] : []), brief];
+  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...withSettings(feed, promptSettings(deps.bin)), brief];
   const r = await deps.run(deps.claude, args, { cwd, env: cleanEnv(), timeout: 90_000 });
   const said = `${r.out}\n${r.err}`;
   const job = (/backgrounded · (\S+)/.exec(said) || /claude attach (\S+)/.exec(said) || [])[1];
@@ -656,7 +670,7 @@ export async function read({ deps, id, machine, limit }) {
   const t = readTranscript(deps.home, s.session_id, job?.transcript);
   const summary = {
     id: s.session_id, machine, job: s.job, title: job?.name || live?.name || t?.title || s.name || '', state: st.state, doing: st.doing,
-    project: null, folder: s.cwd, waiting_on: st.state === 'waiting_on_user' ? (live?.waitingFor || 'a prompt') : st.state === 'blocked' ? st.doing : null,
+    project: null, folder: s.cwd, waiting_on: st.state === 'waiting_on_user' ? ((job?.state === 'working' && job.needs) || live?.waitingFor || 'a prompt') : st.state === 'blocked' ? st.doing : null,
     ended_at: st.ended_at ?? null, background: st.background ?? null, stale: Boolean(st.stale), since: st.since ?? null,
     result: job?.result ?? null, last_agent_message: t?.last?.text ?? null,
     remote_url: remoteUrl(deps.home, { sessionId: s.session_id, job, live, file: job?.transcript }),

@@ -41,7 +41,7 @@ explicit lists override it.
 | # | If | Then |
 |---|---|---|
 | 1 | A registration matches | Wake |
-| 2 | Permission prompt or Codex approval | Card; rides along only in the chat's turn |
+| 2 | Question, permission prompt or Codex approval the task shows | Notice in the chat's turn (unless you have the task open), answered from the chat; panel only in your own turn |
 | 3 | You typed the turn (no ask before its end) | Quiet |
 | 4 | You had the task open when it ended | Quiet |
 | 5 | Sent from the panel (`--by user`) | Quiet |
@@ -74,7 +74,7 @@ explicit lists override it.
 | A chat-started turn ending while you watch the task | Notice | Panel only |
 | A question or hand-off in the chat's turn | Notice and card | Same |
 | A question in your own turn | Notice and card | Card and dot only |
-| Permission prompt or Codex approval | Card and ride-along | Same; card only in your own turn |
+| Permission prompt or Codex approval | Card and ride-along | Notice in the chat's turn, answered from the chat (since the answer-from-chat change); panel only in your own turn |
 | A failure in the chat's turn | Notice ("finished") | Notice ("failed"), no judge |
 | A routine run typed into the chat | Typed in | Not gated |
 | Cloud task | Same paths | Same rules; who started it comes from `last_event_at` vs the ask |
