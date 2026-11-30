@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.7.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.6.0...v2.7.0) (2026-11-30)
+
+### Features
+
+* Refresh restarts the open tasks behind too, each in its same conversation, once its turn is over ([#79](https://github.com/bensoutendijk/herdr-channels/issues/79)) ([2c54a03](https://github.com/bensoutendijk/herdr-channels/commit/2c54a0349750562643c24253ab487604a661df8a))
+
 ## [2.6.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.5.0...v2.6.0) (2026-11-30)
 
 ### Features
