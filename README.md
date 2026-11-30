@@ -223,7 +223,7 @@ With a store on another machine:
   `list --json` (`features`, if it gives them). What the command lacks is hidden rather than offered
   and refused. A command that lists no features gets the basics only (channels, chats, tasks,
   resolve, rename, icon, instructions, archive). The features are `chat-bg` (the chat in a background
-  terminal), `seen` (unread dots, and bold names in the sidebar), `refresh` (the Refresh row, from `updates` in `list --json`),
+  terminal), `seen` (unread dots, and bold names in the sidebar), `refresh` (the restart offer in the updates toast, from `updates` in `list --json`),
   `routines`, `rename-task`, `refresh-all` (Refresh all chats: `<command> refresh --all --json`,
   which prints `{ "summary": "..." }`) and `move-task` (a task menu's Move to channel…:
   `<command> move-task <task> <channel>`, which keeps the task's record whole, resolved or not). A task's `asking` in `list --json` (`{ state, at }`: a
@@ -236,8 +236,8 @@ With a store on another machine:
   it, and schedules and catch-up behave the same.
 - Updates come from GitHub Releases here too. The install keeps a small folder of its own
   (`~/.local/state/herdr-channels/<name>`: the version installed, the options it was given, the last
-  check). The mod asks this clone's `channels update --status` every few minutes, which asks GitHub
-  at most every 4 hours, and shows the same "herdr-channels X.Y.Z available · Update" row. Update
+  check). The mod asks this clone's `channels update --status` every minute, which asks GitHub at
+  most once a minute, and shows the same "herdr-channels X.Y.Z is out" toast. A click on it
   fast-forwards this clone to the release tag and installs the mod again with the same options. The
   mod reloads, and the chats on the server keep running. Nothing updates until you click. An install
   from before this needs one run of the `install.mjs --on …` line to set it up.
@@ -266,12 +266,30 @@ herdr-channels is released on GitHub: every merge to `main` that adds a feature 
 with its notes ([CHANGELOG.md](CHANGELOG.md) keeps them all). The installer records the version of
 the clone it installs from, and the sidebar's footer shows it.
 
-The routines timer looks up the latest release every four hours: one unauthenticated request to
-`api.github.com/repos/bensoutendijk/herdr-channels/releases/latest`, with nothing in it about the
-Mac or its user. When a newer release is out, a row under the channels in the sidebar says so, with a link
-to its release notes and an **Update** button. Nothing is updated until the button is clicked.
+The routines timer looks for a new release every minute, so one is noticed a minute or two after it
+is published. It asks for the releases' feed, `github.com/bensoutendijk/herdr-channels/releases.atom`,
+unauthenticated and with nothing in it about the Mac or its user. Each ask carries the last answer's
+ETag, so while nothing is new GitHub answers "not modified" with no body. (The REST API would count
+every ask, even an unchanged one, against the 60 an hour GitHub allows an IP without an account.)
 
-<img src="docs/release-row.png" width="280" alt="The release row in the channels sidebar: a download arrow, herdr-channels 1.0.1 available, This Mac runs 1.0.0, a Release notes link and an Update button">
+Everything about updates is said in one toast, Herdr's own, at the bottom right of the window. It
+shows one message at a time, and says whether there is anything to click:
+
+| The toast says | What a click does |
+| --- | --- |
+| **herdr-channels X.Y.Z is out.** This Mac runs X.Y.W. Click to update. | installs it |
+| **Updating herdr-channels to X.Y.Z…** Installing. Nothing to do. | nothing to click |
+| **Updated to X.Y.Z.** Restarted #general. #research restarts when its turn ends. | nothing to click: it closes by itself |
+| **Updated to X.Y.Z.** #general runs the version before. Click to restart it. | restarts that chat |
+| **Update to X.Y.Z failed.** Why. Click to try again. | tries again |
+
+Nothing is updated until the toast is clicked, and a chat is restarted by a click only once the
+update has finished. A toast closed by hand stays closed (an offer comes back when Herdr starts
+again).
+
+<img src="docs/toast-available.png" width="420" alt="Herdr's toast at the bottom right of the window: herdr-channels 1.0.1 is out. This Mac runs 1.0.0. Click to update.">
+<img src="docs/toast-updating.png" width="420" alt="The same toast while it installs: Updating herdr-channels to 1.0.1…, Installing. Nothing to do.">
+<img src="docs/toast-updated.png" width="420" alt="The same toast once it is done: Updated to 1.0.1, Every chat is up to date.">
 
 Update, or the same from a terminal:
 
@@ -300,12 +318,10 @@ once, and a chat in the middle of a turn by itself within seconds of that turn e
 installer's summary says which chats restarted and which wait. Nothing needs `/exit` by hand.
 
 Claude Code updates itself. A chat keeps running the version it started with, so when a newer one is
-installed, a **Refresh** row appears under the channels in the sidebar, saying which version is new and
-how many chats run an older one. Clicking Refresh restarts the idle chats on it now and the rest as
-their turns end, and the row then says what it did. The row shows only while a chat is behind.
-
-<img src="docs/refresh-row.png" width="280" alt="The Refresh row in the channels sidebar: a circular arrow, Claude Code 2.1.329, 2 chats run 2.1.328, and a Refresh button">
-<img src="docs/refresh-done.png" width="280" alt="The same row after a click: Refreshed. Restarted #general on Claude Code 2.1.329. #research restarts when its turn ends.">
+installed, the same toast says which version is new and how many chats run an older one: "Claude
+Code 2.1.329. 2 chats run 2.1.328. Click to restart them." A click restarts the idle chats on it now
+and the rest as their turns end ("Restarting chats…"), and the toast then says what it did. The keys
+`channels.update` and `channels.refresh` (keys.json) do what the clicks do.
 
 A restart never interrupts a turn or loses a draft. A chat is restarted only while Claude Code
 reports it idle, herdr-core reports its terminal not working, and its prompt is empty; then its

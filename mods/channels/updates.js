@@ -1,5 +1,5 @@
-// The sidebar's refresh row: what it says, from the `updates` that `channels list --json` gives (see "updates" in
-// bin/channels.mjs). Plain functions, so the tests can run them without herdr (main.js draws the row).
+// The restart offer (refreshRow) and the updates toast (updateToast): what they say, from the `updates` that
+// `channels list --json` gives (see "updates" in bin/channels.mjs). Plain functions, so the tests can run them without herdr (main.js posts the toast).
 //
 // updates: { build: { id, label } | null, claude: installed version | null, asked: version a refresh waits on | null,
 //   chats: [{ channel, behind: ["channels"?, "claude"?, "codex"?, "restart"?, "harness"?], state: its agent's status,
@@ -48,22 +48,66 @@ export function refreshRow(updates) {
   return { offer: false, title: onClaude.length || onBuild.length ? "Updating" : "Refreshing", detail: restarts(waiting) };
 }
 
-// The release row, above the refresh row: a newer herdr-channels release than this Mac runs, from `updates.release`
-// (see bin/release.mjs), or an update running or just done. `remote`: this install is the mod only, for a store on
-// another machine, so an update reloads the mod and restarts no chat. null when there is none; else { state, title, detail,
-// button, notes }: `state` says how to draw it (offer, running, failed, done), `button` is the button's word (Update,
-// Retry; null otherwise), and `notes` the release notes' link.
-export const DONE_MS = 60000; // how long "Updated to X" stays
-export function releaseRow(release, now = Date.now(), { remote = false } = {}) {
-  if (!release) return null;
-  const u = release.update;
-  const after = remote ? "The mod reloads; chats keep running." : "Chats restart once they are idle.";
-  if (u?.state === "done" && !release.available && now - Date.parse(u.at) < DONE_MS) return { state: "done", title: `Updated to ${u.to}`, detail: u.message?.replace(/^Updated to \S+\.\s*/, "") || after, button: null, notes: release.url ?? null };
-  if (u?.state === "running") return { state: "running", title: `Updating to ${u.to ?? release.latest ?? "the latest release"}…`, detail: `Installing. ${after}`, button: null, notes: null };
-  if (!release.available) return null;
-  const notes = release.url ?? null;
-  if (u?.state === "failed" && (!u.to || u.to === release.latest)) return { state: "failed", title: `Update to ${release.latest} failed`, detail: u.message ?? "It stopped before it finished.", button: "Retry", notes };
-  return { state: "offer", title: `herdr-channels ${release.latest} available`, detail: release.current ? `This Mac runs ${release.current}.` : "This Mac runs a version from before releases.", button: "Update", notes };
+// The updates toast: the one message about updates and restarts, shown with Herdr's own notify() (bottom right of
+// the window), never drawn by this mod. One at a time, each state saying plainly whether there is anything to click:
+//
+//   available   "herdr-channels X is out"   This Mac runs Y. Click to update.                 click: channels.update
+//   updating    "Updating herdr-channels to X…"   Installing. Nothing to do.                  (no action)
+//   failed      "Update to X failed"   <why>. Click to try again.                              click: channels.update
+//   updated     "Updated to X"   what the install did (chats restart on their own)            (closes by itself)
+//   updated, a restart needed   "Updated to X"   #a runs the version before. Click to restart it.   click: channels.refresh
+//   restart     "Claude Code 2.1.5" (or "herdr-channels updated")   #a runs 2.1.4. Click to restart it.   click: channels.refresh
+//   restarting  "Restarting chats…"   Each one restarts once its turn ends. Nothing to do.       (no action)
+//   restarted   "Chats restarted"   what the restart did                                       (closes by itself)
+//
+// Earlier lines win. A restart is only ever offered after an update has finished, and only as a click: the chats
+// are the user's. The inputs: `release` (updates.release in `channels list --json`, see bin/release.mjs), `updates`
+// (as for refreshRow), `clicked` (Update clicked, the list not caught up yet), `refreshing` (a restart running),
+// `refreshed` ({ message, at, failed }: what the last one did), `remote` (this install is the mod only, for a store on
+// another machine: an update reloads the mod and restarts no chat).
+//
+// Answers null (no toast) or { key, title, body, level, timeout, action }. `key` names the message: the mod posts a
+// new toast only when it changes, so a toast the user closed stays closed, and the restart offer keeps one key from
+// "Updated to X" to the plain offer after it.
+export const DONE_MS = 60000; // how long "Updated to X" and "Chats restarted" count as news
+export const STICKY = 24 * 3600_000; // a toast that waits for a click (Herdr ignores a null timeout)
+export const SHORT = 10000; // a toast that only says what happened
+const list = (xs) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
+const restartKey = (updates) => `restart:${(updates?.chats ?? []).filter((x) => x.behind?.length).map((x) => `${x.channel}=${x.behind.join("+")}`).sort().join(",")}`;
+const clickRestart = (updates) => {
+  const n = (updates?.chats ?? []).filter((x) => x.behind?.length).length;
+  return `Click to restart ${n === 1 ? "it" : "them"}.`;
+};
+export function updateToast({ release = null, updates = null, clicked = false, refreshing = false, refreshed = null, remote = false, now = Date.now() } = {}) {
+  if (refreshing) return { key: "refreshing", title: "Restarting chats…", body: "Each one restarts once its turn ends. Nothing to do.", level: "info", timeout: STICKY, action: null };
+  if (refreshed && now - refreshed.at < DONE_MS) {
+    return { key: `refreshed:${refreshed.at}`, title: refreshed.failed ? "Couldn't restart the chats" : "Chats restarted", body: refreshed.message ?? "", level: refreshed.failed ? "error" : "success", timeout: SHORT, action: null };
+  }
+  const u = release?.update ?? null;
+  const update = { name: "channels.update" };
+  const restart = { name: "channels.refresh" };
+  if (clicked || u?.state === "running") {
+    const to = u?.to ?? release?.latest ?? null;
+    return { key: "updating", title: `Updating herdr-channels${to ? ` to ${to}` : ""}…`, body: "Installing. Nothing to do.", level: "info", timeout: STICKY, action: null };
+  }
+  if (release?.available && u?.state === "failed" && (!u.to || u.to === release.latest)) {
+    const why = `${u.message ?? "It stopped before it finished."}`.replace(/\.?\s*$/, ".");
+    return { key: `failed:${u.at}`, title: `Update to ${release.latest} failed`, body: `${why} Click to try again.`, level: "error", timeout: STICKY, action: update };
+  }
+  const offer = refreshRow(updates);
+  if (u?.state === "done" && !release.available && now - Date.parse(u.at) < DONE_MS) {
+    const title = `Updated to ${u.to}`;
+    if (offer?.offer) return { key: restartKey(updates), title, body: `${offer.detail}. ${clickRestart(updates)}`, level: "warning", timeout: STICKY, action: restart };
+    const did = `${u.message ?? ""}`.replace(/^(Updated to|Installed) \S+( again)?\.\s*/, "");
+    const body = remote ? "The mod reloaded. Chats keep running." : did || "Nothing to do.";
+    return { key: `updated:${u.at}`, title, body, level: "success", timeout: SHORT, action: null };
+  }
+  if (offer?.offer) return { key: restartKey(updates), title: offer.title, body: `${offer.detail}. ${clickRestart(updates)}`, level: "warning", timeout: STICKY, action: restart };
+  if (release?.available) {
+    const runs = release.current ? `This Mac runs ${release.current}.` : "This Mac runs a version from before releases.";
+    return { key: `available:${release.latest}`, title: `herdr-channels ${release.latest} is out`, body: `${runs} Click to update.`, level: "info", timeout: STICKY, action: update };
+  }
+  return null;
 }
 
 // The installed version for the sidebar's footer: "v1.2.0", "v1.2.0+3.gabc1234"; null when it isn't known.

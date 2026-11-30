@@ -4,9 +4,12 @@
 // - The version: install.mjs reads it from the clone (`git describe`): "1.2.0" on a release tag, "1.2.0+3.gabc1234"
 //   past one, with ".dirty" for changes not committed, and null in a clone without tags. It goes into build.json in
 //   the store, beside the build id.
-// - The check: GET https://api.github.com/repos/<repo>/releases/latest, unauthenticated, with a generic User-Agent
-//   and nothing else (no version, no machine, no account). The answer is cached in the store (release.json); the
-//   launchd tick asks again once it is CHECK_MS old, and `channels update --check` asks at once.
+// - The check: GET https://github.com/<repo>/releases.atom (the releases' Atom feed), unauthenticated, with a
+//   generic User-Agent and the last answer's ETag (If-None-Match), and nothing else (no version, no machine, no
+//   account). The answer is cached in the store (release.json, with the ETag); the launchd tick asks again once it is
+//   CHECK_MS old, so every minute, and `channels update --check` asks at once. Unchanged, GitHub answers 304 with no
+//   body. The feed is github.com's, not the REST API's: an unauthenticated API request counts against 60 an hour
+//   for the whole IP even when it answers 304 (tested 2026-11-30), and the feed has no such limit.
 // - The update, only when asked (the sidebar's Update button, or `channels update`): the clone is fast-forwarded to
 //   the release tag, and install.mjs runs again with this Mac's options as the last install recorded them
 //   (install.json in the store). That install restarts the chats on the new build (see "updates" in channels.mjs).
@@ -17,9 +20,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const REPO_SLUG = 'bensoutendijk/herdr-channels';
-export const LATEST_URL = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
-export const CHECK_MS = 4 * 3600_000; // how old a check may be before the tick asks again
-export const RETRY_MS = 3600_000; // after a failed check
+export const LATEST_URL = `https://github.com/${REPO_SLUG}/releases.atom`;
+export const CHECK_MS = 50_000; // how old a check may be before the tick (every 60 s) asks again
+export const RETRY_MS = 5 * 60_000; // after a failed check
 export const UPDATE_MS = 15 * 60_000; // an update still "running" after this is taken to have died
 const TAG = /^v(\d+\.\d+\.\d+)$/;
 const NOTES = new RegExp(`^https://github\\.com/${REPO_SLUG.replace('/', '\\/')}/releases/tag/v\\d+\\.\\d+\\.\\d+$`);
@@ -78,21 +81,46 @@ export function parseLatest(body) {
   return { version: m[1], tag, url: NOTES.test(`${body.html_url ?? ''}`) ? body.html_url : `https://github.com/${REPO_SLUG}/releases/tag/${tag}`, published_at: body.published_at ?? null };
 }
 
-export async function fetchLatest({ url = process.env.CHANNELS_RELEASES_URL || LATEST_URL, fetch = globalThis.fetch, timeoutMs = 15_000 } = {}) {
-  const res = await fetch(url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'herdr-channels' }, signal: AbortSignal.timeout(timeoutMs) });
+// The feed's newest vX.Y.Z release, as the parts we keep. Throws when it has none.
+export function parseFeed(xml) {
+  const found = [];
+  for (const m of `${xml ?? ''}`.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
+    const href = /<link[^>]*href="([^"]+)"/.exec(m[1])?.[1] ?? '';
+    const tag = /\/releases\/tag\/([^"/?#]+)$/.exec(href)?.[1] ?? /<title>([^<]*)<\/title>/.exec(m[1])?.[1] ?? '';
+    const t = TAG.exec(tag);
+    if (t) found.push({ version: t[1], tag, url: `https://github.com/${REPO_SLUG}/releases/tag/${tag}`, published_at: /<updated>([^<]*)<\/updated>/.exec(m[1])?.[1] ?? null });
+  }
+  if (!found.length) throw new Error('no release yet');
+  return found.reduce((a, b) => (compareVersions(b.version, a.version) > 0 ? b : a));
+}
+
+// Asks for the latest release: { latest, etag }, or { unchanged: true } when `etag` is still current. The answer is
+// the Atom feed, or the API's JSON (CHANNELS_RELEASES_URL may point at either: tests and sandboxes serve a file).
+export async function fetchLatest({ url = process.env.CHANNELS_RELEASES_URL || LATEST_URL, etag = null, fetch = globalThis.fetch, timeoutMs = 15_000 } = {}) {
+  const headers = { accept: 'application/atom+xml, application/json', 'user-agent': 'herdr-channels', ...(etag ? { 'if-none-match': etag } : {}) };
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  if (res.status === 304) return { unchanged: true };
   if (res.status === 404) throw new Error('no release yet');
   if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-  return parseLatest(await res.json());
+  const text = await res.text();
+  const latest = text.trimStart().startsWith('{') ? parseLatest(JSON.parse(text)) : parseFeed(text);
+  return { latest, etag: res.headers.get('etag') ?? null };
 }
 
 // Asks GitHub when the last check is older than `maxAgeMs` (0: now), and caches the answer. Answers the cache.
+// After a failure it waits RETRY_MS. `fetchLatest` answers { latest, etag }, { unchanged: true }, or the release itself.
 export async function checkRelease({ dir, maxAgeMs = CHECK_MS, now = Date.now(), fetchLatest: look = fetchLatest } = {}) {
   const was = readRelease(dir);
   const age = was?.checked_at ? now - Date.parse(was.checked_at) : Infinity;
-  if (age >= 0 && age < (was?.error ? Math.min(maxAgeMs, RETRY_MS) : maxAgeMs)) return was;
+  if (age >= 0 && age < (was?.error && maxAgeMs ? Math.max(maxAgeMs, RETRY_MS) : maxAgeMs)) return was;
   let next;
-  try { next = { checked_at: new Date(now).toISOString(), latest: await look(), error: null }; } catch (err) {
-    next = { checked_at: new Date(now).toISOString(), latest: was?.latest ?? null, error: String(err?.message ?? err) };
+  try {
+    // An ETag is sent only while the cache holds what it stands for.
+    const r = await look({ etag: was?.latest && !was.error ? was.etag ?? null : null });
+    const got = r?.unchanged ? { latest: was?.latest ?? null, etag: was?.etag ?? null } : r?.version ? { latest: r, etag: null } : { latest: r?.latest ?? null, etag: r?.etag ?? null };
+    next = { checked_at: new Date(now).toISOString(), latest: got.latest, etag: got.etag, error: null };
+  } catch (err) {
+    next = { checked_at: new Date(now).toISOString(), latest: was?.latest ?? null, etag: null, error: String(err?.message ?? err) };
   }
   writeAtomic(releaseFile(dir), `${JSON.stringify(next)}\n`);
   return next;
@@ -128,7 +156,7 @@ function alive(pid) {
 export class UpdateRefused extends Error {}
 
 // Fast-forwards the clone to `tag` (fetched first), or refuses with why, in a line short enough for the sidebar's
-// release row (`channels update` names the clone). Answers { from, to, already }.
+// updates toast (`channels update` names the clone). Answers { from, to, already }.
 export function fastForward({ repo = CLONE, tag, git = gitRunner(repo) }) {
   const dirty = git(['status', '--porcelain', '--untracked-files=no']);
   if (dirty.code !== 0) throw new UpdateRefused(`${repo} isn't a git clone git can read: ${dirty.err || dirty.out}`);

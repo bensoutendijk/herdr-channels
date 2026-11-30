@@ -30,10 +30,10 @@ import { EMOJI, GROUPS } from "./emoji.js";
 import CONFIG from "./config.js";
 import { chatAlive, afterEnd, lastLine, QUICK_MS } from "./chats.js";
 import { remember, restore, keyOf } from "./panels.js";
-import { refreshRow, releaseRow, versionLabel } from "./updates.js";
+import { updateToast, versionLabel } from "./updates.js";
 import { follow } from "./spaces.js";
 import * as B from "./backend.js";
-import { exec, hc, readTextFile, appHome, spaces, panes, terminals, layout, theme, run, nextCommand, home, props, shared, setShared, openOverlay, closeOverlay, window, machines } from "herdr";
+import { exec, hc, readTextFile, appHome, spaces, panes, terminals, layout, theme, run, nextCommand, home, props, shared, setShared, openOverlay, closeOverlay, notify, window, machines } from "herdr";
 
 // The settings, from config.js (install.mjs writes it). MOD and LAYOUT are this mod's folder and
 // its layout's name, which the install changes when "channels" is already taken.
@@ -252,15 +252,15 @@ async function refreshNow(all = false) {
   changed();
 }
 
-// Update: a newer herdr-channels release, installed when asked (the release row's button). The backend's
+// Update: a newer herdr-channels release, installed when asked (a click on the updates toast). The backend's
 // `channels update --bg` does it in its own process, which outlives this mod (the install copies a new one in), and
 // `channels list` says how it goes (`updates.release.update`).
 const UPDATING = K("updating"); // when Update was clicked, until the list says the update runs
 // With a store on another machine, the release is this computer's install's: this clone's `channels update --status`,
-// in the install's own folder, asked every RELEASE_MS (it asks GitHub only every few hours), and every few seconds
-// while an update runs.
+// in the install's own folder, asked every RELEASE_MS (it asks GitHub at most once a minute, and an unchanged answer
+// costs nothing), and every few seconds while an update runs.
 const RELEASE = K("release"); // what that said last, with `at`
-const RELEASE_MS = 300000;
+const RELEASE_MS = 60000;
 const releaseNow = () => (ON ? shared(RELEASE) : shared(DATA)?.updates?.release) ?? null;
 const updater = (sub) => sh(`CHANNELS_DIR="$1" exec node "$2" update ${sub} --json`, [CONFIG.updater.dir, CONFIG.updater.script], { on: null, timeout: 30000 });
 async function lookForRelease(force = false) {
@@ -289,12 +289,35 @@ async function updateNow() {
   }
   changed();
 }
-// A release's notes open in the browser: only a link to this repo's releases.
-const RELEASE_NOTES = /^https:\/\/github\.com\/bensoutendijk\/herdr-channels\/releases\/tag\/v\d+\.\d+\.\d+$/;
-async function openNotes(url) {
-  if (!RELEASE_NOTES.test(url ?? "")) return;
-  const r = await exec("open", [url], { timeout: 20000 });
-  if (r.code !== 0) fail(`Couldn't open ${url}: ${(r.stderr.trim() || `open exited ${r.code}`).split("\n").pop()}`);
+
+// The updates toast (updates.js): one message at a time, posted with Herdr's notify(), so it shows where Herdr shows
+// its own (the window's bottom right). A new one replaces the last (closeOverlay on its id) only when the message
+// changes, so a toast closed by hand stays closed. The id is kept in shared state with this app launch's token
+// (globalThis outlives a mod reload, not the app): the install reloads this mod mid-update, and the reloaded copy
+// still takes back the "Updating…" toast; after a relaunch that toast is gone, and one that waits for a click is
+// posted again.
+const TOAST = K("toast"); // { key, id, launch }
+const LAUNCH = (globalThis.__herdrChannelsLaunch ??= `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+function syncToast() {
+  if (!has("update") && !has("refresh")) return;
+  const want = updateToast({
+    release: has("update") ? releaseNow() : null,
+    updates: shared(DATA)?.updates ?? null,
+    clicked: pendingClick(),
+    refreshing: Boolean(shared(REFRESHING)) && Date.now() - shared(REFRESHING) < 600000,
+    refreshed: shared(REFRESHED) ?? null,
+    remote: Boolean(ON),
+  });
+  const was = shared(TOAST);
+  const here = was?.launch === LAUNCH;
+  if (here && (want?.key ?? null) === (was?.key ?? null)) return;
+  if (!want) { if (here && was?.id) { try { closeOverlay(was.id); } catch { /* closed already */ } } if (was) setShared(TOAST, null); return; }
+  // From an earlier launch: the same news isn't told twice; an offer that waits for a click is.
+  if (!here && was?.key === want.key && !want.action) { setShared(TOAST, { ...was, id: null, launch: LAUNCH }); return; }
+  if (here && was?.id) { try { closeOverlay(was.id); } catch { /* closed already */ } }
+  let id = null;
+  try { id = notify({ title: want.title, body: want.body, level: want.level, timeout: want.timeout, ...(want.action ? { action: want.action } : {}) }); } catch { /* no toast */ }
+  setShared(TOAST, { key: want.key, id, launch: LAUNCH });
 }
 
 // The channels in the user's order: the store's own (`position`) once it keeps one, else the order
@@ -973,6 +996,7 @@ export default class Channels extends View {
     cx.timer.every(1000, (cx) => {
       const now = shared(TICK) ?? 0;
       if (now !== this.tick) { this.tick = now; this.refresh(cx); }
+      syncToast();
       // The task open in the panel, said to the store so the gate keeps its events from the chat (you were there):
       // on opening, every minute while it stays open, and once when none is.
       if (has("gate")) {
@@ -1011,6 +1035,10 @@ export default class Channels extends View {
           const at = list.findIndex(isShown);
           if (list.length) openTask(list[(at + (c === "task-next" ? 1 : -1) + list.length) % list.length]).catch(() => {});
         } else if (c === "tasks") showTasks();
+        // channels.update / channels.refresh: what a click on the updates toast runs (install the release; restart
+        // the chats that are behind). Keys can run them too.
+        else if (c === "update") { if (has("update")) updateNow().finally(() => cx.notify()); }
+        else if (c === "refresh") refreshNow().finally(() => cx.notify());
         // channels.refresh-all: restart every chat (as the sidebar menu's Refresh all chats).
         else if (c === "refresh-all") {
           if (has("refresh-all")) refreshNow(true).finally(() => cx.notify());
@@ -1229,68 +1257,13 @@ export default class Channels extends View {
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click(() => openDialog("new", null))
           .child(svg(ICON("plus")).size(14))
-          .child(div().text_size(14).child("New channel"))))
-      .child(this.releaseRow(t, data))
-      .child(this.refreshRow(t, data));
+          .child(div().text_size(14).child("New channel"))));
   }
 
   // The sidebar's foot, its own block under Herdr's spaces list.
   render_foot() {
     const t = theme();
     return v_flex().size_full().justify_end().bg(t.chrome).text_color(t.foreground).child(this.footer(t, shared(DATA)));
-  }
-
-  // Above the footer, only while something is stale: a chat runs an older Claude Code or herdr-channels than is
-  // installed. Refresh restarts the idle ones now and the rest as their turns end; then the row says what it did.
-  refreshRow(t, data) {
-    const running = Boolean(shared(REFRESHING)) && Date.now() - shared(REFRESHING) < 600000;
-    const done = shared(REFRESHED);
-    const recent = Boolean(done) && Date.now() - done.at < 12000;
-    const row = running ? { offer: false, title: "Refreshing…", detail: "Each chat restarts once it's idle." }
-      : recent ? { offer: false, title: done.failed ? "Refresh failed" : "Refreshed", detail: done.message }
-      : refreshRow(data?.updates);
-    if (!row) return div();
-    const color = recent && done.failed ? t.blocked : row.offer || running || recent ? t.accent : t.dim;
-    return h_flex().id("refresh-row").mx(10).mb(10).px(12).py(10).gap(10).items_start().flex_none().rounded(10)
-      .border_1().border_color(t.border).bg(t.background)
-      .child(running ? svg(ICON("spinner")).size(15).mt(1).flex_none().text_color(color).spin(900)
-        : svg(ICON("rotate-cw")).size(15).mt(1).flex_none().text_color(color))
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().text_size(12.5).text_color(t.foreground).child(row.title))
-        .child(div().text_size(11.5).text_color(t.muted).child(row.detail)))
-      .when(row.offer, (el) => el.child(div().id("refresh-go").h(26).px(10).flex().flex_none().items_center().rounded(7)
-        .bg(t.accent).text_color(t.background).text_size(12.5).font_medium().cursor_pointer().hover((st) => st.opacity(0.85))
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { refreshNow().finally(() => cx.notify()); cx.notify(); })
-        .child("Refresh")));
-  }
-
-  // Above the refresh row, only while a newer herdr-channels release is out (the tick looks every few hours) or an
-  // update runs. Nothing updates until Update is clicked.
-  releaseRow(t, data) {
-    if (!has("update")) return div();
-    const release = releaseNow();
-    const clicked = pendingClick();
-    const row = clicked ? { state: "running", title: `Updating to ${release?.latest ?? "the latest release"}…`, detail: "Starting.", button: null, notes: null } : releaseRow(release, Date.now(), { remote: Boolean(ON) });
-    if (!row) return div();
-    const color = row.state === "failed" ? t.blocked : row.state === "done" ? t.ansi2 : t.accent;
-    return h_flex().id("release-row").mx(10).mb(10).px(12).py(10).gap(10).items_start().flex_none().rounded(10)
-      .border_1().border_color(t.border).bg(t.background)
-      .child(row.state === "running" ? svg(ICON("spinner")).size(15).mt(1).flex_none().text_color(color).spin(900)
-        : svg(ICON(row.state === "done" ? "circle-check" : "download")).size(15).mt(1).flex_none().text_color(color))
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(div().text_size(12.5).text_color(t.foreground).child(row.title))
-        .child(div().text_size(11.5).text_color(t.muted).child(row.detail))
-        .when(Boolean(row.notes), (el) => el.child(div().id("release-notes").text_size(11.5).text_color(t.accent).cursor_pointer()
-          .hover((st) => st.opacity(0.8))
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click(() => { openNotes(row.notes); })
-          .child("Release notes"))))
-      .when(Boolean(row.button), (el) => el.child(div().id("release-go").h(26).px(10).flex().flex_none().items_center().rounded(7)
-        .bg(t.accent).text_color(t.background).text_size(12.5).font_medium().cursor_pointer().hover((st) => st.opacity(0.85))
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { updateNow().finally(() => cx.notify()); cx.notify(); })
-        .child(row.button)));
   }
 
   // The foot of the sidebar: this machine, which holds the channels, and whether the store answers.
