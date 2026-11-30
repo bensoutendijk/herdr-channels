@@ -533,6 +533,8 @@ to run something) in a turn the chat asked for is a notice too, saying what it a
 ← tasks: Task "Landing page" (studio/b982f886-…) needs you: wants permission for Bash: curl -s file://…/index.html | head -3
 ```
 
+<img src="docs/answer-in-chat.png" width="440" alt="The #website chat. It says the hero-section task wants a headline, lists two, Build what's next, faster and Everything you need, all in one place, and says it would go with the first. The reply: The first, but make it Build what's next. The chat says the task has the answer and is writing the hero; then a one-line tasks notice, and the chat says the task finished with the new headline in index.html.">
+
 The chat puts it to you, one question at a time, and your answer goes back to the task, which carries
 on with the same turn: `channels send <task> -` answers a question with your words (or declines a
 permission prompt, with your words as what to do instead), and `channels approve <task> allow|deny`
