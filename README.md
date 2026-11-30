@@ -367,7 +367,12 @@ lists the `refresh-all` feature.
   if its turn ended on a question) with a terminal mark and how long ago its turn ended ("idle 4d").
   A task whose process died mid-turn (the Mac slept, the network dropped) shows as failed, with a
   warning mark, once nothing has run it for a minute and a half, even while Claude Code's own records
-  still say it is working. A dot marks a task that asked something you haven't
+  still say it is working.
+
+  <img src="docs/tasks-idle-failed.png" width="420" alt="The tasks panel of #website: Pricing page copy under Needs input with an unread dot and idle 4d; Lint the stylesheets under Working; under Ready for review, Image audit with a warning mark, Hero image alt text with a check, and Deploy watcher with a terminal mark and idle 4d">
+  <img src="docs/task-header-idle.png" width="420" alt="Deploy watcher open in the tasks panel, its header saying Idle · background command running · turn ended 4d ago; its session below says 1 shell still running">
+
+  A dot marks a task that asked something you haven't
   seen since you last opened it; a task that finished tells the chat instead ([task events](#task-events)). Click a task to open it live. Press the left arrow
   on an empty prompt to return to the list. Each channel's panel keeps its place: switch to another
   channel and back, and it shows the task you had open (or the list, if you went back to it), even
