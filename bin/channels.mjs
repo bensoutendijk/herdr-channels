@@ -461,7 +461,7 @@ function taskRow(t, sessionId, name, remote = null) {
 
 // Channels in the user's order. A channel's position (1 is the top) counts the channels that aren't archived; an
 // archived channel has none. The herdr mod moves a channel with that number.
-export const FEATURES = ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal'];
+export const FEATURES = ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal', 'refresh-tasks'];
 
 // The harnesses this command can run tasks on, for the mod and the chat: each one's id, label, whether it is on here,
 // its version when installed, and what it offers (caps). Claude Code first.
@@ -1281,24 +1281,24 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   const term = filed?.task?.terminal ? filed.task : null;
   if (term) {
     // Started again first, its development-channel warning answered, and only then given the message: Claude Code
-    // drops what a channel pushes before that warning is accepted.
+    // drops what a channel pushes before that warning is accepted. A running one behind what is installed restarts.
+    const fresh = f.live ? await freshen({ dir, deps, sessionId: s.session_id }) : false;
     if (!f.live) await claude.wakeTerminal({ deps, dir, task: term });
-    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, ...(deps.feedWait ? { wait: deps.feedWait } : f.live ? {} : { wait: { pushMs: 30_000, pollMs: 500 } }) });
+    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, ...(deps.feedWait ? { wait: deps.feedWait } : f.live && !fresh ? {} : { wait: { pushMs: 30_000, pollMs: 500 } }) });
     if (!pushed) fail(`${LOCAL}/${s.session_id}'s channel didn't take the message, so it wasn't delivered. Check it with \`channels read ${LOCAL}/${s.session_id}\` and send again.`);
     sent = { delivered_as: 'channel_event', job: null, woken: !f.live };
   } else if (job?.job && jobHasFeed(deps.home, job.job) && (deps.feedApproved ? deps.feedApproved() : feedApproved())) {
+    // A running one behind what is installed restarts first; a stopped one wakes on today's options.
+    const fresh = f.live ? await freshen({ dir, deps, sessionId: s.session_id }) : false;
     const wakeTask = f.live ? null : async () => {
-      const file = job.transcript && existsSync(job.transcript) ? job.transcript : findTranscript(deps.home, s.session_id);
-      const cwd = [claude.transcriptCwd(file), job.cwd, s.cwd].find((d) => d && existsSync(d)) || deps.projects;
-      const r = await deps.run(deps.claude, ['--bg', '--resume', s.session_id], { cwd, env: cleanEnv(), timeout: 90_000 });
-      const woke = (/backgrounded · (\S+)/.exec(`${r.out}\n${r.err}`) || [])[1];
-      if (woke && woke !== job.job) await deps.run(deps.claude, ['stop', woke], { cwd: deps.home, env: cleanEnv(), timeout: 60_000 });
-      if (woke !== job.job) fail(`${LOCAL}/${s.session_id} didn't wake to take the message${woke ? ` (Claude Code started a copy, ${woke}, which was stopped)` : `: ${oneLine(r.err || r.out || 'no output').slice(0, 240)}`}. Nothing was sent.`);
+      await claude.freshFlags(deps, job.job);
+      const r = await claude.wakeJob({ deps, sid: s.session_id, job: job.job, cwd: s.cwd });
+      if (r.did !== 'restarted') fail(`${LOCAL}/${s.session_id} didn't wake to take the message: ${r.why}. Nothing was sent.`);
     };
-    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, wake: wakeTask, ...(deps.feedWait ? { wait: deps.feedWait } : f.live ? {} : { wait: { pushMs: 60_000, pollMs: 500 } }) });
+    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, wake: wakeTask, ...(deps.feedWait ? { wait: deps.feedWait } : f.live && !fresh ? {} : { wait: { pushMs: 60_000, pollMs: 500 } }) });
     if (!pushed) fail(`${LOCAL}/${s.session_id}'s channel didn't take the message, so it wasn't delivered. Check it with \`channels read ${LOCAL}/${s.session_id}\` and send again.`);
     sent = { delivered_as: 'channel_event', job: job.job, woken: !f.live };
-  } else sent = await claude.send({ deps, facts: f, body, machine: LOCAL, stopWaitMs: stopWaitMs() });
+  } else sent = await claude.send({ deps, facts: f, body, machine: LOCAL, stopWaitMs: stopWaitMs(), fresh: Boolean(filed) });
   const woke = sent.job;
   const jobId = woke;
   const reg = wake ? registration(wake, 'you sent it a message with --wake-on') : null;
@@ -2754,8 +2754,8 @@ async function codexChat({ dir, deps, name, channelId, threadId, terminal, loop,
 // RESTART; the loop around it (chatArgv) runs `channels chat` again, which resumes the same session on what is
 // installed now, in the same terminal. A chat started before the loop existed ends instead, and is started again with
 // ensureChat.
-// Tasks are left alone: `channels send` stops and resumes a task's process for every message, so a task runs the new
-// Claude Code from its next message on, and herdr-channels runs nothing inside a task.
+// Tasks: the same Refresh restarts the open ones that are behind, each once its turn is over (see "tasks on what is
+// installed now" below). An install restarts none.
 
 const buildFile = (dir) => join(dir, 'build.json');
 // The build install.mjs stamped: { id, label, at }, or null before an install wrote one.
@@ -2809,6 +2809,8 @@ export async function updateStatus({ dir, deps }) {
     if (claude && l?.version && compareVersions(l.version, claude) !== 0) behind.push('claude');
     chats.push({ ...row, claude_pid: l?.pid ?? null, suggestions: info.suggestions !== false, claude: l?.version ?? null, state: l?.status ?? null });
   }
+  // The open tasks behind, for the same Refresh (see taskStatus).
+  const tasks = (await taskStatus({ dir, deps, version: claude, allAt: all })).map(behindRow);
   return {
     build: build ? { id: build.id, label: build.label ?? build.id, version: build.version ?? null, at: build.at ?? null } : null,
     // herdr-channels releases: the version installed, the latest on GitHub (as the tick last looked), an update's state.
@@ -2819,9 +2821,123 @@ export async function updateStatus({ dir, deps }) {
     asked: asked?.claude && asked.claude === claude ? asked.claude : null,
     // A refresh asked for Codex chats too (the same Refresh button), while one was mid-turn.
     ...(codexOn() ? { asked_codex: asked?.codex && asked.codex === codex ? asked.codex : null } : {}),
-    behind: { channels: chats.filter((x) => x.behind.includes('channels')).length, claude: chats.filter((x) => x.behind.includes('claude')).length, ...(codexOn() ? { codex: chats.filter((x) => x.behind.includes('codex')).length } : {}), restart: chats.filter((x) => x.behind.includes('restart') || x.behind.includes('harness')).length },
+    behind: { channels: chats.filter((x) => x.behind.includes('channels')).length, claude: chats.filter((x) => x.behind.includes('claude')).length, ...(codexOn() ? { codex: chats.filter((x) => x.behind.includes('codex')).length } : {}), restart: chats.filter((x) => x.behind.includes('restart') || x.behind.includes('harness')).length, tasks: tasks.length },
     chats,
+    // A Refresh asked for the tasks too, and some wait on their turns still: when it was asked.
+    asked_tasks: asked?.tasks ?? null,
+    tasks,
   };
+}
+
+// ---------- tasks on what is installed now ----------
+//
+// A Claude Code task runs the Claude Code and the launch options (bin/harness/claude.mjs, launchOf) it started with.
+// The same Refresh that restarts the chats restarts the open tasks that are behind: on Claude Code (an older one than
+// is installed), on their options ("settings": a newer herdr-channels starts tasks with others, such as an output
+// style or the feed), or on Refresh all ("restart": started before it was asked). Each restarts on the same session
+// (claude.restartTask) once its turn is over and nothing it shows waits on the user: a task mid-turn, asking
+// something, showing a permission prompt, or idle while background work it started runs, waits, and the refreshes
+// after it (each chat's listener, the launchd tick) restart it once it is idle, for as long as the Refresh's ask
+// (`tasks` in refresh.json) stands. Only a Refresh asks: an install restarts no task.
+// A resolved task, or one whose process has ended, isn't restarted: it runs what is installed when it next continues
+// (send freshens it first; a stopped one starts on today's options).
+// A restart that left a task behind on the same thing (its key) isn't tried again for it: it says it failed.
+const triedFile = (dir) => join(dir, 'refresh-tasks.json'); // { [session id]: key }: what each task was restarted for
+
+// The open Claude Code tasks of this machine with a running process that are behind, with where each one's turn is:
+// [{ channel, id, ref, session_id, name, behind, state (sessionState's), status (its process's), claude, key, task,
+// live }]. `version` is the installed Claude Code, `allAt` when Refresh all was asked (ms), `only` a channel id.
+// `sessionId`: that task only, resolved or not (a message to it, see freshen).
+async function taskStatus({ dir, deps, version, allAt = NaN, only = null, sessionId = null }) {
+  const live = readLive(deps.home);
+  let jobs = null;
+  const out = [];
+  for (const c of readStore(dir).channels) {
+    if (c.archived_at || (only && c.id !== only)) continue;
+    for (const t of c.tasks) {
+      if (t.machine !== LOCAL || harnessId(t) !== DEFAULT_HARNESS || isCloud(t) || !t.session_id || t.superseded_by) continue;
+      if (sessionId ? t.session_id !== sessionId : t.dismissed_at) continue;
+      const l = live.get(t.session_id);
+      // Not running, or held only by someone's own Claude Code (it isn't the task's process to restart).
+      if (!l || (!t.terminal && !l.job)) continue;
+      const behind = [];
+      if (version && l.version && compareVersions(l.version, version) !== 0) behind.push('claude');
+      let launch = null;
+      try { launch = await claude.launchOf({ deps, dir, task: t, live: l }); } catch { launch = null; }
+      if (launch?.behind) behind.push('settings');
+      if (Number.isFinite(allAt) && l.startedAt && l.startedAt < allAt) behind.push('restart');
+      if (!behind.length) continue;
+      jobs ??= claude.readJobs(deps.home);
+      const job = jobs.get(t.session_id) ?? (t.terminal ? claude.terminalJob(deps.home, t.session_id, l) : null);
+      const st = claude.sessionState(deps.home, t.session_id, { live: l, job });
+      out.push({
+        channel: c.name, id: c.id, ref: `${LOCAL}/${t.session_id}`, session_id: t.session_id, name: t.name || l.name || '', behind, state: st.state, status: l.status ?? null,
+        claude: l.version ?? null, key: `${behind.join('+')}|${launch?.want ?? ''}|${version ?? ''}`, task: t, live: l,
+      });
+    }
+  }
+  return out;
+}
+// A task behind, as `channels list --json` gives it (updates.tasks).
+const behindRow = (x) => ({ channel: x.channel, ref: x.ref, name: x.name, behind: x.behind, state: x.state, claude: x.claude });
+
+// Why a task behind isn't restarted now, or null when it can be: its turn is under way, or something waits on the user.
+export function taskWaits(x) {
+  if (x.state === 'working') return 'its turn is under way';
+  if (x.state === 'waiting_on_user') return 'it shows a question or a permission prompt';
+  if (x.state === 'blocked') return 'it waits on an answer';
+  if (x.state === 'waiting_on_job') return 'background work it started still runs';
+  if (x.status !== 'idle') return `its claude is ${x.status ?? 'starting'}`;
+  return null;
+}
+
+// The tasks half of a refresh: each task behind restarted, or left waiting with why. Answers [{ channel, ref, name,
+// behind, did, why }].
+async function refreshTasks({ dir, deps, version, only }) {
+  const tried = readJson(triedFile(dir)) ?? {};
+  const keep = {};
+  const out = [];
+  for (const x of await taskStatus({ dir, deps, version, allAt: Date.parse(readJson(allFile(dir))?.at ?? ''), only })) {
+    const base = { channel: x.channel, ref: x.ref, name: x.name, behind: x.behind };
+    if (tried[x.session_id] === x.key) {
+      keep[x.session_id] = x.key;
+      out.push({ ...base, did: 'failed', why: 'it restarted, and is still behind' });
+      continue;
+    }
+    const waits = taskWaits(x);
+    if (waits) { out.push({ ...base, did: 'waits', why: waits }); continue; }
+    let r;
+    try { r = await claude.restartTask({ deps, dir, task: x.task, live: x.live }); } catch (err) { r = { did: 'failed', why: err.message }; }
+    if (r.did === 'restarted') keep[x.session_id] = x.key;
+    out.push({ ...base, did: r.did, why: r.why ?? null, ...(r.draft ? { draft: true } : {}) });
+  }
+  // Only what is still behind is kept: a task that caught up may fall behind on the same key again later.
+  if (!only) for (const k of Object.keys(tried)) delete tried[k];
+  Object.assign(tried, keep);
+  if (Object.keys(tried).length) writeAtomic(triedFile(dir), `${JSON.stringify(tried)}\n`);
+  else rmSync(triedFile(dir), { force: true });
+  return out;
+}
+
+// A message is a task's next turn: a task still on an older Claude Code or older options (resolved, or not reached by
+// a Refresh yet) restarts on what is installed first, when its turn is over. Anything in the way leaves it as it is,
+// and the message goes to it all the same. Answers whether it restarted.
+async function freshen({ dir, deps, sessionId }) {
+  try {
+    const [x] = await taskStatus({ dir, deps, version: await installedClaude({ dir, deps }), sessionId });
+    if (!x || taskWaits(x)) return false;
+    return (await claude.restartTask({ deps, dir, task: x.task, live: x.live })).did === 'restarted';
+  } catch { return false; }
+}
+
+// What a refresh asked for, in refresh.json, dropped once it is done: `claude`/`codex` (chats on that version) and
+// `tasks` (the tasks). The file goes with the last of them.
+function dropAsked(dir, keys) {
+  const a = readJson(askedFile(dir));
+  if (!a) return;
+  for (const k of keys) delete a[k];
+  if (a.claude || a.codex || a.tasks) writeAtomic(askedFile(dir), `${JSON.stringify(a)}\n`);
+  else rmSync(askedFile(dir), { force: true });
 }
 
 // Where a running Codex chat's thread stands, from its own server: 'idle', 'busy', 'waiting', or null (starting, or the
@@ -2911,9 +3027,13 @@ export async function refreshChats({ dir, deps, claude = false, all = false, ens
   }
   try {
     let status = await updateStatus({ dir, deps });
-    if (claude && (status.claude || status.harnesses.codex)) {
-      writeAtomic(askedFile(dir), `${JSON.stringify({ claude: status.claude, ...(status.harnesses.codex ? { codex: status.harnesses.codex } : {}), at: new Date().toISOString() })}\n`);
-      status = { ...status, asked: status.claude, asked_codex: status.harnesses.codex ?? null };
+    // A Refresh (or Refresh all) asks for the tasks too: those behind restart now or, once idle, after.
+    if (claude || all) {
+      const at = new Date().toISOString();
+      const was = readJson(askedFile(dir)) ?? {};
+      const versions = claude ? { claude: status.claude ?? undefined, codex: status.harnesses.codex ?? undefined } : {};
+      writeAtomic(askedFile(dir), `${JSON.stringify({ ...was, ...versions, tasks: at, at })}\n`);
+      if (claude) status = { ...status, asked: status.claude, asked_codex: status.harnesses.codex ?? null };
     }
     if (all) {
       writeAtomic(allFile(dir), `${JSON.stringify({ at: new Date().toISOString() })}\n`);
@@ -2930,13 +3050,18 @@ export async function refreshChats({ dir, deps, claude = false, all = false, ens
       if (r.did === 'restarted') restarted.add(x.id);
       out.push(r);
     }
+    // The tasks, when a Refresh asked for them and until none waits.
+    const tasks = readJson(askedFile(dir))?.tasks ? await refreshTasks({ dir, deps, version: status.claude, only }) : [];
+    if (!only && !tasks.some((r) => r.did === 'waits')) dropAsked(dir, ['tasks']);
     // The Claude Code refresh is done once no chat is behind it any more.
-    if (!only && (status.asked || status.asked_codex) && !out.some((r) => r.did !== 'restarted' && (r.behind.includes('claude') || r.behind.includes('codex')))) rmSync(askedFile(dir), { force: true });
+    if (!only && (status.asked || status.asked_codex) && !out.some((r) => r.did !== 'restarted' && (r.behind.includes('claude') || r.behind.includes('codex')))) dropAsked(dir, ['claude', 'codex']);
     // So is the restart of every chat (a chat's own listener may make the last one).
     if (status.chats.some((x) => x.behind.includes('restart')) || all) {
-      if (!status.chats.some((x) => x.behind.includes('restart') && !restarted.has(x.id))) rmSync(allFile(dir), { force: true });
+      // A listener's refresh sees only its channel's tasks: one in another channel may still wait on it.
+      const tasksLeft = tasks.some((r) => r.behind.includes('restart') && r.did === 'waits') || Boolean(only && readJson(askedFile(dir))?.tasks);
+      if (!tasksLeft && !status.chats.some((x) => x.behind.includes('restart') && !restarted.has(x.id))) rmSync(allFile(dir), { force: true });
     }
-    return { busy: false, all, build: status.build, claude: status.claude, codex: status.harnesses.codex ?? null, chats: out };
+    return { busy: false, all, build: status.build, claude: status.claude, codex: status.harnesses.codex ?? null, chats: out, tasks };
   } finally {
     rmSync(lock, { force: true });
   }
@@ -2956,7 +3081,23 @@ export function refreshSummary(r) {
   if (waits.length) parts.push(`${list(waits)} ${waits.length === 1 ? 'restarts' : 'restart'} when ${waits.length === 1 ? 'its turn ends' : 'their turns end'}.`);
   if (drafts.length) parts.push(`${list(drafts)} ${drafts.length === 1 ? 'restarts' : 'restart'} once ${drafts.length === 1 ? 'its prompt is' : 'their prompts are'} empty.`);
   for (const x of failed) parts.push(`#${x.channel} couldn't restart: ${x.why}.`);
-  return parts.join(' ') || (r.all ? 'No chat is running.' : 'Every chat is up to date.');
+  parts.push(...tasksSummary(r));
+  return parts.join(' ') || (r.all ? 'No chat or task is running.' : 'Every chat and task is up to date.');
+}
+
+// The tasks' half of a refresh's summary: sentences, none when no task was behind.
+function tasksSummary(r) {
+  const ts = r.tasks ?? [];
+  const where = (xs) => { const cs = [...new Set(xs.map((x) => `#${x.channel}`))]; return cs.length <= 1 ? cs.join('') : `${cs.slice(0, -1).join(', ')} and ${cs.at(-1)}`; };
+  const some = (xs) => (xs.length === 1 ? `"${cut(xs[0].name || 'a task', 40)}" in ${where(xs)}` : `${xs.length} tasks in ${where(xs)}`);
+  const done = ts.filter((x) => x.did === 'restarted');
+  const waits = ts.filter((x) => x.did === 'waits');
+  const out = [];
+  const on = r.claude && done.some((x) => x.behind.includes('claude')) ? ` on Claude Code ${r.claude}` : '';
+  if (done.length) out.push(`Restarted ${done.length === 1 ? 'the task ' : ''}${some(done)}${on}, ${done.length === 1 ? 'in its' : 'each in its'} same conversation.`);
+  if (waits.length) out.push(`${waits.length === 1 ? 'The task ' : ''}${some(waits)} ${waits.length === 1 ? 'restarts' : 'restart'} once ${waits.length === 1 ? 'its turn is over and nothing waits on you' : 'their turns are over and nothing waits on you'}.`);
+  for (const x of ts.filter((y) => y.did === 'failed')) out.push(`The task "${cut(x.name || x.ref, 40)}" in #${x.channel} couldn't restart: ${x.why}.`);
+  return out;
 }
 
 // ---------- the command line ----------

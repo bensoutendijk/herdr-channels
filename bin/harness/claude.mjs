@@ -11,7 +11,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, rea
 import { join } from 'node:path';
 import { promptSettings } from '../prompts.mjs';
 import { feedFlags } from '../feed.mjs';
-import { launch as launchTerminal, newSessionId, runningTerm, termJobOf, termName } from './claude-terminal.mjs';
+import { launch as launchTerminal, newSessionId, runningTerm, terminalArgs, termJobOf, termName } from './claude-terminal.mjs';
 
 // A refusal the user can act on: bin/channels.mjs prints its message and exits 1, as for its own.
 export class HarnessError extends Error {
@@ -130,7 +130,7 @@ export function readLive(home, { starts = procStarts } = {}) {
   for (const s of liveRecords(home, starts)) {
     // Another process can hold the same session (someone has it open in a terminal): the job's own process wins.
     if (out.get(s.sessionId)?.job && !s.jobId) continue;
-    out.set(s.sessionId, { pid: s.pid, status: s.status ?? null, waitingFor: s.waitingFor ?? null, name: s.name ?? '', nameSource: s.nameSource ?? null, job: s.jobId ?? null, cwd: s.cwd ?? null, bridge: s.bridgeSessionId ?? null, version: s.version ?? null, kind: s.kind ?? null, verified: s.verified, touchedAt: s.touchedAt });
+    out.set(s.sessionId, { pid: s.pid, status: s.status ?? null, waitingFor: s.waitingFor ?? null, name: s.name ?? '', nameSource: s.nameSource ?? null, job: s.jobId ?? null, cwd: s.cwd ?? null, bridge: s.bridgeSessionId ?? null, version: s.version ?? null, kind: s.kind ?? null, startedAt: Number.isFinite(s.startedAt) ? s.startedAt : null, verified: s.verified, touchedAt: s.touchedAt });
   }
   return out;
 }
@@ -838,7 +838,7 @@ async function typeIntoView({ deps, ref, jobId, sid, job, body }) {
 // working, or showing a dialog, isn't interrupted; one that isn't a background job can't be reached.
 // Answers { delivered_as: 'resumed', job }, { delivered_as: 'typed', job } or { delivered_as: 'copy_started', job,
 // copy_session_id, why }: a copy is Claude Code's own doing (why says what it and send saw), and the caller files it.
-export async function send({ deps, facts: { s, job, live, st }, body, machine, stopWaitMs }) {
+export async function send({ deps, facts: { s, job, live, st }, body, machine, stopWaitMs, fresh = false }) {
   const ref = `${machine}/${s.session_id}`;
   if (!job && !s.job) fail(`${ref} isn't a background session, so a message can't reach it: continue it where it runs.`);
   if (live && st.state === 'working') fail(`${ref} is working. Send it after it finishes; or type into it in its view in the panel.`);
@@ -866,6 +866,8 @@ export async function send({ deps, facts: { s, job, live, st }, body, machine, s
   }
   // Resumed from the folder the session last worked in, as its transcript says (a worktree it moved into, say),
   // which is where Claude Code keeps its transcript; the folder it started in when that one is gone.
+  // A channel task (`fresh`) resumes on today's launch options (see "refresh" below), the feed among them.
+  if (fresh) await freshFlags(deps, jobId);
   const file = job?.transcript && existsSync(job.transcript) ? job.transcript : findTranscript(deps.home, s.session_id);
   const worked = transcriptCwd(file);
   const cwd = [worked, own?.cwd, job?.cwd, s.cwd].find((d) => d && existsSync(d)) || deps.projects;
@@ -1020,5 +1022,150 @@ export async function takeName(deps, job, sessionId, name) {
 
 // The harness's own rename: true when Claude Code holds the name (a background job), false when only the store can.
 export const rename = ({ deps, task, name }) => renameJob(deps, task.job, name);
+
+// ---------- refresh: a running task on what is installed now ----------
+//
+// A task runs the Claude Code and the launch options it started with (its --settings: output style, prompt hook,
+// the feed; the feed's channel flags; Remote Control). A refresh (`channels refresh`, the Refresh click) restarts a
+// task that is behind on either, on the same session, once its turn is over: a task in a hidden terminal is stopped
+// and started again in a terminal of the same name (`claude --resume`, today's options); a background session is
+// stopped, the options its job keeps for every resume (`respawnFlags` in its state.json) are set to today's, and it
+// is resumed in place with no other argument (any argument would make Claude Code start a copy). Nothing of the
+// conversation is lost, and the task takes no turn for it.
+
+// The launch options channels owns, and how each one's value reads: everything else a task was started with (its
+// name, permission mode, model) is its own and stays.
+const OWNED = { '--settings': 'json', '--mcp-config': 'json', '--channels': 'value', '--append-system-prompt': 'value', '--dangerously-load-development-channels': 'value', '--remote-control': 'flag' };
+const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+// `--remote-control` takes an optional name (a background job keeps it without one).
+const skipName = (argv, i) => (argv[i + 1] != null && !`${argv[i + 1]}`.startsWith('-') ? i + 1 : i);
+
+// What a command line says in the options channels owns, as one comparable string (JSON values compared parsed, with
+// their keys in order). Options after `--` (a brief) aren't options.
+export function launchKey(argv) {
+  const out = {};
+  const a = Array.isArray(argv) ? argv : [];
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === '--') break;
+    const kind = OWNED[a[i]];
+    if (!kind) continue;
+    if (kind === 'flag') { out[a[i]] = [true]; i = skipName(a, i); continue; }
+    let v = a[i + 1];
+    if (kind === 'json') { try { v = sorted(JSON.parse(v)); } catch { /* compared as text */ } }
+    (out[a[i]] ??= []).push(v ?? null);
+    i++;
+  }
+  return JSON.stringify(sorted(out));
+}
+
+// A job's respawn flags with the options channels owns replaced by `owned`.
+export function respawnWith(flags, owned) {
+  const out = [];
+  const a = Array.isArray(flags) ? flags : [];
+  for (let i = 0; i < a.length; i++) {
+    const kind = OWNED[a[i]];
+    if (!kind) { out.push(a[i]); continue; }
+    i = kind === 'flag' ? skipName(a, i) : i + 1;
+  }
+  return [...out, ...owned];
+}
+
+// Today's owned options for a background task, as start gives them (Remote Control without its name, as a job keeps
+// it).
+export function bgOptions(deps) {
+  const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
+  return [...(remoteOn() ? ['--remote-control'] : []), ...withSettings(feed, taskSettings(deps)).filter((f) => f !== '--')];
+}
+// Today's options for a task in a hidden terminal, as wakeTerminal gives them.
+const termOptions = (deps, dir, sessionId) => terminalArgs({ dir, sessionId, resume: true, name: 'Task', remote: remoteOn(), settings: termSettings(deps) });
+
+// What the running task was launched with, against what a start would give it today: { now, want, behind } (keys
+// from launchKey), or null when that can't be read (no job record, no terminal).
+export async function launchOf({ deps, dir, task, live }) {
+  if (task.terminal) {
+    const r = await deps.run(deps.hc, ['get', termName(task.session_id), '--json'], { timeout: 15_000 });
+    let argv = null;
+    try { const t = JSON.parse(r.out); argv = t?.state === 'live' ? t.argv : null; } catch { argv = null; }
+    if (!Array.isArray(argv)) return null;
+    const now = launchKey(argv);
+    const want = launchKey(termOptions(deps, dir, task.session_id));
+    return { now, want, behind: now !== want };
+  }
+  const job = jobState(deps.home, live?.job ?? task.job);
+  if (!Array.isArray(job?.respawnFlags)) return null;
+  const now = launchKey(job.respawnFlags);
+  const want = launchKey(bgOptions(deps));
+  return { now, want, behind: now !== want };
+}
+
+// Sets a stopped job's respawn flags to today's options, read back until they hold (Claude Code's daemon may write the
+// same file as the job stops). true when they hold.
+export async function freshFlags(deps, job) {
+  if (!job || !/^[A-Za-z0-9_-]{1,64}$/.test(job)) return false;
+  const file = join(deps.home, '.claude', 'jobs', job, 'state.json');
+  const owned = bgOptions(deps);
+  const want = launchKey(owned);
+  for (let k = 0; k < 5; k++) {
+    const s = readJson(file);
+    if (!s || typeof s !== 'object' || !Array.isArray(s.respawnFlags)) return false;
+    if (launchKey(s.respawnFlags) === want) { if (k > 0) return true; } else {
+      const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify({ ...s, respawnFlags: respawnWith(s.respawnFlags, owned) }, null, 2)}`, { mode: 0o600 });
+      renameSync(tmp, file);
+    }
+    await deps.sleep(k === 0 ? 300 : 200);
+  }
+  return launchKey(readJson(file)?.respawnFlags) === want;
+}
+
+// Restarts a running task whose turn is over on what is installed now (see above). `live` is its process's record as
+// the refresh saw it idle. Answers { did: 'restarted' | 'waits' | 'failed', why }.
+export async function restartTask({ deps, dir, task, live }) {
+  const sid = task.session_id;
+  const still = () => { const now = readLive(deps.home).get(sid); return now?.pid === live.pid && now.status === 'idle' ? null : `its claude is ${now?.status ?? 'gone'}`; };
+  if (task.terminal) {
+    const t = await runningTerm(deps, sid);
+    if (!t) return { did: 'waits', why: 'herdr-core can\'t see its terminal' };
+    // A draft typed in its view in the panel would be lost.
+    const r = await deps.run(deps.hc, ['read', t.address], { timeout: 15_000 });
+    const draft = r.code === 0 ? promptDraft(r.out) : null;
+    if (draft === null) return { did: 'waits', why: 'its prompt isn\'t on screen', draft: true };
+    if (draft) return { did: 'waits', why: 'a draft is typed in its prompt', draft: true };
+    const busy = still();
+    if (busy) return { did: 'waits', why: busy };
+    try { process.kill(live.pid, 'SIGTERM'); } catch (err) { return { did: 'failed', why: `couldn't stop its claude (pid ${live.pid}): ${err.code ?? err.message}` }; }
+    if (!(await exited(deps, live.pid, 30_000))) return { did: 'failed', why: `its claude still runs 30s after it was stopped (pid ${live.pid})` };
+    // Its terminal ends with its claude; a new one under the same name starts it again on the same session.
+    for (let i = 0; i < 25 && (await runningTerm(deps, sid)); i++) await deps.sleep(200);
+    try {
+      const w = await wakeTerminal({ deps, dir, task });
+      return { did: 'restarted', terminal: w.terminal };
+    } catch (err) { return { did: 'failed', why: err.message }; }
+  }
+  const job = live.job ?? task.job;
+  if (!job) return { did: 'failed', why: 'it isn\'t a background session' };
+  const busy = still();
+  if (busy) return { did: 'waits', why: busy };
+  const stop = await deps.run(deps.claude, ['stop', job], { cwd: deps.home, env: cleanEnv(), timeout: 60_000 });
+  if (stop.code !== 0) return { did: 'failed', why: `couldn't stop it: ${cut(oneLine(stop.err || stop.out || 'no output'), 200)}` };
+  if (!(await exited(deps, live.pid, 30_000))) return { did: 'failed', why: `its claude still runs 30s after it was stopped (pid ${live.pid}); it resumes with the next message` };
+  const left = await released(deps, sid, 30_000);
+  if (left.length) return { did: 'failed', why: `it stopped, but another Claude Code process still holds it (${left.map(holderLine).join('; ')}); it resumes with the next message` };
+  if (!(await freshFlags(deps, job))) return { did: 'failed', why: 'it stopped, but its job\'s options couldn\'t be set; it resumes with the next message' };
+  return wakeJob({ deps, sid, job, cwd: live.cwd });
+}
+
+// Resumes a stopped background task in place with no prompt and no option (it keeps its job's), from the folder its
+// transcript says it last worked in. A copy Claude Code starts instead is stopped again.
+export async function wakeJob({ deps, sid, job, cwd = null }) {
+  const j = jobState(deps.home, job);
+  const file = j?.linkScanPath && existsSync(j.linkScanPath) ? j.linkScanPath : findTranscript(deps.home, sid);
+  const where = [transcriptCwd(file), j?.cwd, cwd].find((d) => d && existsSync(d)) || deps.projects;
+  const r = await deps.run(deps.claude, ['--bg', '--resume', sid], { cwd: where, env: cleanEnv(), timeout: 90_000 });
+  const woke = (/backgrounded · (\S+)/.exec(`${r.out}\n${r.err}`) || [])[1];
+  if (woke && woke !== job) await deps.run(deps.claude, ['stop', woke], { cwd: deps.home, env: cleanEnv(), timeout: 60_000 });
+  if (woke === job) return { did: 'restarted' };
+  return { did: 'failed', why: woke ? `Claude Code started a copy (${woke}) instead of resuming it, and the copy was stopped; it resumes with the next message` : `it didn't resume: ${cut(oneLine(r.err || r.out || 'no output'), 200)}` };
+}
 
 export default { id, label, caps, installed, checkStart, start, startEmpty, scan, look, startedSince, withLast, remote, row, find, facts, read, send, rename };

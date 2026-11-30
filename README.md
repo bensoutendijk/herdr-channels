@@ -222,7 +222,8 @@ With a store on another machine:
   resolve, rename, icon, instructions, archive). The features are `chat-bg` (the chat in a background
   terminal), `seen` (unread dots, and bold names in the sidebar), `refresh` (the restart offer in the updates toast, from `updates` in `list --json`),
   `routines`, `rename-task`, `refresh-all` (Refresh all chats: `<command> refresh --all --json`,
-  which prints `{ "summary": "..." }`) and `move-task` (a task menu's Move to channel…:
+  which prints `{ "summary": "..." }`), `refresh-tasks` (Refresh restarts the tasks behind too:
+  `tasks` and `asked_tasks` in `updates`, `tasks` in `refresh --json`) and `move-task` (a task menu's Move to channel…:
   `<command> move-task <task> <channel>`, which keeps the task's record whole, resolved or not). A task's `asking` in `list --json` (`{ state, at }`: a
   `question`, `prompt` or `approval`, and when it was filed) lets the sidebar stop marking a question
   nobody answered in two days; without it, every waiting task is marked.
@@ -317,7 +318,7 @@ installer's summary says which chats restarted and which wait. Nothing needs `/e
 Claude Code updates itself. A chat keeps running the version it started with, so when a newer one is
 installed, the same toast says which version is new and how many chats run an older one: "Claude
 Code 2.1.329. 2 chats run 2.1.328. Click to restart them." A click restarts the idle chats on it now
-and the rest as their turns end ("Restarting chats…"), and the toast then says what it did. The keys
+and the rest as their turns end ("Restarting chats and tasks…"), and the toast then says what it did. The keys
 `channels.update` and `channels.refresh` (keys.json) do what the clicks do.
 
 A restart never interrupts a turn or loses a draft. A chat is restarted only while Claude Code
@@ -325,17 +326,29 @@ reports it idle, herdr-core reports its terminal not working, and its prompt is 
 `claude` is stopped and the chat starts again by itself in the same terminal. A chat with a draft
 typed in its prompt waits until the draft is sent or cleared.
 
-Refresh applies what is installed; it doesn't pull this repository or run `claude update`. Tasks are
-never restarted: `channels send` restarts a task's process for each message, so a task runs the
-newest Claude Code from its next message on.
+The same click refreshes the channels' tasks. An open task (not resolved) whose session still runs
+is behind when it runs an older Claude Code than is installed, or was started with other launch
+options than a task gets today (its output style, the hook that lets the chat answer its prompts,
+the channel feed, Remote Control). The toast counts those too ("… and 3 tasks run an older
+version"), and a click restarts each one on the same session, so its conversation goes on where it
+was: a task in a hidden terminal starts again in a terminal of the same name, a background session
+resumes under the same id and job. A task is never restarted in the middle of a turn, while it shows
+a question or a permission prompt, or while background work it started still runs: it waits, and
+restarts as soon as it is idle (each chat's listener and the routines timer look again until none
+waits). An install alone restarts no task. A resolved task, or one whose session has stopped, isn't
+restarted now: it runs what is installed when it next continues (a message to it restarts it first,
+and a stopped one starts on today's options).
+
+Refresh applies what is installed; it doesn't pull this repository or run `claude update`.
 
 Some things a chat reads only when it starts, with nothing newer installed: an organization turning
 on Claude Code channels, say, or other account settings. To restart every chat anyway, open the `···`
-next to **Channels** at the top of the sidebar and pick **Refresh all chats** (or run `channels
-refresh --all`). The same rules hold: idle chats restart now, a chat mid-turn when its turn ends, a
-chat with a draft once its prompt is empty. The sidebar shows Refreshing… and then what it did.
+next to **Channels** at the top of the sidebar and pick **Refresh all chats and tasks** (or run
+`channels refresh --all`). The same rules hold: idle chats and tasks restart now, one mid-turn when
+its turn ends, a chat with a draft once its prompt is empty. The sidebar shows Refreshing… and then
+what it did.
 
-<img src="docs/refresh-all-menu.png" width="400" alt="The ··· next to Channels at the top of the sidebar, open on its one item: a circular arrow and Refresh all chats">
+<img src="docs/refresh-all-menu.png" width="400" alt="The ··· next to Channels at the top of the sidebar, open on its one item: a circular arrow and Refresh all chats and tasks">
 
 Herdr's command palette (⌘⇧P) lists only Herdr's own commands; a mod can't add to it. For a key
 instead, bind the mod's `refresh-all` command in `~/.config/herdr-app/keys.json` (the mod's name is

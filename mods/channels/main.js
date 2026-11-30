@@ -1232,7 +1232,7 @@ export default class Channels extends View {
         .child(svg(ICON("layers")).size(16).flex_none().text_color(t.accent))
         .child(div().flex_1().text_size(14).font_medium().child("Channels"))
         // The sidebar's own menu: what acts on every channel at once.
-        .when(has("refresh-all"), (el) => el.child(this.tool("side-more", "···", () => openOverlay({ mod: MOD, kind: "popup", width: 200, height: 44, props: { sidemenu: true } }), t))))
+        .when(has("refresh-all"), (el) => el.child(this.tool("side-more", "···", () => openOverlay({ mod: MOD, kind: "popup", width: has("refresh-tasks") ? 250 : 200, height: 44, props: { sidemenu: true } }), t))))
       .when(Boolean(data?.error), (el) => el.child(div().px(18).py(4).text_size(12).text_color(t.blocked).child(data.error)))
       .when(!data, (el) => el.child(div().px(18).py(4).text_size(12).text_color(t.dim).child("Loading channels…")))
       .when(Boolean(failed) && Date.now() - failed.at < 12000, (el) => el.child(div().px(18).py(4).text_size(12).text_color(t.blocked).child(failed?.message ?? "")))
@@ -1558,7 +1558,7 @@ export default class Channels extends View {
       .child(h_flex().id("sm-refresh-all").mx(4).px(10).h(34).gap(10).items_center().rounded(6).cursor_pointer()
         .text_size(13.5).text_color(t.foreground).hover((s) => s.bg(t.hover))
         .on_click(() => { closeOverlay(p.overlay); setShared(REFRESH_ALL, Date.now()); })
-        .child(svg(ICON("rotate-cw")).size(15)).child("Refresh all chats"));
+        .child(svg(ICON("rotate-cw")).size(15)).child(has("refresh-tasks") ? "Refresh all chats and tasks" : "Refresh all chats"));
   }
 
   // ---------- the tasks panel's New session menu: one item per harness ----------
