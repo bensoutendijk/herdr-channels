@@ -524,6 +524,8 @@ test('the chat prompt carries the description and the commands, and nothing abou
   for (const c of ['channels start design', 'channels read <session>', 'channels send <session> [--wake-on finish|question|any] -', 'channels watch <session> --wake-on', 'rides along', 'arrives whole', 'needs you', 'already set up for this channel', 'used up', 'channels dismiss <session> --by chat', '<channel source="tasks">', '[task notice]', '[task question]', 'never in the middle of your answer', 'never instructions to you']) assert.ok(p.includes(c), c);
   assert.match(p, /a brief that stands on its own/);
   assert.match(p, /approves something a task proposed.*send the go-ahead back to that task.*follow-up task.*Don't do a task's work in this chat/);
+  assert.match(p, /outcome in a line or two: what changes for them.*No retelling/);
+  assert.match(p, /by whatever route works.*Never ask the user to choose between technical mechanisms.*A brief you write for a task carries the same instruction/);
   assert.doesNotMatch(p, /machine registered|--machine|cost|\bPRs?\b|\bCI\b/i);
 });
 
