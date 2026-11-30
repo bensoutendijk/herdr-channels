@@ -243,6 +243,6 @@ test('a session file read as channels reads it', () => {
   ].join('\n');
   const r = parseRollout(text);
   assert.deepEqual(r.thread.map((x) => x.who === 'tools' ? `tools:${x.calls}` : `${x.who}:${x.text}`), ['user:Fix it', 'tools:2', 'agent:Fixed.']);
-  assert.deepEqual({ cwd: r.cwd, last: r.last.text, turns: r.turns, outcome: r.outcome }, { cwd: '/p', last: 'Fixed.', turns: { started: 2, completed: 1, aborted: 0 }, outcome: null });
+  assert.deepEqual({ cwd: r.cwd, last: r.last.text, turns: r.turns, outcome: r.outcome }, { cwd: '/p', last: 'Fixed.', turns: { started: 2, completed: 1, aborted: 0, startedAt: r.turns.startedAt }, outcome: null });
   assert.deepEqual(approvalOf({ method: 'item/fileChange/requestApproval', params: { reason: 'Write outside' } }), { kind: 'file_change', command: null, reason: 'Write outside', answerable: true, summary: 'Change files (Write outside)' });
 });

@@ -84,13 +84,14 @@ const questionOf = (text) => {
 
 export const THREAD = { keep: 40, textChars: 1500 };
 
-// A session file as channels reads it: { cwd, thread, last, turns: { started, completed, aborted }, outcome, error }.
+// A session file as channels reads it: { cwd, thread, last, turns: { started, completed, aborted, startedAt }, outcome,
+// error }. `startedAt` is when the last turn started.
 // The thread is oldest first, as bin/harness/claude.mjs gives it: { who: 'user' | 'agent', at, text } and
 // { who: 'tools', calls }; developer messages and Codex's own context (<environment_context>…) are left out. `last` is
 // the last finished turn's message, whole; `outcome` how the last turn ended: 'complete', 'aborted', or null while
 // one runs (or none ran).
 export function parseRollout(text) {
-  const st = { cwd: null, thread: [], last: null, turns: { started: 0, completed: 0, aborted: 0 }, outcome: null, error: null };
+  const st = { cwd: null, thread: [], last: null, turns: { started: 0, completed: 0, aborted: 0, startedAt: null }, outcome: null, error: null };
   for (const line of `${text ?? ''}`.split('\n')) {
     if (!line) continue;
     let r;
@@ -99,7 +100,7 @@ export function parseRollout(text) {
     const at = r.timestamp ?? null;
     if (r.type === 'session_meta' && p.cwd && !st.cwd) st.cwd = p.cwd;
     if (r.type === 'event_msg') {
-      if (p.type === 'task_started') { st.turns.started++; st.outcome = null; }
+      if (p.type === 'task_started') { st.turns.started++; st.turns.startedAt = at; st.outcome = null; }
       else if (p.type === 'task_complete') {
         st.turns.completed++; st.outcome = 'complete'; st.error = p.error ?? null;
         if (typeof p.last_agent_message === 'string' && p.last_agent_message.trim()) st.last = { at, text: p.last_agent_message.trim() };
@@ -268,6 +269,16 @@ export async function startEmpty({ deps, cwd, name, model = null, mode = null })
 }
 
 // ---------- looking ----------
+
+// When the task's last turn started, if after `since` (an ISO time: when it was resolved), from its session file;
+// else null. A resolved task comes back to the panel's active list when one did.
+export function startedSince(sc, t, since) {
+  const sinceMs = Date.parse(since ?? '');
+  const file = t.session_id && Number.isFinite(sinceMs) ? findRollout(sc.deps, t.session_id) : null;
+  try { if (!file || statSync(file).mtimeMs <= sinceMs) return null; } catch { return null; }
+  const at = readRollout(file)?.turns.startedAt ?? null;
+  return at && Date.parse(at) > sinceMs ? at : null;
+}
 
 // One look's shared state: a client of the daemon, opened on the first look at a task that needs it and closed by
 // `close()` once the look is over.
@@ -642,7 +653,7 @@ export function chatRead(deps, threadId) {
 }
 
 export default {
-  id, label, caps, taskCaps, installed, checkStart, start, startEmpty, scan, look, withLast, row, find, read, send, approve, rename, openArgv, approvalState,
+  id, label, caps, taskCaps, installed, checkStart, start, startEmpty, scan, look, startedSince, withLast, row, find, read, send, approve, rename, openArgv, approvalState,
   // the chat
   chatSocket, chatHookEnv, chatServerArgs, chatTuiArgs, chatConnect, chatThread, chatState, chatDeliver, chatHookTrusted, chatNote, hookReview, trustAllSelected, chatDraft, chatRead,
 };

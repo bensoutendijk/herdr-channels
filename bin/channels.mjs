@@ -687,6 +687,14 @@ async function lookTask(scans, deps, t) {
   return h.look(scans.get(h.id), t);
 }
 
+// When a turn of the task's session started after `since`, from its harness (null when it can't say).
+async function turnSince(scans, deps, t, since) {
+  const h = harnessOf(t);
+  if (!harnessOn(h) || !h.startedSince) return null;
+  if (!scans.has(h.id)) scans.set(h.id, await h.scan({ deps }));
+  try { return await h.startedSince(scans.get(h.id), t, since); } catch { return null; }
+}
+
 // A cloud session's event, from the list: it asks you (requires_action), or its turn ended (idle, with a summary of
 // it), or nothing yet. Its mark is the session's last event time, so the same state is news again only after the
 // session did something; the summary's fingerprint stops a repeat as for a local task.
@@ -818,6 +826,24 @@ function dismiss({ dir, ref, by }) {
     t.dismissed_by = by ?? null;
     t.unread = null;
     return { already: false, channel: c.name, task: t };
+  });
+}
+
+// A resolution holds until the task's next turn: a turn that started after it (typed in its view, sent from the panel
+// or the chat, or one it started itself) brings it back to the active list, where it is any other open task. One
+// superseded by a copy stays resolved: the copy is the task now. Answers whether a record came back.
+export function reviveTask(dir, ref, at = new Date().toISOString()) {
+  return updateStore(dir, (store) => {
+    const { found } = filedTasks(store, ref);
+    let back = false;
+    for (const { t } of found) {
+      if (!t.dismissed_at || t.superseded_by || Date.parse(at) <= Date.parse(t.dismissed_at)) continue;
+      t.dismissed_at = null;
+      t.dismissed_by = null;
+      t.revived_at = at;
+      back = true;
+    }
+    return back;
   });
 }
 
@@ -1204,6 +1230,7 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   // The task has its answer: a question it waited on is no longer news for the chat.
   if (filed) dropWaiting(dir, `${LOCAL}/${s.session_id}`);
   if (sent.delivered_as === 'resumed' || sent.delivered_as === 'typed') {
+    if (filed) reviveTask(dir, `${LOCAL}/${s.session_id}`); // a message is a new turn: a resolved task is back
     let watching = false;
     if (filed && (reg || asked)) {
       updateStore(dir, (store) => {
@@ -1249,6 +1276,7 @@ async function sendOther({ dir, deps, other: { h, task, channel, archived }, tex
   const asked = chatAsked(by === 'user' ? 'panel' : 'send', text);
   const sent = await h.send({ deps, task, body, machine: LOCAL });
   const reg = wake ? registration(wake, 'you sent it a message with --wake-on') : null;
+  reviveTask(dir, ref); // a message is a new turn (now, or after the one under way): a resolved task is back
   if (sent.delivered_as === 'resumed') dropWaiting(dir, ref);
   if (reg || asked) {
     updateStore(dir, (st) => {
@@ -1294,6 +1322,7 @@ async function sendCloud({ dir, deps, id, text, wake, by = 'chat' }) {
   try { await deps.cloud.send({ id, text: body }); } catch (err) { fail(`${err?.message ?? err}`); }
   const reg = wake && filed ? registration(wake, 'you sent it a message with --wake-on') : null;
   const asked = chatAsked(by === 'user' ? 'panel' : 'send', text);
+  if (filed) reviveTask(dir, ref); // a message is a new turn: a resolved task is back
   if (filed) {
     updateStore(dir, (st) => {
       for (const c of st.channels) {
@@ -1535,6 +1564,15 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     gateLog(dir, { channel: c.name, task: ref, name, kind, failed, ...(late ? { late } : {}), who, do: d.do, why: d.why, by: 'rule' });
     return { ...d, who };
   };
+  // A resolved task whose session started a turn since it was resolved is back (reviveTask): it is looked at below
+  // as any open task, and its turn's end is news.
+  for (const t of c.tasks) {
+    if (!t.dismissed_at || t.superseded_by || t.machine !== LOCAL || isCloud(t)) continue;
+    const at = await turnSince(scans, deps, t, t.dismissed_at);
+    if (!at || !reviveTask(dir, taskRef(t), at)) continue;
+    t.dismissed_at = null;
+    out.push({ level: 'back', task: taskRef(t), text: `started a turn at ${at}, after it was resolved: it is active again` });
+  }
   for (const t of c.tasks) {
     if (t.dismissed_at || t.machine !== LOCAL) continue;
     const now = await lookTask(scans, deps, t);
@@ -2786,6 +2824,7 @@ function listenLine(e, judged = () => null) {
   switch (e.level) {
     case 'routine': return `Types a routine run into the chat:\n${e.text}\n`;
     case 'wake': return `Wakes the chat with:\n${e.text}\n`;
+    case 'back': return `Brings ${e.task} back to the active list: it ${e.text}.\n`;
     case 'gone': return `Drops ${e.task}'s question: ${e.text ?? 'the task has moved on'}.\n`;
     case 'notice': return `Tells the chat, in one line${why}:\n${e.text}\n`;
     case 'asks': return `Tells the chat, in one line, and marks it waiting in the panel${why}:\n${e.text}\n`;
