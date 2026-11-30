@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -544,6 +544,79 @@ test('a finish is a one-line notice for the chat: no card, no unread dot, nothin
   assert.equal(list().channels[0].tasks.find((x) => x.job === 'dddd0001').unread, null);
   assert.equal(hook(ok, id), '');
   assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/, 'once');
+});
+
+// Issue #65: a task whose process died mid-turn (a sleep, a network loss) while Claude Code's job still says working.
+// Found days later it is failed, in the panel's list and in `read`, and the chat isn't told such old news; one that
+// died a few minutes ago is a failure the chat hears of. An idle task whose background command still runs says so.
+test('a task whose process died mid-turn is failed; found long after, it is old news for the panel only', (t) => {
+  const { ok, list, store, job, transcript, home, dir, live } = setup(t);
+  ok(['create', 'design']);
+  ok(['start', 'design', 'Draw the logo']);
+  ok(['start', 'design', 'Write the tagline']);
+  // The chat asked both five days ago; their turns then ran, and their processes died.
+  const s = store();
+  for (const x of s.channels[0].tasks) x.asked = { via: 'start', at: new Date(Date.now() - 5 * 86_400_000).toISOString(), text: 'x' };
+  writeFileSync(join(dir, 'channels.json'), JSON.stringify(s));
+  const age = (file, ms) => { const at = new Date(Date.now() - ms); utimesSync(file, at, at); };
+  const underWay = [{ type: 'user', message: { content: 'Draw the logo' }, origin: { kind: 'human' } }, { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash' }] } }];
+  const T2 = 'dddd0002-0000-4000-8000-000000000000';
+  const DAYS4 = 4 * 86_400_000;
+  job('dddd0001', { sessionId: SID, state: 'working', detail: 'Drawing', name: 'Draw the logo', updatedAt: new Date(Date.now() - DAYS4).toISOString() }, 3);
+  age(join(home, '.claude', 'jobs', 'dddd0001', 'state.json'), DAYS4);
+  transcript(SID, underWay);
+  age(join(home, '.claude', 'projects', '-x', `${SID}.jsonl`), DAYS4);
+  job('dddd0002', { sessionId: T2, state: 'working', detail: 'Writing', name: 'Write the tagline', updatedAt: new Date(Date.now() - 600_000).toISOString() }, 3);
+  age(join(home, '.claude', 'jobs', 'dddd0002', 'state.json'), 600_000);
+  transcript(T2, underWay);
+  age(join(home, '.claude', 'projects', '-x', `${T2}.jsonl`), 600_000);
+
+  const tasks = () => Object.fromEntries(list().channels[0].tasks.map((x) => [x.session_id, x]));
+  assert.deepEqual(['standing', 'state', 'stale'].map((k) => tasks()[SID][k]), ['ready', 'failed', true]);
+  const r = ok(['read', SID]);
+  assert.match(r, /^failed: Its process stopped in the middle of a turn/m);
+  assert.match(r, /Nothing runs it any more, though its records still said it was working; its last sign of life was 4 days ago/);
+  assert.match(ok(['list']), /"Draw the logo"  failed \(stopped 4 days ago, found after the fact\)/);
+
+  const out = ok(['listen', 'design', '--once']);
+  const notices = store().channels[0].notices ?? [];
+  assert.deepEqual(notices.map((n) => n.task), [`${HERE}/${T2}`], 'only the fresh failure is told');
+  assert.match(notices[0].text, /Write the tagline.*failed/);
+  assert.match(out, /stopped long before it was noticed/);
+  const log = readFileSync(join(dir, 'gate.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.deepEqual(log.filter((e) => e.task === `${HERE}/${SID}`).map((e) => [e.do, e.late, e.failed]), [['quiet', true, true]]);
+  assert.equal(store().channels[0].tasks.find((x) => x.session_id === SID).told.kind, 'done', 'recorded, so never told later');
+  assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/);
+
+  // Idle while a background command it started runs: its own standing, with how long ago its turn ended.
+  job('dddd0001', { sessionId: SID, state: 'done', detail: 'Started the poller', name: 'Draw the logo', inFlight: { tasks: 1 } }, 4);
+  transcript(SID, [...underWay, { type: 'assistant', message: { content: [{ type: 'text', text: 'The poller runs.' }] } }, { type: 'system', subtype: 'turn_duration', timestamp: new Date(Date.now() - 3 * 3_600_000).toISOString() }]);
+  live(SID, { status: 'shell', jobId: 'dddd0001' });
+  assert.deepEqual(['standing', 'state', 'background'].map((k) => tasks()[SID][k]), ['ready', 'waiting_on_job', 'command']);
+  assert.match(ok(['read', SID]), /Idle since its turn ended 3 hours ago \([^)]+\); a background command it started still runs\./);
+  assert.match(ok(['list']), /"Draw the logo"  idle · background command running · turn ended 3 hours ago/);
+});
+
+// Found in the sandbox repro: a resumed turn that dies before Claude Code adds to its timeline has the same work count
+// and the same last message as the finish told before it. It is still a failure the chat hears of, once.
+test('a turn cut off right after a finish that was told is told as a failure, not taken for a repeat', (t) => {
+  const { ok, store, job, transcript, home } = setup(t);
+  ok(['create', 'design']);
+  ok(['start', 'design', 'Draw the logo']);
+  job('dddd0001', { sessionId: SID, state: 'done', detail: 'drew it', name: 'Draw the logo', updatedAt: LATER }, 2);
+  transcript(SID, said('Logo drawn.'));
+  assert.match(ok(['listen', 'design', '--once']), /finished: Logo drawn\./);
+  // The chat sends it more; the turn starts, and its process dies at once (the same two timeline entries).
+  const s = store();
+  s.channels[0].tasks[0].asked = { via: 'send', at: new Date(Date.now() - 600_000).toISOString(), text: 'More' };
+  writeFileSync(join(home, 'store', 'channels.json'), JSON.stringify(s));
+  job('dddd0001', { sessionId: SID, state: 'working', detail: 'More', name: 'Draw the logo', updatedAt: new Date(Date.now() - 300_000).toISOString() }, 2);
+  const at = new Date(Date.now() - 300_000);
+  utimesSync(join(home, '.claude', 'jobs', 'dddd0001', 'state.json'), at, at);
+  transcript(SID, [...said('Logo drawn.'), { type: 'system', subtype: 'turn_duration' }, { type: 'user', message: { content: 'More' }, origin: { kind: 'human' } }]);
+  utimesSync(join(home, '.claude', 'projects', '-x', `${SID}.jsonl`), at, at);
+  assert.match(ok(['listen', 'design', '--once']), /Tells the chat, in one line \(it failed\):\nTask "Draw the logo" \([^)]+\) failed/);
+  assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/);
 });
 
 test('the notices server: a Claude Code channel that pushes each queued notice once, after initialize', async (t) => {

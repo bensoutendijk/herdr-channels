@@ -299,7 +299,7 @@ const unknown = (t, why) => ({
 //   active                  → working (waiting_on_user with a prompt when it waits on an approval)
 //   idle with a queued msg  → working: the next turn is about to start, so this is no finish
 //   idle / notLoaded        → by its last turn: asking (blocked), complete (done), aborted or failed (failed),
-//                             still started (paused: the daemon stopped mid-turn)
+//                             still started (working for a moment; then failed and stale: it was cut off)
 //   systemError             → failed
 export async function look(sc, t) {
   const sid = t.session_id;
@@ -322,16 +322,30 @@ export async function look(sc, t) {
   else {
     let queued = [];
     if (type === 'idle') { try { queued = await rpc.queuedMessages(c, sid); } catch { queued = []; } }
-    st = queued.length ? { state: 'working', doing: 'A queued message is next' } : byLastTurn(roll, type);
+    st = queued.length ? { state: 'working', doing: 'A queued message is next' } : byLastTurn(roll, type, file);
   }
   return snap(t, { sid, st, prompt, roll, file, at: iso(th.updatedAt), agentName: th.name || '' }, sc);
 }
 
-function byLastTurn(roll, type) {
+// A turn its session file says started and never ended, while nothing runs it (the daemon has the thread unloaded,
+// or idle for longer than a turn's last item takes to reach the file; a terminal that ended): it was cut off, as a
+// Claude Code session whose process died mid-turn is (issue #65). It failed, and `stale` says it was found so after
+// the fact, with `since`, the session file's last write.
+const STILL_MS = 90_000;
+function cutOff(file, doing, now = Date.now()) {
+  let at = null;
+  try { at = statSync(file).mtimeMs; } catch { /* no file */ }
+  return { state: 'failed', doing, stale: true, since: at ? new Date(at).toISOString() : null, quietMs: at ? now - at : Infinity };
+}
+
+function byLastTurn(roll, type, file = null) {
   if (!roll || !roll.turns.started) return { state: 'done', doing: 'No turn yet' };
   const t = roll.turns;
   if (roll.outcome == null && t.started > t.completed + t.aborted) {
-    return type === 'idle' ? { state: 'working', doing: 'Working' } : { state: 'paused', doing: 'Codex stopped while it was working' };
+    const cut = cutOff(file, type === 'idle' ? 'Codex left its turn unfinished' : 'Codex stopped in the middle of a turn');
+    if (type === 'idle' && cut.quietMs < STILL_MS) return { state: 'working', doing: 'Working' };
+    const { quietMs, ...st } = cut;
+    return st;
   }
   if (roll.outcome === 'aborted') return { state: 'failed', doing: 'Its turn was stopped' };
   if (roll.error) return { state: 'failed', doing: `Its turn failed: ${cut(oneLine(typeof roll.error === 'string' ? roll.error : JSON.stringify(roll.error)), 160)}` };
@@ -364,8 +378,8 @@ async function lookTerminal(sc, t) {
   let prompt = false;
   if (live && state === 'blocked') { st = { state: 'waiting_on_user', doing: 'Waiting on you: a prompt in its terminal' }; prompt = true; }
   else if (live && state === 'working') st = { state: 'working', doing: 'Working' };
-  else st = byLastTurn(roll, live ? 'idle' : 'notLoaded');
-  if (!live && st.state === 'working') st = { state: 'paused', doing: 'Its terminal ended while it was working' };
+  else st = byLastTurn(roll, live ? 'idle' : 'notLoaded', file);
+  if (!live && st.stale) st = { ...st, doing: 'Its terminal ended in the middle of a turn', gone: true };
   return snap(t, { sid, st, prompt, roll, file, at: null, agentName: '', terminal: t.codex.terminal }, sc);
 }
 
@@ -411,8 +425,8 @@ export const approvalCard = (a) => ({ state: a.answerable ? 'approval' : 'prompt
 export function row(sc, t) {
   const now = sc?.snaps?.get(t.session_id) ?? null;
   const name = t.named === 'user' && t.name ? t.name : now?.agentName || t.name || '';
-  const standing = !now ? null : now.kind === 'needs' ? 'needs' : now.st.state === 'working' || now.st.state === 'waiting_on_job' ? 'working' : now.st.state === 'unknown' ? null : 'ready';
-  return { session_id: t.session_id, name, remote_url: null, standing, state: now?.st.state ?? null };
+  const standing = !now ? null : now.kind === 'needs' ? 'needs' : now.st.state === 'working' ? 'working' : now.st.state === 'unknown' ? null : 'ready';
+  return { session_id: t.session_id, name, remote_url: null, standing, state: now?.st.state ?? null, doing: now?.st.doing ?? null, stale: Boolean(now?.st.stale), since: now?.st.since ?? null };
 }
 
 // A thread by its id, or the start of one (6 or more characters) among the daemon's recent threads.
@@ -443,7 +457,7 @@ export async function read({ deps, task, machine, limit }) {
     const messages = thread.slice(-limit).map((x, i, a) => (x.who === 'agent' && thread.length - a.length + i === lastAt && roll?.last ? { ...x, text: roll.last.text } : x));
     return {
       summary: {
-        id: task.session_id, machine, job: null, title: now.kept || now.agentName || task.name || '', state: now.st.state, doing: now.st.doing,
+        id: task.session_id, machine, job: null, title: now.kept || now.agentName || task.name || '', state: now.st.state, doing: now.st.doing, stale: Boolean(now.st.stale), since: now.st.since ?? null,
         project: null, folder: task.folder ?? roll?.cwd ?? null, waiting_on: now.kind === 'needs' ? now.waiting : null,
         result: null, last_agent_message: now.last, remote_url: null, harness: id,
         ...(now.approval ? { approval: { kind: now.approval.kind, command: now.approval.command, reason: now.approval.reason } } : {}),
@@ -463,7 +477,7 @@ export async function send({ deps, task, body, machine }) {
     const now = await lookTerminal(sc, task);
     if (now.st.state === 'working') fail(`${ref} is working. Send it after it finishes; or type into it in its view in the panel.`);
     if (now.prompt) fail(`${ref} is showing a prompt: answer it in its view in the panel.`);
-    if (now.st.state === 'paused' || !now.terminal) fail(`${ref}'s terminal has ended: open it in the panel to resume it there.`);
+    if (now.st.gone || !now.terminal) fail(`${ref}'s terminal has ended: open it in the panel to resume it there.`);
     const r = await deps.run(deps.hc, ['send', task.codex.terminal, body], { timeout: 60_000 });
     if (r.code !== 0) fail(`Couldn't type into ${ref}'s terminal: ${cut(oneLine(r.err || r.out || `hc exited ${r.code}`), 200)}`);
     return { delivered_as: 'resumed' };

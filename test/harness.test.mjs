@@ -3,11 +3,12 @@
 // harnesses, from Claude Code's own records in a fake home folder.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from '../bin/harness/index.mjs';
-import claude, { promptDraft, sessionState, stateOf, turnEnded } from '../bin/harness/claude.mjs';
+import claude, { holders, procStarts, promptDraft, readLive, sessionState, standingOf, stateOf, turnEnded } from '../bin/harness/claude.mjs';
 
 const SHAPE = ['installed', 'start', 'scan', 'look', 'withLast', 'row', 'find', 'read', 'send', 'rename'];
 
@@ -72,7 +73,9 @@ test('Claude\'s row names a task as `channels list` does', async () => {
   const h = home();
   try {
     const sc = await claude.scan({ deps: { home: h } });
-    assert.deepEqual(claude.row(sc, { machine: 'studio', session_id: 'aaaaaaaa-1111-4111-8111-111111111111', job: 'j1', name: 'filed' }, { local: 'studio' }), { session_id: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'Logo', remote_url: null });
+    assert.deepEqual(claude.row(sc, { machine: 'studio', session_id: 'aaaaaaaa-1111-4111-8111-111111111111', job: 'j1', name: 'filed' }, { local: 'studio' }), { session_id: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'Logo', remote_url: null, standing: 'needs', state: 'blocked', doing: 'Which colour?', ended_at: null, background: null, stale: false, since: null });
+    // A task with no records of its own here says nothing of where it stands: the store's word stands.
+    assert.equal(claude.row(sc, { machine: 'studio', session_id: 'cccccccc-3333-4333-8333-333333333333', job: null, name: 'kept' }, { local: 'studio' }).standing, null);
     assert.equal(claude.row(sc, { machine: 'studio', session_id: 'cccccccc-3333-4333-8333-333333333333', job: null, name: 'kept' }, { local: 'studio' }).name, 'kept');
   } finally { rmSync(h, { recursive: true, force: true }); }
 });
@@ -100,7 +103,7 @@ test('Claude\'s state tells a turn that is over, while background work runs, fro
 
     const live = { status: 'busy' };
     const job = { state: 'working', detail: 'Sleeper running', inFlight: 1 };
-    assert.deepEqual(stateOf({ live, job, turnOver: true }), { state: 'waiting_on_job', doing: 'Its turn is over, but a background task it started is still running' });
+    assert.deepEqual(stateOf({ live, job, turnOver: true, turnAt: '2026-11-25T10:00:00Z' }), { state: 'waiting_on_job', doing: 'Its turn is over, but a background task it started is still running', background: 1, ended_at: '2026-11-25T10:00:00Z' });
     assert.equal(stateOf({ live, job: { ...job, inFlight: 2 }, turnOver: true }).doing, 'Its turn is over, but 2 background tasks it started are still running');
     assert.deepEqual(stateOf({ live, job, turnOver: false }), { state: 'working', doing: 'Sleeper running' });
     assert.deepEqual(stateOf({ live, job, turnOver: null }), { state: 'working', doing: 'Sleeper running' });
@@ -113,6 +116,139 @@ test('Claude\'s state tells a turn that is over, while background work runs, fro
     assert.equal(sessionState(h, 's1', { live, job: { ...job, transcript: under } }).state, 'working');
     assert.equal(sessionState(h, 's1', { live, job: { ...job, inFlight: 0, transcript: over } }).state, 'working');
   } finally { rmSync(h, { recursive: true, force: true }); }
+});
+
+// Issue #65: tasks whose sessions died in a sleep or a network loss kept showing as working for days, and tasks idle
+// while a background command they started still ran looked busy. A fake home with Claude Code's records, aged as
+// they would be days later.
+function deadHome(t) {
+  const h = mkdtempSync(join(tmpdir(), 'harness-dead-'));
+  const sleepers = [];
+  t.after(() => {
+    for (const pid of sleepers) { try { process.kill(pid); } catch { /* gone */ } }
+    rmSync(h, { recursive: true, force: true });
+  });
+  const old = (file, ms) => { const at = new Date(Date.now() - ms); utimesSync(file, at, at); };
+  const job = (id, state, ageMs = 0) => {
+    const dir = join(h, '.claude', 'jobs', id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'state.json'), JSON.stringify({ updatedAt: new Date(Date.now() - ageMs).toISOString(), ...state }));
+    writeFileSync(join(dir, 'timeline.jsonl'), '{}\n');
+    old(join(dir, 'state.json'), ageMs);
+  };
+  const transcript = (sid, entries, ageMs = 0) => {
+    const dir = join(h, '.claude', 'projects', 'p');
+    mkdirSync(dir, { recursive: true });
+    const f = join(dir, `${sid}.jsonl`);
+    writeFileSync(f, entries.map((x) => JSON.stringify(x)).join('\n'));
+    old(f, ageMs);
+    return f;
+  };
+  // A process's record. `pid` defaults to a fresh `sleep` (a live process); procStart is what the record claims.
+  const record = (sid, extra = {}, ageMs = 0) => {
+    let pid = extra.pid;
+    if (!pid) {
+      pid = Number(spawnSync('sh', ['-c', 'sleep 60 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).stdout.trim());
+      sleepers.push(pid);
+    }
+    const dir = join(h, '.claude', 'sessions');
+    mkdirSync(dir, { recursive: true });
+    const f = join(dir, `${pid}.json`);
+    writeFileSync(f, JSON.stringify({ sessionId: sid, kind: 'bg', status: 'busy', ...extra, pid }));
+    old(f, ageMs);
+    return pid;
+  };
+  // The start time a record of this pid would say, as Claude Code writes it (ctime, in UTC).
+  const startOf = (pid) => spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' } }).stdout.trim().replace(/\s+/g, ' ');
+  const look = (sid, jobId, task = {}) => claude.look(claude.scan({ deps: { home: h } }), { machine: 'studio', session_id: sid, job: jobId, ...task });
+  return { h, job, transcript, record, startOf, look };
+}
+const DAYS4 = 4 * 86_400_000;
+const S1 = 'dddddddd-1111-4111-8111-111111111111';
+const ask = (text, at = '2026-11-25T09:59:00Z') => ({ type: 'user', message: { content: text }, origin: { kind: 'human' }, timestamp: at });
+const say = (text) => ({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+const call = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash' }] } };
+const ended = (at = '2026-11-25T10:00:00Z') => ({ type: 'system', subtype: 'turn_duration', durationMs: 1000, timestamp: at });
+
+test('a session Claude Code still calls working, with no process, failed mid-turn, or is done when its turn had ended', (t) => {
+  const { job, transcript, look } = deadHome(t);
+  // The issue's repro: a turn ended, a message started the next, and the machine slept through it. Days later the job
+  // still says working and nothing runs it.
+  job('j1', { sessionId: S1, state: 'working', detail: 'Check the poller', name: 'Poller' }, DAYS4);
+  transcript(S1, [ask('Start'), say('Started.'), ended(), ask('Check the poller'), call], DAYS4);
+  const dead = look(S1, 'j1');
+  assert.deepEqual([dead.st.state, dead.kind, dead.st.stale], ['failed', 'done', true]);
+  assert.equal(dead.st.doing, 'Its process stopped in the middle of a turn');
+  assert.ok(Math.abs(Date.parse(dead.st.since) - (Date.now() - DAYS4)) < 5000, 'its last sign of life');
+  assert.equal(claude.row(claude.scan({ deps: { home: dead.home } }), { machine: 'studio', session_id: S1, job: 'j1' }, { local: 'studio' }).standing, 'ready');
+
+  // One whose transcript shows its turn ended before the process went: done, not failed.
+  transcript(S1, [ask('Start'), say('Done, here it is.'), ended()], DAYS4);
+  assert.deepEqual([look(S1, 'j1').st.state, look(S1, 'j1').st.stale], ['done', true]);
+
+  // A moment without a process is a worker Claude Code's daemon is starting again: still working.
+  job('j1', { sessionId: S1, state: 'working', detail: 'Check the poller' }, 5_000);
+  transcript(S1, [ask('Check the poller'), call], 5_000);
+  assert.deepEqual([look(S1, 'j1').st.state, look(S1, 'j1').kind], ['working', null]);
+});
+
+test('a process record whose pid another process took since is a dead one\'s; the real one still works', (t) => {
+  const { h, job, transcript, record, startOf, look } = deadHome(t);
+  job('j1', { sessionId: S1, state: 'working', detail: 'Check the poller' }, DAYS4);
+  transcript(S1, [ask('Check the poller'), call], DAYS4);
+  // Its process died without taking its record away; days later its pid is some other process's.
+  const pid = record(S1, { jobId: 'j1', procStart: 'Wed Nov 25 09:58:00 2026' }, DAYS4);
+  assert.equal(readLive(h).size, 0, 'the record is not taken for a live process');
+  assert.deepEqual(holders(h, S1), [], 'nor does it hold the session for a resume');
+  assert.equal(look(S1, 'j1').st.state, 'failed');
+  // The record of the process that really runs it (its start time matches) is believed, however quiet the session.
+  record(S1, { pid, jobId: 'j1', procStart: startOf(pid) }, DAYS4);
+  const live = readLive(h).get(S1);
+  assert.deepEqual([live?.pid, live?.verified], [pid, true]);
+  assert.deepEqual([look(S1, 'j1').st.state, look(S1, 'j1').st.stale], ['working', undefined]);
+  // A record that gives no start time can't be checked: busy for hours without a word anywhere, it is a dead one's.
+  record(S1, { pid, jobId: 'j1' }, DAYS4);
+  assert.equal(readLive(h).get(S1)?.verified, false);
+  assert.equal(look(S1, 'j1').st.state, 'failed');
+  // … but one that wrote a moment ago is believed.
+  transcript(S1, [ask('Check the poller'), call], 60_000);
+  assert.equal(look(S1, 'j1').st.state, 'working');
+  assert.equal(procStarts([pid]).get(pid) > 0, true);
+});
+
+test('a copy and a session restarted for Remote Control reconcile the same way, and keep their name and link', (t) => {
+  const { h, job, transcript, record, look } = deadHome(t);
+  const COPY = 'eeeeeeee-2222-4222-8222-222222222222';
+  // The copy `send` started for a finished session, then restarted once to turn Remote Control on: its job carries
+  // the link, and the restarted process's record is left behind with a pid that is someone else's now.
+  job('j2', { sessionId: COPY, state: 'working', detail: 'Follow up on the PR', name: 'From the user via #ops', nameSource: 'auto', bridgeSessionId: 'cse_01AbCdEfGhIjKlMnOp', respawnFlags: ['--remote-control', 'Poller'] }, DAYS4);
+  transcript(COPY, [ask('Follow up on the PR'), call], DAYS4);
+  record(COPY, { jobId: 'j2', procStart: 'Wed Nov 25 09:58:00 2026', bridgeSessionId: 'session_01AbCdEfGhIjKlMnOp' }, DAYS4);
+  const task = { how: 'copied', name: 'Poller', copy_of: `studio/${S1}` };
+  const now = look(COPY, 'j2', task);
+  assert.deepEqual([now.st.state, now.kept], ['failed', 'Poller']);
+  const r = claude.row(claude.scan({ deps: { home: h } }), { machine: 'studio', session_id: COPY, job: 'j2', ...task }, { local: 'studio' });
+  assert.deepEqual([r.name, r.standing, r.state, r.stale, r.remote_url], ['Poller', 'ready', 'failed', true, 'https://claude.ai/code/session_01AbCdEfGhIjKlMnOp']);
+});
+
+test('idle while a background command it started runs: its own standing, since its turn ended; asking still asks', (t) => {
+  const { h, job, transcript, record, startOf, look } = deadHome(t);
+  job('j1', { sessionId: S1, state: 'done', detail: 'Started the poller', inFlight: { tasks: 1 } }, DAYS4);
+  transcript(S1, [ask('Start the poller'), call, say('The poller runs in the background.'), ended('2026-11-25T10:00:00Z')], DAYS4);
+  const pid = record(S1, { jobId: 'j1', status: 'shell' });
+  record(S1, { pid, jobId: 'j1', status: 'shell', procStart: startOf(pid) });
+  const idle = look(S1, 'j1');
+  assert.deepEqual(idle.st, { state: 'waiting_on_job', doing: 'Its turn is over, but a background command it started is still running', background: 'command', ended_at: '2026-11-25T10:00:00Z' });
+  assert.equal(idle.kind, null, 'no news: nothing ended now');
+  const r = claude.row(claude.scan({ deps: { home: h } }), { machine: 'studio', session_id: S1, job: 'j1' }, { local: 'studio' });
+  assert.deepEqual([r.standing, r.state, r.background, r.ended_at], ['ready', 'waiting_on_job', 'command', '2026-11-25T10:00:00Z']);
+  assert.equal(standingOf({ state: 'working' }), 'working');
+
+  // Its turn ended on a question: it waits on the user (the needs mark, a card and a notice), and the command runs on.
+  job('j1', { sessionId: S1, state: 'blocked', needs: 'Red or blue?', inFlight: { tasks: 1 } }, DAYS4);
+  const asks = look(S1, 'j1');
+  assert.deepEqual([asks.st.state, asks.st.background, asks.kind, asks.waiting], ['blocked', 'command', 'needs', 'Red or blue?']);
+  assert.equal(claude.row(claude.scan({ deps: { home: h } }), { machine: 'studio', session_id: S1, job: 'j1' }, { local: 'studio' }).standing, 'needs');
 });
 
 test('promptDraft reads Claude Code\'s prompt off a screen', () => {

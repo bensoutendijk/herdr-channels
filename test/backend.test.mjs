@@ -113,6 +113,33 @@ test('a task\'s standing: Claude Code\'s list on its machine first, then the sto
   assert.equal(B.standingOf(null, 'done'), 'ready', 'only the three standings are taken');
 });
 
+// Issue #65: Claude Code's list calls a session working days after its process died mid-turn, and busy while it sits
+// idle with a background command running. A store that reconciles (`state` beside `standing`) is believed first.
+test('a Claude Code task\'s standing: the store\'s reconciled one first, else Claude Code\'s list, which a finished turn makes ready', () => {
+  assert.equal(B.claudeStanding({ standing: 'ready', state: 'failed' }, 'working'), 'ready', 'dead mid-turn: not working');
+  assert.equal(B.claudeStanding({ standing: 'ready', state: 'waiting_on_job' }, 'working'), 'ready', 'idle with a background command');
+  assert.equal(B.claudeStanding({ standing: 'needs', state: 'blocked' }, 'working'), 'needs');
+  assert.equal(B.claudeStanding({ standing: null, state: null }, 'working'), 'working', 'a store that gives none: Claude Code\'s list');
+  assert.equal(B.claudeStanding({ standing: 'needs' }, null), 'needs', 'a hub\'s word for a third machine');
+  assert.equal(B.agentStanding({ state: 'done', status: 'busy' }), 'ready', 'busy only with a background command');
+  assert.equal(B.agentStanding({ state: 'blocked', status: 'busy' }), 'needs');
+  assert.equal(B.agentStanding({ state: 'working', status: 'busy' }), 'working');
+  assert.equal(B.agentStanding({ state: 'failed' }), 'ready');
+  assert.equal(B.agentStanding(null), 'ready');
+});
+
+test('a task idle with a background command, or failed, says so in its row and header', () => {
+  const ago = () => '4d';
+  assert.deepEqual(B.taskLook({ standing: 'ready', state: 'waiting_on_job', background: 'command', ended_at: 'x' }, ago),
+    { mark: 'idle', right: 'idle 4d', label: 'Idle · background command running · turn ended 4d ago' });
+  assert.deepEqual(B.taskLook({ standing: 'needs', state: 'blocked', background: 2, ended_at: 'x' }, ago),
+    { mark: null, right: 'idle 4d', label: 'Needs input · 2 background tasks running · turn ended 4d ago' });
+  assert.equal(B.taskLook({ standing: 'ready', state: 'waiting_on_job', background: 'command', ended_at: 'x' }, () => 'now').label, 'Idle · background command running · turn just ended');
+  assert.deepEqual(B.taskLook({ standing: 'ready', state: 'failed', stale: true }, ago), { mark: 'failed', right: null, label: 'Stopped mid-turn · ready for review' });
+  assert.deepEqual(B.taskLook({ standing: 'working', state: 'working' }, ago), { mark: null, right: null, label: null });
+  assert.deepEqual(B.taskLook({ standing: 'ready' }, ago), { mark: null, right: null, label: null });
+});
+
 test('the Routines dialog names whose clock a routine keeps: this Mac\'s, or the store machine\'s', () => {
   assert.deepEqual(B.routineClock(null), { times: "Times are this Mac's local time.", short: "Times are this Mac's.", missed: 'If the Mac was asleep, still run it within' });
   assert.deepEqual(B.routineClock('server'), { times: "Times are server's local time.", short: "Times are server's.", missed: 'If server was off, still run it within' });

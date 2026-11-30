@@ -6,6 +6,7 @@
 // Plain functions with no state of their own: `deps` (bin/channels.mjs, defaultDeps) carries the home folder, the
 // `claude` to run and how to run programs, so the tests run them against fixtures.
 import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -65,19 +66,68 @@ export const alive = (pid) => {
   try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
 };
 
-// Each running Claude Code process's own record (~/.claude/sessions/<pid>.json), by session id: its status
-// (busy, idle, waiting on a dialog), what it waits for, its name. Records of processes that ended are skipped.
-export function readLive(home) {
-  const dir = join(home, '.claude', 'sessions');
+// When each of these processes started (ms), by pid, from one `ps` (in UTC, as Claude Code writes procStart). A pid
+// that isn't running is left out; null when ps can't say at all.
+export function procStarts(pids) {
+  if (!pids.length) return new Map();
+  const r = spawnSync('ps', ['-o', 'pid=,lstart=', '-p', pids.join(',')], { encoding: 'utf8', env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' }, timeout: 5000 });
+  if (r.error || typeof r.stdout !== 'string') return null;
   const out = new Map();
+  for (const line of r.stdout.split('\n')) {
+    const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+    const at = m ? Date.parse(`${m[2]} UTC`) : NaN;
+    if (Number.isFinite(at)) out.set(Number(m[1]), at);
+  }
+  return out;
+}
+
+// Claude Code's record says when its process started (procStart, as ctime in UTC). A process that ended without
+// taking its record away (killed, or lost with the daemon that would have cleaned up after it) leaves a record whose
+// pid the system may give to any later process: days after a sleep or a network loss, that pid is "alive" again. A
+// record whose process started at another time than it says is a dead one's (issue #65).
+const START_SLACK_MS = 2000;
+export const recordStart = (s) => {
+  const at = typeof s?.procStart === 'string' ? Date.parse(`${s.procStart} UTC`) : NaN;
+  return Number.isFinite(at) ? at : null;
+};
+
+// The records of running Claude Code processes (~/.claude/sessions/<pid>.json): those whose pid is alive, and, when
+// the record and ps both say when it started, is still the process that wrote it. Each record has `verified` (its
+// start time matched) and `touchedAt` (when the file was last written).
+function liveRecords(home, starts = procStarts) {
+  const dir = join(home, '.claude', 'sessions');
   let files = [];
-  try { files = readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return out; }
+  try { files = readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return []; }
+  const recs = [];
   for (const f of files) {
-    const s = readRecord(join(dir, f));
+    const file = join(dir, f);
+    const s = readRecord(file);
     if (!s?.sessionId || !Number.isInteger(s.pid) || !alive(s.pid)) continue;
+    let touchedAt = null;
+    try { touchedAt = statSync(file).mtimeMs; } catch { /* gone */ }
+    recs.push({ s, touchedAt, said: recordStart(s) });
+  }
+  const want = recs.filter((r) => r.said != null).map((r) => r.s.pid);
+  const known = want.length ? starts([...new Set(want)]) : new Map();
+  const out = [];
+  for (const r of recs) {
+    const real = r.said != null && known ? known.get(r.s.pid) : undefined;
+    if (r.said != null && known && real === undefined) continue; // gone since the look
+    if (real != null && Math.abs(real - r.said) > START_SLACK_MS) continue; // its pid is someone else's now
+    out.push({ ...r.s, verified: real != null, touchedAt: r.touchedAt });
+  }
+  return out;
+}
+
+// Each running Claude Code process's own record (~/.claude/sessions/<pid>.json), by session id: its status
+// (busy, idle, waiting on a dialog), what it waits for, its name. Records of processes that ended are skipped, and
+// so are those whose pid another process has taken since.
+export function readLive(home, { starts = procStarts } = {}) {
+  const out = new Map();
+  for (const s of liveRecords(home, starts)) {
     // Another process can hold the same session (someone has it open in a terminal): the job's own process wins.
     if (out.get(s.sessionId)?.job && !s.jobId) continue;
-    out.set(s.sessionId, { pid: s.pid, status: s.status ?? null, waitingFor: s.waitingFor ?? null, name: s.name ?? '', nameSource: s.nameSource ?? null, job: s.jobId ?? null, cwd: s.cwd ?? null, bridge: s.bridgeSessionId ?? null, version: s.version ?? null, kind: s.kind ?? null });
+    out.set(s.sessionId, { pid: s.pid, status: s.status ?? null, waitingFor: s.waitingFor ?? null, name: s.name ?? '', nameSource: s.nameSource ?? null, job: s.jobId ?? null, cwd: s.cwd ?? null, bridge: s.bridgeSessionId ?? null, version: s.version ?? null, kind: s.kind ?? null, verified: s.verified, touchedAt: s.touchedAt });
   }
   return out;
 }
@@ -87,50 +137,86 @@ export function readLive(home) {
 // message does (a prompt, a tool call or its result: a turn is under way), null when the transcript can't say.
 // Subagents' messages (isSidechain) are not the session's own turn.
 export const TURN_TAIL = 256 * 1024;
-export function turnEnded(file) {
-  if (!file) return null;
+export const turnEnded = (file) => turnEnd(file).ended;
+
+// turnEnded, with when: { ended, at } (`at` is the turn_duration line's time when the turn has ended), and the
+// transcript's last write (`touchedAt`, ms). { ended: null } when there's no transcript to read.
+export function turnEnd(file) {
+  const none = { ended: null, at: null, touchedAt: null };
+  if (!file) return none;
   let text;
+  let touchedAt = null;
   try {
     const fd = openSync(file, 'r');
     try {
-      const size = fstatSync(fd).size;
-      const len = Math.min(size, TURN_TAIL);
+      const st = fstatSync(fd);
+      touchedAt = st.mtimeMs;
+      const len = Math.min(st.size, TURN_TAIL);
       const buf = Buffer.alloc(len);
-      readSync(fd, buf, 0, len, size - len);
+      readSync(fd, buf, 0, len, st.size - len);
       text = buf.toString('utf8');
     } finally { closeSync(fd); }
-  } catch { return null; }
+  } catch { return none; }
   const lines = text.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     let r;
     try { r = JSON.parse(lines[i]); } catch { continue; } // a line being written, or cut by the tail
     if (!r || r.isSidechain) continue;
-    if (r.type === 'system' && r.subtype === 'turn_duration') return true;
-    if (r.type === 'user' || r.type === 'assistant') return false;
+    if (r.type === 'system' && r.subtype === 'turn_duration') return { ended: true, at: r.timestamp ?? null, touchedAt };
+    if (r.type === 'user' || r.type === 'assistant') return { ended: false, at: null, touchedAt };
   }
-  return null;
+  return { ...none, touchedAt };
 }
 
 // What a session that ended its turn while background work it started still runs is doing, in a word for the user.
 const backgroundDoing = (n) => (n > 1 ? `Its turn is over, but ${n} background tasks it started are still running` : 'Its turn is over, but a background task it started is still running');
+const COMMAND_DOING = 'Its turn is over, but a background command it started is still running';
+
+// How long a session Claude Code still calls working may go without a live process before it counts as stopped
+// (`graceMs`: Claude Code's daemon starts a killed worker again within seconds, and a session starting has its job
+// record a moment before its process record), and how long one whose process can't be checked (its record gives no
+// start time to match) may stay busy without a word in its transcript or records (`staleMs`: a turn under way writes
+// far more often; a foreground command times out long before).
+export const DEAD = { graceMs: 90_000, staleMs: 6 * 3600_000 };
 
 // A session's state from what Claude Code says about it: working, waiting_on_job (its turn is over, but a background
-// task it started still runs), waiting_on_user (a dialog in the session needs the user), blocked (it ended its turn
-// asking for something), failed or done. Claude Code calls a session busy while a background subagent it started runs,
-// its own turn over or not: `turnOver` (turnEnded, from its transcript) tells the two apart.
-export function stateOf({ live = null, job = null, turnOver = null } = {}) {
+// task or command it started still runs), waiting_on_user (a dialog in the session needs the user), blocked (it ended
+// its turn asking for something), failed or done. Claude Code calls a session busy while a background subagent it
+// started runs, its own turn over or not: `turnOver` (turnEnded, from its transcript) tells the two apart.
+// Beside state and doing:
+// - background: what still runs after its turn, when something does ('command', or how many tasks), and ended_at,
+//   when its turn ended. Such a session is idle (waiting_on_job), or still asking (blocked) when its turn ended on a
+//   question.
+// - stale: true when Claude Code's records still said working, but no process of the session runs any more (issue
+//   #65); `since` is its last sign of life. The state is what its transcript says the turn came to.
+// `turnAt` is when its turn ended (turnEnd), `quietMs` how long its records and transcript have been still.
+export function stateOf({ live = null, job = null, turnOver = null, turnAt = null, quietMs = null, since = null } = {}) {
   const status = live?.status ?? null;
+  // A turn that ended asking for something still asks while background work it started runs: it waits on the user
+  // (and counts for the waiting-on-you mark), and the work goes on.
+  const idleWith = (background, doing) => {
+    const endedAt = turnAt ?? job?.updatedAt ?? null;
+    return job?.state === 'blocked'
+      ? { state: 'blocked', doing: job.needs || job.detail || 'Blocked', background, ended_at: endedAt }
+      : { state: 'waiting_on_job', doing, background, ended_at: endedAt };
+  };
   if (status === 'waiting') return { state: 'waiting_on_user', doing: `Waiting on you: ${live.waitingFor || 'a prompt'}` };
   if (status === 'busy') {
-    if (turnOver === true && job?.inFlight > 0) return { state: 'waiting_on_job', doing: backgroundDoing(job.inFlight) };
+    if (turnOver === true && job?.inFlight > 0) return idleWith(job.inFlight, backgroundDoing(job.inFlight));
     return { state: 'working', doing: job?.detail || 'Working' };
   }
-  if (status === 'shell') return { state: 'waiting_on_job', doing: 'Its turn is over, but a background command it started is still running' };
+  if (status === 'shell') return idleWith('command', COMMAND_DOING);
   if (live && status && status !== 'idle') return { state: 'working', doing: job?.detail || `Claude Code says "${status}"` };
   if (job) {
     if (job.state === 'working') {
-      if (!live) return { state: 'paused', doing: 'Its process stopped while it was working' };
-      return job.inFlight > 0 ? { state: 'waiting_on_job', doing: backgroundDoing(job.inFlight) } : { state: 'working', doing: job.detail || 'Working' };
+      if (live) return job.inFlight > 0 ? idleWith(job.inFlight, backgroundDoing(job.inFlight)) : { state: 'working', doing: job.detail || 'Working' };
+      // No process runs it, yet Claude Code's record says working: its process died mid-turn (a sleep, a network
+      // loss, a kill) and nothing wrote that down. After a moment to come back, its transcript says what the turn
+      // came to: one that ended is done, one cut off failed.
+      if (quietMs == null || quietMs < DEAD.graceMs) return { state: 'working', doing: job.detail || 'Working' };
+      const at = since ?? job.updatedAt ?? null;
+      if (turnOver === true) return { state: 'done', doing: 'Its turn ended, and its process has stopped since', stale: true, since: at };
+      return { state: 'failed', doing: 'Its process stopped in the middle of a turn', stale: true, since: at };
     }
     if (job.state === 'blocked') return { state: 'blocked', doing: job.needs || job.detail || 'Blocked' };
     if (job.state === 'failed') return { state: 'failed', doing: job.detail || 'Failed' };
@@ -141,12 +227,25 @@ export function stateOf({ live = null, job = null, turnOver = null } = {}) {
   return { state: 'done', doing: live ? 'Its turn ended' : 'Ended' };
 }
 
-// stateOf for a session, reading its transcript's end only when it has to: when Claude Code calls it busy while
-// background work it started runs.
-export function sessionState(home, sid, { live = null, job = null } = {}) {
-  const turnOver = live?.status === 'busy' && job?.inFlight > 0 && sid
-    ? turnEnded(job.transcript && existsSync(job.transcript) ? job.transcript : findTranscript(home, sid)) : null;
-  return stateOf({ live, job, turnOver });
+const isoMs = (iso) => { const t = Date.parse(iso ?? ''); return Number.isFinite(t) ? t : 0; };
+
+// stateOf for a session, reading its transcript's end only when it has to: when it is idle while background work it
+// started runs (Claude Code calls it busy, or says shell), and when its records say working with no process to show
+// for it (or with one that can't be shown to be its own, busy and still for DEAD.staleMs).
+export function sessionState(home, sid, { live = null, job = null, now = Date.now() } = {}) {
+  const status = live?.status ?? null;
+  const background = (status === 'busy' && job?.inFlight > 0) || status === 'shell';
+  const dead = job?.state === 'working' && (!live || (live.verified === false && status === 'busy' && !(job.inFlight > 0)));
+  if (!sid || (!background && !dead)) return stateOf({ live, job });
+  const turn = turnEnd(job?.transcript && existsSync(job.transcript) ? job.transcript : findTranscript(home, sid));
+  if (!dead) return stateOf({ live, job, turnOver: turn.ended, turnAt: turn.ended ? turn.at : null });
+  let jobAt = isoMs(job.updatedAt);
+  try { jobAt = Math.max(jobAt, statSync(join(home, '.claude', 'jobs', job.job, 'state.json')).mtimeMs); } catch { /* none */ }
+  const last = Math.max(jobAt, turn.touchedAt ?? 0, live?.touchedAt ?? 0);
+  const quietMs = last ? now - last : Infinity;
+  // A process that can't be shown to be the session's own, busy without a word for hours, is taken for a dead one's.
+  if (live && !(turn.ended === false && quietMs > DEAD.staleMs)) return stateOf({ live, job });
+  return stateOf({ job, turnOver: turn.ended, quietMs, since: last ? new Date(last).toISOString() : null });
 }
 
 export function findTranscript(home, id) {
@@ -399,6 +498,9 @@ export function look(sc, t) {
   const kind = st.state === 'done' || st.state === 'failed' ? 'done' : st.state === 'waiting_on_user' || st.state === 'blocked' ? 'needs' : null;
   let work = job?.work ?? 0;
   if (!job && sid) { const f = findTranscript(home, sid); try { work = f ? statSync(f).size : 0; } catch { work = 0; } }
+  // A turn cut off by its process's death may have died before Claude Code added to its timeline, so the count alone
+  // would match the finish told before it: the failure is news by when it was last seen.
+  if (st.stale && st.state === 'failed') work = `${work}@${st.since ?? ''}`;
   const prompt = st.state === 'waiting_on_user';
   return {
     harness: id, home, sid, job, live: l, st, kind, mark: { kind, work }, prompt,
@@ -422,20 +524,37 @@ export function withLast(now, lastMark) {
 // The task's claude.ai link, when it has had Remote Control (for a card's Open on claude.ai).
 export const remote = (now) => remoteUrl(now.home, { sessionId: now.sid, job: now.job, live: now.live, file: now.job?.transcript });
 
+// A state as the panel groups tasks: needs (it waits on the user: a dialog, or a turn that ended asking), working (a
+// turn under way) or ready (its turn is over: done, failed, or idle while a background command it started runs).
+export const standingOf = (st) => (!st ? null : st.state === 'waiting_on_user' || st.state === 'blocked' ? 'needs' : st.state === 'working' ? 'working' : 'ready');
+
+// Where a task stands, for `channels list`: its state reconciled with what runs (sessionState), and the panel's
+// grouping of it. A task on another machine, or resolved, isn't looked at (all null).
+function standingRow(sc, t, sid, local) {
+  const none = { standing: null, state: null, doing: null, ended_at: null, background: null, stale: false, since: null };
+  if (t.machine !== local || t.dismissed_at || !sid) return none;
+  const job = sc.jobs.get(sid) ?? null;
+  const l = sc.live.get(sid) ?? null;
+  if (!job && !l) return none; // not a background session, or its records are gone: the store's word stands
+  const st = sessionState(sc.home, sid, { live: l, job });
+  return { standing: standingOf(st), state: st.state, doing: st.doing ?? null, ended_at: st.ended_at ?? null, background: st.background ?? null, stale: Boolean(st.stale), since: st.since ?? null };
+}
+
 // One task as `channels list` shows it, with its current Claude Code name: its job's, else its running process's,
 // else its transcript's (not read for a dismissed task), else the name it was filed under. Its claude.ai link too,
 // when it has had Remote Control (the transcript is read for one only for a session with no job that isn't
-// dismissed). Answers { session_id, name, remote_url }.
+// dismissed), and where it stands (standingRow). Answers { session_id, name, remote_url, standing, state, … }.
 export function row(sc, t, { local }) {
   const { home, names, live } = sc;
   const job = t.machine === local ? jobState(home, t.job) : null;
   const sessionId = t.session_id ?? job?.sessionId ?? null;
   const url = t.machine === local ? remoteUrl(home, { sessionId, job, live: sessionId ? live.get(sessionId) : null, transcript: !job && !t.dismissed_at }) : null;
+  const where = standingRow(sc, t, sessionId, local);
   const kept = keptName(t, job);
-  if (kept) return { session_id: sessionId, name: kept, remote_url: url };
+  if (kept) return { session_id: sessionId, name: kept, remote_url: url, ...where };
   let name = job?.name || '';
   if (!name && t.machine === local && sessionId) name = names.get(sessionId) || (t.dismissed_at ? '' : transcriptTitle(home, sessionId));
-  return { session_id: sessionId, name: name || t.name || '', remote_url: url };
+  return { session_id: sessionId, name: name || t.name || '', remote_url: url, ...where };
 }
 
 // A session on this machine, from Claude Code's records: a session id, the start of one (6 or more characters) or a
@@ -478,6 +597,7 @@ export async function read({ deps, id, machine, limit }) {
   const summary = {
     id: s.session_id, machine, job: s.job, title: job?.name || live?.name || t?.title || s.name || '', state: st.state, doing: st.doing,
     project: null, folder: s.cwd, waiting_on: st.state === 'waiting_on_user' ? (live?.waitingFor || 'a prompt') : st.state === 'blocked' ? st.doing : null,
+    ended_at: st.ended_at ?? null, background: st.background ?? null, stale: Boolean(st.stale), since: st.since ?? null,
     result: job?.result ?? null, last_agent_message: t?.last?.text ?? null,
     remote_url: remoteUrl(deps.home, { sessionId: s.session_id, job, live, file: job?.transcript }),
   };
@@ -594,7 +714,7 @@ export async function send({ deps, facts: { s, job, live, st }, body, machine, s
   const jobId = job?.job ?? s.job;
   // Its turn is over but background work it started still runs: stopping it would stop that work, and resuming a
   // session whose process runs starts a copy. So the message is typed into its view, as the user would.
-  if (live && st.state === 'waiting_on_job') return typeIntoView({ deps, ref, jobId, sid: s.session_id, job, body });
+  if (live && (st.state === 'waiting_on_job' || st.background)) return typeIntoView({ deps, ref, jobId, sid: s.session_id, job, body });
   const secs = `${Math.round(stopWaitMs / 100) / 10}s`;
   // The job's own process, to stop: not someone's interactive Claude Code that has the session open.
   const own = live?.kind === 'interactive' ? null : live;
@@ -664,13 +784,10 @@ export function transcriptCwd(file) {
 // record of the session (~/.claude/sessions), whatever its pid, but an interactive one that parked it as a background
 // job (an attached view). [{ pid, kind, cwd }].
 export function holders(home, sid) {
-  const dir = join(home, '.claude', 'sessions');
   const out = [];
-  let files = [];
-  try { files = readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return out; }
-  for (const f of files) {
-    const r = readRecord(join(dir, f));
-    if (r?.sessionId !== sid || !Number.isInteger(r.pid) || !alive(r.pid)) continue;
+  // A record whose pid another process has taken since doesn't count: Claude Code resumes over it in place.
+  for (const r of liveRecords(home)) {
+    if (r.sessionId !== sid) continue;
     if (r.kind === 'interactive' && r.parkedJobId) continue;
     out.push({ pid: r.pid, kind: r.kind ?? null, cwd: r.cwd ?? null });
   }

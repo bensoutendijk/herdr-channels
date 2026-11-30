@@ -19,6 +19,9 @@
 export const GATE = {
   // How long the panel's "this task is open" lasts without being said again.
   viewingMs: 90_000,
+  // A turn found to have ended (its process died) only after the fact: news to the chat when it stopped less than
+  // this long ago, else old news that the panel shows (issue #65).
+  lateMs: 30 * 60_000,
   // The judge: how long one may take, how many a channel may run an hour, and how long it rests after failing
   // `failStreak` times in a row. While it can't run, what it would judge stays quiet.
   judgeTimeoutMs: 60_000,
@@ -100,11 +103,14 @@ export function inQuiet(quiet, date = new Date()) {
 //   notify    readNotify() of the channel's settings
 //   now       a Date, for quiet hours
 //   judge     whether the judge can run now (false: it stays quiet)
+//   late      the turn ended long before anyone could see it (its process died, and that was found GATE.lateMs or
+//             more after): old news, for the panel only
 // Answers { do, why }: do is one of the outcomes above; why says it in a few words, for the log.
-export function decide({ kind, failed = false, who, reg = false, viewing = false, notify = readNotify(''), now = new Date(), judge = true }) {
+export function decide({ kind, failed = false, who, reg = false, viewing = false, notify = readNotify(''), now = new Date(), judge = true, late = false }) {
   if (reg) return { do: 'wake', why: 'the chat asked to be told' };
   const chats = who === 'chat' || who === 'legacy';
   if (kind === 'prompt') return chats ? { do: 'ride', why: 'a prompt in a turn the chat asked for' } : { do: 'card', why: 'a prompt in your own turn' };
+  if (late) return { do: 'quiet', why: 'it stopped long before it was noticed' };
   if (who === 'user') return { do: 'quiet', why: 'you started that turn in the task' };
   if (viewing) return { do: 'quiet', why: 'you were looking at the task' };
   if (who === 'panel') return { do: 'quiet', why: 'you sent it from the panel' };
