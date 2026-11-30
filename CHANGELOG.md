@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.0.2](https://github.com/bensoutendijk/herdr-channels/compare/v2.0.1...v2.0.2) (2026-11-30)
+
+### Bug Fixes
+
+* A channel's chat keeps its prompt at the bottom while you scroll, like a task ([#70](https://github.com/bensoutendijk/herdr-channels/issues/70)) ([b18b2c3](https://github.com/bensoutendijk/herdr-channels/commit/b18b2c31314c350d27da338512f3ca563cac8b6f))
+
 ## [2.0.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.0.0...v2.0.1) (2026-11-30)
 
 ### Bug Fixes
