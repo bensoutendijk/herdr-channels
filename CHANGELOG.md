@@ -2,6 +2,16 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.0.0](https://github.com/bensoutendijk/herdr-channels/compare/v1.15.0...v2.0.0) (2026-11-30)
+
+### ⚠ BREAKING CHANGES
+
+* Task cards are gone from the chat; you answer a waiting task in its own view in the tasks panel (#68)
+
+### Features
+
+* Task cards are gone from the chat; you answer a waiting task in its own view in the tasks panel ([#68](https://github.com/bensoutendijk/herdr-channels/issues/68)) ([8759ec0](https://github.com/bensoutendijk/herdr-channels/commit/8759ec01d95577e5501e1eb7f4115cdf15f4d616))
+
 ## [1.15.0](https://github.com/bensoutendijk/herdr-channels/compare/v1.14.2...v1.15.0) (2026-11-30)
 
 ### Features
