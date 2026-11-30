@@ -19,6 +19,11 @@ marks only the non-Claude rows of a mixed channel; and the panel's New Codex ses
 (`start --empty`) opened with `codex resume`. Checked live with a real model in `dev/sandbox`, and on a remote-control
 paired daemon (risk 8, below).
 
+**Task cards were removed later** (after v1.14.2): no chat loads a cards mod (`mods/claude` is gone), so whatever
+below says a card shows or answers is now the tasks panel's job: a waiting task shows under *Needs input* and is
+answered in its own view (a Codex approval included); `channels approve` answers one from the chat. Ride-along and
+notices are unchanged. The rest of this document is kept as it was designed.
+
 Phase 3, a Codex chat, is built too (§4): `channels harness <channel> --chat codex` and the channel menu's **Chat runs
 on**; the chat's own `codex app-server`, Codex's TUI attached to it, and the listener as a third client; notices,
 wakes and routines as turns (queued behind one that runs), after the same notice gate and judge as a Claude Code
@@ -127,14 +132,13 @@ Every one of these was checked in the code:
 | Send | `claude stop`, wait for the process, `claude --bg --resume <id> <text>`; a copy filed when Claude Code starts one | `send` |
 | Rename | Writes the job's `state.json` (`nameSource: "user"`) and reads it back | `renameJob`, `renameTask` |
 | Find a session | `claude agents --json --all`, jobs, transcripts | `findLocalSession`, `listAgents` |
-| The chat | `claude --session-id/--resume -n #<name> --append-system-prompt … --settings {…UserPromptSubmit hook…} --plugin-dir <cards> --mcp-config <notices> --dangerously-load-development-channels` | `chatArgs`, `chatSettings`, `noticeArgs`, `chat` |
+| The chat | `claude --session-id/--resume -n #<name> --append-system-prompt … --settings {…UserPromptSubmit hook…} --mcp-config <notices> --dangerously-load-development-channels` | `chatArgs`, `chatSettings`, `noticeArgs`, `chat` |
 | Notices | A Claude Code channel (MCP `notifications/claude/channel`), confirmed in the transcript, typed in after a minute | `noticeServer`, `settleNotices` |
 | Refresh | Idle from `~/.claude/sessions`, the Claude Code version, the `❯` prompt on screen, SIGTERM to `claude` | `updateStatus`, `promptDraft`, `restartChat` |
 | The chat's prompt | "You are one long-lived Claude Code session…" | `chatPrompt` |
 | Panel standing and names | `channels list --json` (each task's `standing` and `state`, reconciled with the processes that run: `sessionState`); `claude agents --json` for names, and for a store that gives no state | `readStore`, `claudeStanding`, `mods/channels/main.js` |
 | Open a task | `viewer.py` around `claude attach <job>`; `claude --resume` for a task with no job | `openTask`, `mods/channels/viewer.py` |
 | New session | `claude --bg [--remote-control]`, then `channels file` | `startFresh`, `mods/channels/main.js` |
-| Task cards | A Claude Code plugin drawn above the chat's prompt | `mods/claude` |
 | Claude-only features | Remote Control (#22), cloud tasks (#23, `bin/cloud.mjs`), rename-task (#16), the Claude Code version in the Refresh row (#24) | spread through all of the above |
 
 Cloud tasks already behave like a second harness hidden inside the first: the listener has a local loop and a

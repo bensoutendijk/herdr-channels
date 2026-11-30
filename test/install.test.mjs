@@ -71,27 +71,24 @@ test('the build id changes with the code a chat runs and with the command\'s set
   assert.notEqual(buildId(root, 'w1'), buildId(root, 'w2'), 'Remote Control or cloud turned on or off');
 });
 
-test('the task cards mod is copied for the chats, the command tells them where it is, and uninstall takes it out', (t) => {
-  const { home, appHome, env, install } = setup(t);
-  install();
+test('an update removes the task cards mod an earlier install copied for the chats; a folder it didn\'t make is left alone', (t) => {
+  const { home, env, install } = setup(t);
+  // What an earlier install left: the cards mod, marked as its own.
   const chatMod = join(home, '.local', 'share', 'herdr-channels', 'chat-mod');
-  assert.ok(existsSync(join(chatMod, '.claude-plugin', 'plugin.json')));
-  assert.ok(existsSync(join(chatMod, 'hooks', 'register.tsx')));
-  assert.ok(existsSync(join(chatMod, '.herdr-channels.json')));
+  mkdirSync(join(chatMod, '.claude-plugin'), { recursive: true });
+  writeFileSync(join(chatMod, '.claude-plugin', 'plugin.json'), '{}');
+  writeFileSync(join(chatMod, '.herdr-channels.json'), '{}');
+  install();
+  assert.equal(existsSync(chatMod), false);
   const wrapper = readFileSync(join(home, '.local', 'bin', 'channels'), 'utf8');
-  assert.match(wrapper, new RegExp(`export CHANNELS_CHAT_MOD="\\$\\{CHANNELS_CHAT_MOD:-${chatMod}\\}"`));
-  assert.match(wrapper, /export CHANNELS_HERDR_MOD="\$\{CHANNELS_HERDR_MOD:-channels\}"/);
-  assert.match(wrapper, new RegExp(`export CHANNELS_HERDR_HOME="\\$\\{CHANNELS_HERDR_HOME:-${appHome}\\}"`));
-  // A folder there that this install didn't make is left alone.
+  assert.doesNotMatch(wrapper, /CHANNELS_CHAT_MOD|CHANNELS_HERDR_MOD|CHANNELS_HERDR_HOME|CHANNELS_HERDR_APP/);
+  // A folder there that this install didn't make is left alone, and the install goes on.
   const other = join(home, 'theirs');
   mkdirSync(other);
+  writeFileSync(join(other, 'keep'), 'theirs');
   const r = spawnSync(process.execPath, [script, '--no-timer', '--chat-mod', other], { encoding: 'utf8', env, cwd: home });
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /isn't from this install; it's left alone/);
-  const out = spawnSync(process.execPath, [script, '--uninstall', '--no-timer'], { encoding: 'utf8', env, cwd: home });
-  assert.equal(out.status, 0, out.stderr);
-  assert.equal(existsSync(chatMod), false);
-  assert.ok(existsSync(other));
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(existsSync(join(other, 'keep')));
 });
 
 test('a name already taken is never overwritten: the copy is renamed everywhere; installing again updates it in place', (t) => {
@@ -208,8 +205,7 @@ test('--uninstall removes the timer, the command and this repo\'s mod and layout
   assert.equal(existsSync(join(home, '.local', 'bin', 'channels')), false);
   assert.equal(existsSync(join(appHome, 'mods', 'channels-2')), false);
   assert.equal(existsSync(join(appHome, 'layouts', 'channels-2.json')), false);
-  assert.equal(existsSync(o.chatMod), false, "the chats' task cards mod");
-  assert.equal(gone.length, 5);
+  assert.equal(gone.length, 4);
   // Left alone: someone else's mod, layout and agent, and the store.
   assert.ok(existsSync(join(appHome, 'mods', 'channels', 'main.js')));
   assert.ok(existsSync(join(appHome, 'layouts', 'channels.json')));
@@ -262,7 +258,7 @@ test('a store on another machine: only the mod and its layout, beside a channels
   assert.equal(JSON.parse(status.stdout).current, cloneVersion(), 'the updater reads this install\'s version');
   const layout = readFileSync(join(appHome, 'layouts', 'channels-hc.json'), 'utf8');
   assert.ok(layout.includes('"mod": "channels-hc"') && !layout.includes('"mod": "channels"'));
-  // No command, cards mod or channels store here (only the updater's folder), and the layout isn't selected.
+  // No command, chat folder or channels store here (only the updater's folder), and the layout isn't selected.
   assert.equal(existsSync(join(home, '.local', 'bin', 'channels')), false);
   assert.equal(existsSync(join(home, '.local', 'share', 'herdr-channels')), false);
   assert.equal(existsSync(join(home, '.local', 'state', 'herdr-channels', 'channels.json')), false);

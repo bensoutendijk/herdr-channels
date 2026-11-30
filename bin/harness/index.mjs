@@ -1,7 +1,7 @@
 // The harnesses: the coding agents a task can run on. One module per harness, each the same shape (docs/harnesses.md
 // §2): its id and label, `caps` (what the mod and the chat's prompt may offer for it), and plain functions that start,
 // look at, read, message and rename its sessions. bin/channels.mjs keeps the store and every rule about events and
-// cards; what differs between agents is here.
+// notices; what differs between agents is here.
 //
 // A task records its harness (`harness` in the store); a task without one is Claude Code's, as every task was before
 // there were harnesses.

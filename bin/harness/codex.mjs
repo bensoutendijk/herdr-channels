@@ -400,13 +400,13 @@ export async function withLast(now, lastMark) {
           now.waiting = now.approval.summary;
           now.liveWaiting = now.approval.summary;
         }
-      } catch { /* the card says less */ }
+      } catch { /* the event says less */ }
     }
   }
   return now;
 }
 
-// An approval request as a card shows it: what it would run (or change), why, and whether Allow and Deny can answer
+// An approval request, as the panel and the chat hear of it: what it would run (or change), why, and whether Allow and Deny can answer
 // it (a command or a file change; a permissions request is answered in Codex itself).
 export function approvalOf(req) {
   const p = req.params ?? {};
@@ -417,8 +417,8 @@ export function approvalOf(req) {
   return { kind, command, reason, answerable: kind === 'command' || kind === 'file_change', summary: reason ? `${what} (${cut(reason, 200)})` : what };
 }
 
-// The card's extra fields for an approval: Allow and Deny when the request takes them.
-export const approvalCard = (a) => ({ state: a.answerable ? 'approval' : 'prompt', command: a.command ? cut(a.command, 400) : null, reason: a.reason, approval: a.kind });
+// What an approval asks, for the sidebar's mark (`asking`): an approval Allow and Deny answer, or another prompt.
+export const approvalState = (a) => (a.answerable ? 'approval' : 'prompt');
 
 // One task as `channels list` shows it: its name as Codex has it (unless the user renamed it here), and its standing
 // from the look `list` took first (sc.snaps).
@@ -486,7 +486,7 @@ export async function send({ deps, task, body, machine }) {
   try {
     let th = await rpc.readThread(c, task.session_id).catch((err) => fail(`Codex doesn't know ${ref}: ${err.message}`));
     const flags = th.status?.activeFlags ?? [];
-    if (th.status?.type === 'active' && flags.includes('waitingOnApproval')) fail(`${ref} is waiting on an approval: answer it first (Allow or Deny on its card, \`channels approve ${ref} allow|deny\`, or in its view in the panel).`);
+    if (th.status?.type === 'active' && flags.includes('waitingOnApproval')) fail(`${ref} is waiting on an approval: answer it first (in its view in the panel, or \`channels approve ${ref} allow|deny\`).`);
     if (th.status?.type === 'notLoaded') th = await rpc.resumeThread(c, task.session_id);
     if (th.status?.type === 'active') {
       await rpc.queueMessage(c, task.session_id, body);
@@ -642,7 +642,7 @@ export function chatRead(deps, threadId) {
 }
 
 export default {
-  id, label, caps, taskCaps, installed, checkStart, start, startEmpty, scan, look, withLast, row, find, read, send, approve, rename, openArgv, approvalCard,
+  id, label, caps, taskCaps, installed, checkStart, start, startEmpty, scan, look, withLast, row, find, read, send, approve, rename, openArgv, approvalState,
   // the chat
   chatSocket, chatHookEnv, chatServerArgs, chatTuiArgs, chatConnect, chatThread, chatState, chatDeliver, chatHookTrusted, chatNote, hookReview, trustAllSelected, chatDraft, chatRead,
 };

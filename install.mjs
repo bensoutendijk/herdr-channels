@@ -18,8 +18,8 @@
 //    the copy gets the next free name (channels-2, ...), in the folder, the layout and the mod's config.js. An
 //    earlier install of this repo (marked by .herdr-channels.json in the mod folder) is updated in place.
 // 3. Writes the mod's config.js: the command, the folders for PATH, the projects folder and the --by name.
-// 3b. Copies mods/claude, the task cards mod a channel's chat loads (`claude --plugin-dir`), to --chat-mod (default
-//    ~/.local/share/herdr-channels/chat-mod). Only the chats load it: not tasks, nor your other Claude Code sessions.
+// 3b. Removes the task cards mod an earlier install copied for the chats (--chat-mod, default
+//    ~/.local/share/herdr-channels/chat-mod), if it is this install's. The chats no longer load it.
 // 4. Selects the layout: through the running herdr window, or, when none runs, for its next start.
 // 5. Adds the routines timer: a launchd user agent (~/Library/LaunchAgents/<label>.plist, label
 //    dev.herdr-channels.tick unless --label says otherwise) that runs `channels tick` every minute and once when the
@@ -147,7 +147,7 @@ export const REMOTE_QUESTION = [
 
 const sq = (s) => `'${`${s}`.replace(/'/g, `'\\''`)}'`;
 
-export function wrapperText({ node, script, store, projects, path, chatMod = null, mod = null, appHome = null, app = null, remote = false, cloud = false, codex = false }) {
+export function wrapperText({ node, script, store, projects, path, remote = false, cloud = false, codex = false }) {
   const keep = (name, value) => (value ? [`export ${name}="\${${name}:-${`${value}`.replace(/["\\$`]/g, '\\$&')}}"`] : []);
   return [
     '#!/bin/sh',
@@ -157,11 +157,6 @@ export function wrapperText({ node, script, store, projects, path, chatMod = nul
     `export CHANNELS_DIR="\${CHANNELS_DIR:-${store.replace(/["\\$`]/g, '\\$&')}}"`,
     `export CHANNELS_PROJECTS="\${CHANNELS_PROJECTS:-${projects.replace(/["\\$`]/g, '\\$&')}}"`,
     'export CHANNELS_BIN="$0"',
-    // What the chats' task cards need: the mod they load, and how to reach the herdr window (a card's Open).
-    ...keep('CHANNELS_CHAT_MOD', chatMod),
-    ...keep('CHANNELS_HERDR_MOD', mod),
-    ...keep('CHANNELS_HERDR_HOME', appHome),
-    ...keep('CHANNELS_HERDR_APP', app),
     // Remote Control for the chats and tasks channels starts: install.mjs --remote-control, --no-remote-control.
     ...keep('CHANNELS_REMOTE_CONTROL', remote ? '1' : null),
     // Cloud tasks (channels start --cloud): install.mjs --cloud, --no-cloud.
@@ -195,14 +190,10 @@ export function pickNames(appHome, want = null) {
   throw new Error(`No free name for the mod in ${appHome}/mods.`);
 }
 
-// The chat's task cards mod: a copy, marked as this install's, without what Claude Code writes into a plugin
-// folder it loads (.claude-plugin/types).
-function copyChatMod(from, to) {
-  if (existsSync(to) && !existsSync(join(to, MOD_MARK))) throw new Error(`${to} exists and isn't from this install; it's left alone. Pass --chat-mod <another folder>.`);
-  rmSync(to, { recursive: true, force: true });
-  mkdirSync(to, { recursive: true });
-  cpSync(from, to, { recursive: true, filter: (f) => !f.startsWith(join(from, '.claude-plugin', 'types')) });
-  writeAtomic(join(to, MOD_MARK), `${JSON.stringify({ repo: REPO, at: new Date().toISOString() }, null, 2)}\n`);
+// The task cards mod an earlier install copied for the chats: gone, when it is this install's. A chat still running
+// with it loaded draws nothing from it: the listener keeps nothing in the store that it would show.
+function removeChatMod(dir) {
+  if (existsSync(join(dir, MOD_MARK))) rmSync(dir, { recursive: true, force: true });
 }
 
 function copyMod(from, to) {
@@ -211,7 +202,7 @@ function copyMod(from, to) {
   for (const f of readdirSync(from)) if (!GENERATED.has(f)) cpSync(join(from, f), join(to, f), { recursive: true });
 }
 
-// The build a chat runs: everything under bin/ and mods/claude, and the command's settings (the wrapper). The mod
+// The build a chat runs: everything under bin/, and the command's settings (the wrapper). The mod
 // (mods/channels) isn't in it: herdr reloads a mod whose files change, and no chat needs restarting for it.
 export function buildId(repo, wrapper) {
   const h = createHash('sha256');
@@ -226,7 +217,6 @@ export function buildId(repo, wrapper) {
     }
   };
   walk(join(repo, 'bin'));
-  walk(join(repo, 'mods', 'claude'));
   h.update(wrapper);
   return h.digest('hex').slice(0, 12);
 }
@@ -373,10 +363,10 @@ export function install(o, { home = homedir(), env = process.env, log = console.
   if (o.dryRun) return { wrapper, modDir, layoutFile, name, update, config, found, selected: null, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
 
   mkdirSync(o.bin, { recursive: true });
-  const wrapperBody = wrapperText({ node, script, store: o.store, projects: o.projects, path, chatMod: o.chatMod, mod: name, appHome: o.appHome, app: herdrApp(home), remote, cloud, codex });
+  const wrapperBody = wrapperText({ node, script, store: o.store, projects: o.projects, path, remote, cloud, codex });
   writeAtomic(wrapper, wrapperBody);
   spawnSync('chmod', ['755', wrapper]);
-  copyChatMod(join(REPO, 'mods', 'claude'), o.chatMod);
+  removeChatMod(o.chatMod);
   writeMod({ modDir, layoutFile, layout, name, config });
   mkdirSync(o.projects, { recursive: true });
   const selected = o.switch ? selectLayout(o.appHome, name, home) : 'not selected (--no-switch)';
@@ -489,7 +479,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`  command  ${r.wrapper}`);
     console.log(`  mod      ${r.modDir}${r.update ? ' (updated)' : ''}`);
     console.log(`  layout   ${r.layoutFile}${r.name !== 'channels' ? `  ("channels" was taken, so this is "${r.name}")` : ''}`);
-    console.log(`  cards    ${r.chatMod} (the task cards mod each channel's chat loads)`);
     console.log(`  store    ${o.store}`);
     console.log(`  projects ${o.projects}`);
     if (r.selected) console.log(`  The ${r.name} layout is ${r.selected}.`);

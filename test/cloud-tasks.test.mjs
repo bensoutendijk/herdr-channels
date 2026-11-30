@@ -121,7 +121,7 @@ test('start --cloud refuses: off, no --repo, a folder that isn\'t a repo, a dirt
   assert.match(await err(['start', 'design', '--cloud', '--repo', 'site', 'x']), /Cloud tasks are off on this Mac\. Turn them on with `node install\.mjs --cloud`/);
 });
 
-test('the listener: working → asks you → done, each once: a question as a notice, a panel dot and a card (no ride-along), gone once answered; a finish as a notice', async (t) => {
+test('the listener: working → asks you → done, each once: a question as a notice, a panel dot and a waiting mark (no ride-along); a finish as a notice', async (t) => {
   const { ok, fake, store, session, tick } = setup(t);
   await ok(['create', 'design']);
   await ok(['start', 'design', '--cloud', '--repo', 'site', '--name', 'Fix the footer', 'Fix the footer links']);
@@ -133,24 +133,20 @@ test('the listener: working → asks you → done, each once: a question as a no
   assert.deepEqual(await tick(), []);
   fake.sessions = [session({ worker_status: 'requires_action', last_event_at: '2099-11-19T20:01:00Z', needs: 'Should the /press link go, or point to the media kit?', cost_usd: 0.2 })];
   let did = await tick();
-  // requires_action doesn't say a question from a permission prompt, so both are told as a notice, beside the card.
+  // requires_action doesn't say a question from a permission prompt, so both are told as a notice, with a dot in the panel.
   assert.deepEqual(did.map((e) => [e.level, e.task]), [['asks', ref]]);
   assert.equal(did[0].text, `Cloud task "Fix the footer" (${ref}) needs you: Should the /press link go, or point to the media kit?`);
   let c = store().channels[0];
   assert.deepEqual(c.notices.map((n) => n.text), [did[0].text], 'queued for the notices server');
-  assert.ok(c.inbox[0].delivered_at, 'a card, not riding along too');
-  assert.match(c.inbox[0].text, /cloud task "Fix the footer" \(cloud\/session_\S+\) is waiting on the user .* the user answers it on claude\.ai/);
+  assert.deepEqual(c.inbox, [], 'told as a notice, not riding along too');
   assert.deepEqual(c.tasks[0].unread.kind, 'needs');
-  assert.deepEqual(c.inbox[0].card, { state: 'question', waiting: 'Should the /press link go, or point to the media kit?', message: 'Should the /press link go, or point to the media kit?', options: [] });
-  assert.equal(c.inbox[0].cloud, true);
-  assert.equal(c.inbox[0].remote, URL_);
+  assert.equal(c.tasks[0].asking.state, 'question');
+  assert.equal(c.tasks[0].cloud.url, URL_);
   assert.equal(c.tasks[0].cloud.cost_usd, 0.2);
   assert.deepEqual(await tick(), [], 'the same state again is no event');
-  // Answered on claude.ai: it works again, and the question's card goes.
+  // Answered on claude.ai: it works again, which is no event.
   fake.sessions = [session({ worker_status: 'running', last_event_at: '2099-11-19T20:02:00Z' })];
-  did = await tick();
-  assert.deepEqual(did.map((e) => e.level), ['gone']);
-  assert.equal(store().channels[0].inbox.length, 0);
+  assert.deepEqual(await tick(), []);
   fake.sessions = [session({ worker_status: 'idle', last_event_at: '2099-11-19T20:05:00Z', summary: 'Pointed /press at the media kit and opened PR #31', cost_usd: 0.41 })];
   did = await tick();
   // Answered on claude.ai, the turn after the question is the user's own: the panel shows its finish, the chat isn't told.
@@ -172,9 +168,9 @@ test('the listener wakes the chat on a cloud task when registered, with a cloud 
   assert.equal(did[0].level, 'wake');
   assert.match(did[0].text, /^\[task question\] #design · task "Fix the footer" \(cloud\/session_/);
   assert.match(did[0].text, /this cloud task \(a Claude Code session at claude\.ai\/code\) of #design stopped to ask something/);
-  assert.match(did[0].text, /They answer it on claude\.ai: Open on its card, or `channels link cloud\/session_\S+ --open`\. Text sent with `channels send` doesn't answer it/);
+  assert.match(did[0].text, /They answer it on claude\.ai: Open on claude\.ai in its menu in the tasks panel, or `channels link cloud\/session_\S+ --open`\. Text sent with `channels send` doesn't answer it/);
   assert.equal(store().channels[0].tasks[0].wake, null);
-  assert.equal(store().channels[0].inbox.length, 0, 'a wake takes the event: no card');
+  assert.equal(store().channels[0].inbox.length, 0, 'a wake takes the event');
 });
 
 test('only while a channel has an open cloud task, and only with cloud tasks on, is the list called; a failure is "state unknown"', async (t) => {
@@ -240,7 +236,7 @@ test('file adopts a cloud session by id, cse id or link; its state then isn\'t n
   assert.match((await cli(['file', 'design', 'session_short'])).err, /isn't a cloud session/);
 });
 
-test('send: claude -p … --cloud, with the channel\'s line; behind an open question it says the text waits, and the card stays', async (t) => {
+test('send: claude -p … --cloud, with the channel\'s line; behind an open question it says the text waits, and the task still asks', async (t) => {
   const { ok, fake, store, session, tick } = setup(t);
   await ok(['create', 'design']);
   await ok(['start', 'design', '--cloud', '--repo', 'site', 'Fix the footer links']);
@@ -249,16 +245,16 @@ test('send: claude -p … --cloud, with the channel\'s line; behind an open ques
   const out = await ok(['send', `cloud/${SID}`, 'The media kit.']);
   assert.equal(out, `Sent to cloud/${SID}. It has a question open: your text waits behind it until the question is answered on claude.ai.`);
   assert.deepEqual(fake.sent, [{ id: SID, text: "From the user via #design's chat: The media kit." }]);
-  assert.equal(store().channels[0].inbox.length, 1, 'the question card stays');
+  assert.equal(store().channels[0].tasks[0].asking.state, 'question', 'the question still waits');
   fake.sessions = [session({ worker_status: 'idle', last_event_at: '2099-11-19T20:05:00Z', summary: 'Done' })];
   await tick();
   assert.match(await ok(['send', SID, '--wake-on', 'finish', 'Now the header.']), /It takes this as its next message, in the cloud\. The chat is woken when it finishes\./);
   const s = store();
-  assert.equal(s.channels[0].inbox.length, 0, 'a finish card has its answer');
+  assert.equal(s.channels[0].tasks[0].asking, null, 'its finish ended the ask');
   assert.equal(s.channels[0].tasks[0].wake.on, 'finish');
 });
 
-test('read, link, rename, dismiss and the card commands on a cloud task', async (t) => {
+test('read, link, rename and dismiss on a cloud task; the card commands are gone', async (t) => {
   const { ok, cli, fake, store, session, tick, opened } = setup(t);
   await ok(['create', 'design']);
   await ok(['start', 'design', '--cloud', '--repo', 'site', '--name', 'Fix the footer', 'Fix the footer links']);
@@ -270,12 +266,7 @@ test('read, link, rename, dismiss and the card commands on a cloud task', async 
   assert.equal((await ok(['link', `cse_${SFX}`])).trim(), URL_);
   await ok(['link', SID, '--open']);
   assert.deepEqual(opened, [URL_]);
-  // Tell chat: the card's report, from the summary.
-  const told = await ok(['card', 'tell', `cloud/${SID}`]);
-  assert.match(told, /^\[task report\] #design · task "Fix the footer" \(cloud\/session_\S+\) finished\./);
-  assert.match(told, /The user pressed Tell chat/);
-  assert.match(told, /<task-report>\nOpened PR #31\n<\/task-report>/);
-  assert.equal(store().channels[0].inbox.length, 0);
+  assert.notEqual((await cli(['card', 'tell', `cloud/${SID}`])).code, 0, 'no card commands');
   // Rename: here only, said so; claude.ai's title no longer replaces it.
   assert.match(await ok(['rename-task', SID, 'Footer links']), /to "Footer links" here only: Claude Code has no supported way to rename a cloud session from outside/);
   fake.sessions = [session({ title: 'Something on claude.ai', worker_status: 'running', last_event_at: '2099-11-19T20:06:00Z' })];

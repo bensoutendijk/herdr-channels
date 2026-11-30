@@ -177,7 +177,7 @@ test('waitingOf: what a channel row marks; an aged-out question, a dismissed tas
     tasks: [
       task({ standing: 'needs', asking: { state: 'question', at: ago(1) }, unread: { kind: 'needs', at: ago(1) } }),
       task({ standing: 'needs', asking: { state: 'prompt', at: ago(72) } }), // a live prompt waits as long as it does
-      task({ standing: 'needs', asking: { state: 'question', at: ago(72) } }), // its card aged out
+      task({ standing: 'needs', asking: { state: 'question', at: ago(72) } }), // aged out
       task({ standing: 'ready', unread: { kind: 'done', at: ago(1) } }),
       task({ standing: 'working' }),
       task({ standing: 'needs', dismissed: true }),

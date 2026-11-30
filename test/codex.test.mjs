@@ -1,6 +1,6 @@
 // Codex tasks (docs/harnesses.md §3) end to end through the command, against a stand-in for Codex's app-server
 // (test/fake-codex.mjs): start with the question rule and the CLAUDE.md fallback, the channel's default harness, a
-// question as a notice and a card, an answer, an approval answered from outside, a message queued while it works, a
+// question as a notice and a waiting mark, an answer, an approval answered from outside, a message queued while it works, a
 // finish not reported while a queued message waits, rename, read, file, and Codex off.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -90,16 +90,18 @@ test('a channel\'s default harness: its tasks start there unless start says othe
   assert.equal(store().channels[0].harness, undefined);
 });
 
-test('a question is a "needs you" notice and a card; the answer is its next turn, and its finish a notice', async (t) => {
+test('a question is a "needs you" notice and a waiting mark in the panel; the answer is its next turn, and its finish a notice', async (t) => {
   const { ok, store } = await setup(t);
   const ref = refOf(await ok(['start', 'site', '--harness', 'codex', 'ASK about the logo']));
   const asked = await ok(['listen', 'site', '--once']);
-  assert.match(asked, new RegExp(`Tells the chat, in one line, and shows its card[^\\n]*:\\nTask "ASK about the logo" \\(${ref}\\) needs you: Which colour should the logo use\\?`));
-  const entry = store().channels[0].inbox[0];
-  assert.deepEqual({ state: entry.card.state, options: entry.card.options, label: entry.label, delivered: Boolean(entry.delivered_at) }, { state: 'question', options: ['Teal', 'Coral', 'Ink'], label: 'Codex', delivered: true });
+  assert.match(asked, new RegExp(`Tells the chat, in one line, and marks it waiting in the panel[^\\n]*:\\nTask "ASK about the logo" \\(${ref}\\) needs you: Which colour should the logo use\\?`));
+  assert.deepEqual(store().channels[0].inbox, [], 'a question doesn\'t wait in the inbox: the notice told the chat');
+  const task = store().channels[0].tasks[0];
+  assert.equal(task.asking.state, 'question');
+  assert.equal(task.unread.kind, 'needs');
   assert.match(await ok(['listen', 'site', '--once']), /Nothing new to report/, 'told once');
   assert.match(await ok(['send', ref, 'Teal']), /It continues with this as its next message/);
-  assert.deepEqual(store().channels[0].inbox, [], 'the answer takes its card');
+  assert.deepEqual(store().channels[0].inbox, []);
   assert.match(await ok(['listen', 'site', '--once']), new RegExp(`Tells the chat, in one line[^\\n]*:\\nTask "ASK about the logo" \\(${ref}\\) finished: ok: From the user via #site's chat: Teal`));
   const read = await ok(['read', ref]);
   assert.match(read, /Runs on Codex\./);
@@ -107,12 +109,13 @@ test('a question is a "needs you" notice and a card; the answer is its next turn
   assert.match(read, /User: From the user via #site's chat: Teal/);
 });
 
-test('an approval is a card with Allow and Deny; approve answers it from outside, and the task goes on', async (t) => {
+test('an approval rides along and marks the task waiting; approve answers it from outside, and the task goes on', async (t) => {
   const { ok, run, store, fake } = await setup(t);
   const ref = refOf(await ok(['start', 'site', '--harness', 'codex', '--name', 'Check the link', 'APPROVE a curl']));
   assert.match(await ok(['listen', 'site', '--once']), /Rides along with the chat's next message:\n- task "Check the link" .* it shows a prompt; it waits on: Run: curl -sI https:\/\/example\.com \(Check the link works\)/);
   const entry = store().channels[0].inbox[0];
-  assert.deepEqual(entry.card, { state: 'approval', waiting: 'Run: curl -sI https://example.com (Check the link works)', message: null, options: [], command: 'curl -sI https://example.com', reason: 'Check the link works', approval: 'command' });
+  assert.deepEqual({ kind: entry.kind, state: entry.state, label: entry.label, card: entry.card }, { kind: 'waits', state: 'approval', label: 'Codex', card: undefined });
+  assert.equal(store().channels[0].tasks[0].asking.state, 'approval');
   assert.match((await run(['send', ref, 'hello'])).stderr, /is waiting on an approval: answer it first/);
   assert.match(await ok(['read', ref]), /Answer it with: channels approve testmac\/.* allow\|deny/);
   assert.match(await ok(['approve', ref, 'allow']), /Allowed `curl -sI https:\/\/example\.com` for testmac\/.*: it goes on\./);

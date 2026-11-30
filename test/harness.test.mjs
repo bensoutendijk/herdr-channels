@@ -244,7 +244,7 @@ test('idle while a background command it started runs: its own standing, since i
   assert.deepEqual([r.standing, r.state, r.background, r.ended_at], ['ready', 'waiting_on_job', 'command', '2026-11-25T10:00:00Z']);
   assert.equal(standingOf({ state: 'working' }), 'working');
 
-  // Its turn ended on a question: it waits on the user (the needs mark, a card and a notice), and the command runs on.
+  // Its turn ended on a question: it waits on the user (the needs mark and a notice), and the command runs on.
   job('j1', { sessionId: S1, state: 'blocked', needs: 'Red or blue?', inFlight: { tasks: 1 } }, DAYS4);
   const asks = look(S1, 'j1');
   assert.deepEqual([asks.st.state, asks.st.background, asks.kind, asks.waiting], ['blocked', 'command', 'needs', 'Red or blue?']);

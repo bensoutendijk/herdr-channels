@@ -521,7 +521,7 @@ export function withLast(now, lastMark) {
   return now;
 }
 
-// The task's claude.ai link, when it has had Remote Control (for a card's Open on claude.ai).
+// The task's claude.ai link, when it has had Remote Control (Open on claude.ai in the panel).
 export const remote = (now) => remoteUrl(now.home, { sessionId: now.sid, job: now.job, live: now.live, file: now.job?.transcript });
 
 // A state as the panel groups tasks: needs (it waits on the user: a dialog, or a turn that ended asking), working (a

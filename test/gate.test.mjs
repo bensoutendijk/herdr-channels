@@ -30,7 +30,7 @@ test('the rules, in order: registration, prompts, the user\'s turn, looking, the
   assert.equal(d({ reg: true, who: 'user' }), 'wake', 'a registration fires whoever started the turn');
   assert.equal(d({ kind: 'prompt' }), 'ride');
   assert.equal(d({ kind: 'prompt', who: 'legacy' }), 'ride');
-  assert.equal(d({ kind: 'prompt', who: 'user' }), 'card');
+  assert.equal(d({ kind: 'prompt', who: 'user' }), 'quiet', 'you were there');
   assert.equal(d({ who: 'user' }), 'quiet');
   assert.equal(d({ who: 'user', failed: true }), 'quiet', 'you were there when it failed');
   assert.equal(d({ kind: 'needs', who: 'user' }), 'quiet');
