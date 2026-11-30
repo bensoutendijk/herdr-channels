@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.2.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.1.0...v2.2.0) (2026-11-30)
+
+### Features
+
+* A message from the chat or panel reaches a running task as one channel event ([#75](https://github.com/bensoutendijk/herdr-channels/issues/75)) ([5b7015f](https://github.com/bensoutendijk/herdr-channels/commit/5b7015f26493f9356af585ff6da63832816b3c7b)), closes [#design](https://github.com/bensoutendijk/herdr-channels/issues/design)
+
 ## [2.1.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.0.3...v2.1.0) (2026-11-30)
 
 ### Features
