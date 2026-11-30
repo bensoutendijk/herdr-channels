@@ -8,9 +8,9 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from '../bin/harness/index.mjs';
-import claude, { holders, procStarts, promptDraft, readLive, sessionState, standingOf, stateOf, turnEnded } from '../bin/harness/claude.mjs';
+import claude, { holders, procStarts, promptDraft, readLive, sessionState, standingOf, stateOf, turnEnded, turnStartedSince } from '../bin/harness/claude.mjs';
 
-const SHAPE = ['installed', 'start', 'scan', 'look', 'withLast', 'row', 'find', 'read', 'send', 'rename'];
+const SHAPE = ['installed', 'start', 'scan', 'look', 'startedSince', 'withLast', 'row', 'find', 'read', 'send', 'rename'];
 
 test('every harness has the interface, and its caps say what it offers', () => {
   for (const [id, h] of Object.entries(HARNESSES)) {
@@ -81,6 +81,31 @@ test('Claude\'s row names a task as `channels list` does', async () => {
 });
 
 // Claude Code calls a session busy while a background subagent it started runs, its own turn over or not (issue #51):
+// A resolved task comes back when a turn starts after it was resolved: a prompt, or the first line after a turn's end
+// (a background task's notification). The rest of a turn under way when it was resolved, an image read mid-turn, or a
+// rename that only touches the file start none.
+test('Claude\'s transcript says when a turn started after a time', () => {
+  const h = mkdtempSync(join(tmpdir(), 'harness-'));
+  try {
+    const T = (min) => new Date(Date.parse('2026-11-30T12:00:00Z') + min * 60_000).toISOString();
+    const file = (name, entries) => { const f = join(h, `${name}.jsonl`); writeFileSync(f, entries.map((x) => JSON.stringify(x)).join('\n')); return f; };
+    const ask = (min, extra = {}) => ({ type: 'user', timestamp: T(min), message: { content: 'Go' }, ...extra });
+    const say = (min) => ({ type: 'assistant', timestamp: T(min), message: { content: [{ type: 'text', text: 'ok' }] } });
+    const result = (min) => ({ type: 'user', timestamp: T(min), message: { content: [{ type: 'tool_result' }] } });
+    const end = (min) => ({ type: 'system', subtype: 'turn_duration', timestamp: T(min) });
+    const since = Date.parse(T(5));
+    // Resolved mid-turn: the rest of that turn, an image it read, a rename.
+    assert.equal(turnStartedSince(file('mid', [ask(0), say(4), result(6), ask(7, { isMeta: true }), say(8), end(9), { type: 'custom-title', customTitle: 'x' }]), since), null);
+    // A prompt after it, typed or sent.
+    assert.equal(turnStartedSince(file('typed', [ask(0), say(1), end(2), ask(10, { origin: { kind: 'human' } }), say(11)]), since), T(10));
+    // A turn it started itself: a notification after its turn ended.
+    assert.equal(turnStartedSince(file('self', [ask(0), say(1), end(2), { type: 'user', isMeta: true, timestamp: T(12), message: { content: '<task-notification>' } }, say(13), end(14)]), since), T(12));
+    // A prompt before it, and nothing since.
+    assert.equal(turnStartedSince(file('old', [ask(0), say(1), end(2)]), since), null);
+    assert.equal(turnStartedSince(join(h, 'none.jsonl'), since), null);
+  } finally { rmSync(h, { recursive: true, force: true }); }
+});
+
 // the transcript's turn_duration line, after the turn's last message, says the turn is over.
 test('Claude\'s state tells a turn that is over, while background work runs, from one under way', () => {
   const h = mkdtempSync(join(tmpdir(), 'harness-'));

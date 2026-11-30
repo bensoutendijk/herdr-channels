@@ -299,6 +299,19 @@ test('send wakes a background session whose turn is over, and refuses one that i
   assert.match(run(['send', GONE, 'x']).stderr, /isn't a background session/);
 });
 
+test('a message sent to a resolved task brings it back to the active list; a superseded one stays resolved', (t) => {
+  const { ok, list, live, job } = setup(t);
+  ok(['create', 'general']);
+  ok(['file', 'general', 'aaaaaaaa']);
+  ok(['dismiss', 'aaaaaaaa', '--by', 'sam']);
+  assert.equal(list().channels[0].tasks[0].dismissed, true);
+  live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
+  job('aaaaaaaa', { sessionId: OLD, state: 'done', name: 'Fix the total' });
+  assert.match(ok(['send', 'aaaaaaaa', 'One', 'more', 'thing']), /It continues/);
+  const back = list().channels[0].tasks[0];
+  assert.deepEqual([back.dismissed, back.dismissed_by], [false, null]);
+});
+
 // Issue #51: Claude Code keeps calling a session busy after its turn ends while a background subagent it started still
 // runs. Its transcript says the turn is over; the message is typed into its view (`claude attach` in a terminal of
 // herdr-core's), as the user would, and the session is neither stopped nor resumed.
@@ -840,11 +853,31 @@ test('dedup: an event identical to the last one recorded for its task is dropped
   transcript(SID, said('Blue, then.'));
   job('dddd0001', { sessionId: SID, state: 'done', name: 'Draw the logo' }, 10);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line[^\n]*:\n.*finished: Blue, then\. \(you asked to hear/);
-  // Dismissed: no events.
+  // Dismissed: no events while nothing new starts. A turn that was under way when it was resolved ends quietly.
   ok(['dismiss', SID]);
-  transcript(SID, said('More.'));
+  const before = new Date(Date.now() - 60_000).toISOString();
+  transcript(SID, [{ type: 'user', timestamp: before, message: { content: 'Draw the logo' } }, { type: 'assistant', timestamp: new Date().toISOString(), message: { content: [{ type: 'text', text: 'More.' }] } }]);
   job('dddd0001', { sessionId: SID, state: 'done', name: 'Draw the logo' }, 12);
   assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/);
+  assert.equal(list().channels[0].tasks[0].dismissed, true);
+  // Its next turn brings it back: active again, and its end is news as any open task's.
+  const later = new Date(Date.now() + 1000).toISOString();
+  transcript(SID, [
+    { type: 'user', timestamp: before, message: { content: 'Draw the logo' } }, { type: 'assistant', timestamp: before, message: { content: [{ type: 'text', text: 'More.' }] } },
+    { type: 'system', subtype: 'turn_duration', timestamp: before },
+    { type: 'user', timestamp: later, origin: { kind: 'human' }, message: { content: 'Make it round' } }, { type: 'assistant', timestamp: later, message: { content: [{ type: 'text', text: 'Round now.' }] } },
+  ]);
+  job('dddd0001', { sessionId: SID, state: 'done', name: 'Draw the logo' }, 14);
+  const said2 = ok(['listen', 'design', '--once']);
+  assert.ok(said2.startsWith(`Brings testmac/${SID} back to the active list: it started a turn at ${later}`), said2);
+  assert.match(said2, /Tells the chat nothing \(you started that turn in the task\): the panel shows it/);
+  const back = list().channels[0].tasks[0];
+  assert.deepEqual([back.dismissed, back.dismissed_at, back.dismissed_by], [false, null, null]);
+  assert.equal(store().channels[0].tasks[0].told.work, 14, 'its turn end was looked at, as an open task is');
+  // Resolved again, it stays resolved until a turn after that.
+  ok(['dismiss', SID]);
+  assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/);
+  assert.equal(list().channels[0].tasks[0].dismissed, true);
 });
 
 test('chat launches claude with the prompt, its own hook and its notices server; its listener confirms the channel and types only registered questions', (t) => {

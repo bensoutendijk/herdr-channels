@@ -168,6 +168,54 @@ export function turnEnd(file) {
   return { ...none, touchedAt };
 }
 
+// When the session's latest turn that started after `sinceMs` started (an ISO time), or null: a resolved task comes
+// back to the panel's active list when one did. A turn starts with a prompt (typed in its view, sent, a `!` command)
+// or with the first line after a turn's end (a background task's notification, a peer's message). A meta line in
+// the middle of a turn (an image it read) starts none. A transcript only touched since (a rename) gives null. The
+// tail is read first; a turn's start older than the tail is looked for in the whole file.
+export function turnStartedSince(file, sinceMs) {
+  if (!file || !Number.isFinite(sinceMs)) return null;
+  let size;
+  try {
+    const st = statSync(file);
+    if (st.mtimeMs <= sinceMs) return null;
+    size = st.size;
+  } catch { return null; }
+  const scan = (text, whole) => {
+    let ended = whole; // the file's first line starts a turn
+    let hit = null;
+    let oldest = null;
+    for (const line of text.split('\n')) {
+      let r;
+      try { r = JSON.parse(line); } catch { continue; }
+      if (!r || r.isSidechain) continue;
+      if (r.type === 'system' && r.subtype === 'turn_duration') { ended = true; continue; }
+      if (r.type !== 'user' && r.type !== 'assistant') continue;
+      const at = Date.parse(r.timestamp ?? '');
+      if (oldest == null && Number.isFinite(at)) oldest = at;
+      const c = r.message?.content;
+      const toolResult = Array.isArray(c) && c.some((b) => b?.type === 'tool_result');
+      const starts = ended || (r.type === 'user' && !toolResult && !r.isMeta);
+      ended = false;
+      if (starts && Number.isFinite(at) && at > sinceMs) hit = r.timestamp;
+    }
+    return { hit, oldest };
+  };
+  try {
+    const tail = Math.min(size, TURN_TAIL);
+    const fd = openSync(file, 'r');
+    let text;
+    try {
+      const buf = Buffer.alloc(tail);
+      readSync(fd, buf, 0, tail, size - tail);
+      text = buf.toString('utf8');
+    } finally { closeSync(fd); }
+    const first = scan(text, tail === size);
+    if (first.hit || tail === size || (first.oldest != null && first.oldest <= sinceMs)) return first.hit;
+    return scan(readFileSync(file, 'utf8'), true).hit;
+  } catch { return null; }
+}
+
 // What a session that ended its turn while background work it started still runs is doing, in a word for the user.
 const backgroundDoing = (n) => (n > 1 ? `Its turn is over, but ${n} background tasks it started are still running` : 'Its turn is over, but a background task it started is still running');
 const COMMAND_DOING = 'Its turn is over, but a background command it started is still running';
@@ -509,6 +557,15 @@ export function look(sc, t) {
     kept: keptName(t, t.job ? jobState(home, t.job) : null), agentName: job?.name || l?.name || '', liveWaiting: l?.waitingFor ?? null,
     transcript: null, last: null, title: '',
   };
+}
+
+// When a turn of the task's session started after `since` (an ISO time: when it was resolved), or null.
+export function startedSince(sc, t, since) {
+  const sid = sessionIdOf(sc.home, t);
+  if (!sid) return null;
+  const job = sc.jobs.get(sid) ?? null;
+  const file = job?.transcript && existsSync(job.transcript) ? job.transcript : findTranscript(sc.home, sid);
+  return turnStartedSince(file, Date.parse(since ?? ''));
 }
 
 // Reads the session's own words for what look saw: its last message and its title. Only done when there is something
@@ -889,4 +946,4 @@ export async function takeName(deps, job, sessionId, name) {
 // The harness's own rename: true when Claude Code holds the name (a background job), false when only the store can.
 export const rename = ({ deps, task, name }) => renameJob(deps, task.job, name);
 
-export default { id, label, caps, installed, checkStart, start, scan, look, withLast, remote, row, find, facts, read, send, rename };
+export default { id, label, caps, installed, checkStart, start, scan, look, startedSince, withLast, remote, row, find, facts, read, send, rename };

@@ -7,7 +7,8 @@ lets a task, or a channel's chat, run on another coding agent too, starting with
 everything Claude Code-specific about tasks (start, the records a look reads, read, send, rename, find), behind the
 interface below; the listener, `list`, `read`, `send` and `rename-task` go through it. Two things differ from the
 sketch below: a harness's look is split into `scan` (once a tick) and `look` (per task, giving the Snap) plus
-`withLast` (its last message, read only when there is news), and cloud tasks stay in `bin/channels.mjs` and
+`withLast` (its last message, read only when there is news), plus `startedSince` (when a turn started after a time,
+so a resolved task comes back when it starts one), and cloud tasks stay in `bin/channels.mjs` and
 `bin/cloud.mjs` for now, as the Claude harness's placement in all but file.
 
 Phase 2, Codex tasks, is built too: `bin/harness/codex.mjs` and `bin/codex-rpc.mjs` (§3), the panel's harness mark,

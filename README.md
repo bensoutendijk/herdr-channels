@@ -388,7 +388,9 @@ lists the `refresh-all` feature.
   on an empty prompt to return to the list. Each channel's panel keeps its place: switch to another
   channel and back, and it shows the task you had open (or the list, if you went back to it), even
   after Herdr restarts. **+** starts a new session in the projects folder. The
-  check mark resolves a task: it is hidden from the panel, and the session is not stopped or deleted.
+  check mark resolves a task: it moves to the Resolved list, and the session is not stopped or deleted.
+  A resolved task comes back to the active list when it starts another turn: you type in it, a
+  message is sent to it, or it starts one itself.
   A task's `···` menu (or a right-click on it), the pencil in an open task's header, or a click on
   its name there renames it. The rename reaches Claude Code itself, so `claude agents` shows the same
   name, and the task's copies take it too. **Move to channel…** in the same menu moves the task to
