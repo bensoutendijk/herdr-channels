@@ -3062,7 +3062,7 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       if (cloudOn() && openCloudTasks(readStore(dir))) await cloudLook({ dir, deps });
       const only = pos.length ? channelName(pos[0]) : null;
       const out = listChannels({ dir, home: deps.home, all: opts.all, only, scans: await listScans({ dir, deps, only }), harnesses: await harnessList({ dir, deps }) });
-      // What the running chats are behind on, for the mod's Refresh row.
+      // What the running chats are behind on, for the mod's updates toast.
       out.updates = await updateStatus({ dir, deps });
       if (opts.json) console.log(JSON.stringify(out));
       else printList(out, opts.all);
@@ -3124,7 +3124,7 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
     }
     if (sub === 'update') {
       if (pos.length) fail('channels update [--check | --status] [--bg] [--json]');
-      // --status: the release row's question where no tick looks for releases (a mod installed for a store on another
+      // --status: the updates toast's question where no tick looks for releases (a mod installed for a store on another
       // machine asks this itself, now and then). It asks GitHub only when the last look is older than CHECK_MS.
       if (opts.status) {
         await checkRelease({ dir, fetchLatest: deps.fetchLatest });

@@ -1,13 +1,13 @@
 // Versions and updates (bin/release.mjs): the version from git describe, the cached check against GitHub Releases,
-// the fast-forward to a release tag with its refusals, the whole update, and the sidebar's release row.
+// the fast-forward to a release tag with its refusals, the whole update, and the updates toast.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkRelease, cloneVersion, compareVersions, fastForward, parseLatest, readUpdate, releaseStatus, update, UpdateRefused, versionOf } from '../bin/release.mjs';
-import { releaseRow, versionLabel } from '../mods/channels/updates.js';
+import { checkRelease, cloneVersion, compareVersions, fastForward, fetchLatest, parseFeed, parseLatest, readRelease, readUpdate, releaseStatus, update, UpdateRefused, versionOf } from '../bin/release.mjs';
+import { SHORT, STICKY, updateToast, versionLabel } from '../mods/channels/updates.js';
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), 'release-')));
 const NOTES = (v) => `https://github.com/bensoutendijk/herdr-channels/releases/tag/v${v}`;
@@ -30,28 +30,74 @@ test('GitHub\'s latest release: its vX.Y.Z tag and this repo\'s notes link, noth
   assert.throws(() => parseLatest({ tag_name: 'nightly' }), /no vX.Y.Z tag/);
 });
 
-test('the check is cached: asked again only once it is old, sooner after a failure', async () => {
+test('the check is cached: asked again once it is a minute old, five minutes after a failure', async () => {
   const dir = tmp();
   let asked = 0;
   const look = async () => { asked++; return latest('1.0.1'); };
   const t0 = Date.parse('2026-11-20T10:00:00Z');
   assert.equal((await checkRelease({ dir, now: t0, fetchLatest: look })).latest.version, '1.0.1');
-  await checkRelease({ dir, now: t0 + 3600_000, fetchLatest: look });
-  assert.equal(asked, 1, 'an hour later: the cache');
-  await checkRelease({ dir, now: t0 + 5 * 3600_000, fetchLatest: look });
-  assert.equal(asked, 2, 'five hours later: asked again');
-  await checkRelease({ dir, now: t0 + 5 * 3600_000 + 1000, maxAgeMs: 0, fetchLatest: look });
+  await checkRelease({ dir, now: t0 + 30_000, fetchLatest: look });
+  assert.equal(asked, 1, 'half a minute later: the cache');
+  await checkRelease({ dir, now: t0 + 60_000, fetchLatest: look });
+  assert.equal(asked, 2, 'the next tick, a minute later: asked again');
+  await checkRelease({ dir, now: t0 + 61_000, maxAgeMs: 0, fetchLatest: look });
   assert.equal(asked, 3, '--check asks at once');
-  // A failure keeps the last answer, and is retried after an hour.
+  // A failure keeps the last answer, and is retried after five minutes.
   const down = async () => { asked++; throw new Error('GitHub answered 503'); };
-  const t1 = t0 + 10 * 3600_000;
+  const t1 = t0 + 10 * 60_000;
   const failed = await checkRelease({ dir, now: t1, fetchLatest: down });
   assert.equal(failed.error, 'GitHub answered 503');
   assert.equal(failed.latest.version, '1.0.1');
-  await checkRelease({ dir, now: t1 + 30 * 60_000, fetchLatest: down });
+  await checkRelease({ dir, now: t1 + 2 * 60_000, fetchLatest: down });
   assert.equal(asked, 4);
-  await checkRelease({ dir, now: t1 + 61 * 60_000, fetchLatest: look });
+  await checkRelease({ dir, now: t1 + 5 * 60_000 + 1000, fetchLatest: look });
   assert.equal(asked, 5);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+// The releases' Atom feed, as github.com serves it (trimmed).
+const FEED = (...vs) => `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Release notes from herdr-channels</title>
+${vs.map((v) => `  <entry>
+    <id>tag:github.com,2008:Repository/1/v${v}</id>
+    <updated>2026-11-30T00:44:20Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/bensoutendijk/herdr-channels/releases/tag/v${v}"/>
+    <title>v${v}</title>
+    <content type="html">&lt;h2&gt;notes&lt;/h2&gt;</content>
+  </entry>`).join('\n')}
+</feed>`;
+
+test('the feed: its newest vX.Y.Z release, with this repo\'s notes link', () => {
+  assert.deepEqual(parseFeed(FEED('1.14.2', '1.14.1')), { version: '1.14.2', tag: 'v1.14.2', url: NOTES('1.14.2'), published_at: '2026-11-30T00:44:20Z' });
+  assert.equal(parseFeed(FEED('1.9.0', '1.10.0')).version, '1.10.0', 'by version, not by place');
+  assert.throws(() => parseFeed(FEED()), /no release yet/);
+  assert.throws(() => parseFeed('<html>'), /no release yet/);
+});
+
+test('an unchanged feed costs nothing: the ETag goes back, and a 304 keeps what the cache has', async () => {
+  const dir = tmp();
+  const seen = [];
+  let body = FEED('1.0.1');
+  const fetch = async (url, { headers }) => {
+    seen.push(headers['if-none-match'] ?? null);
+    const etag = `W/"${body.length}"`;
+    if (headers['if-none-match'] === etag) return new Response(null, { status: 304 });
+    return new Response(body, { status: 200, headers: { etag, 'content-type': 'application/atom+xml' } });
+  };
+  const look = (o) => fetchLatest({ ...o, url: 'https://example.invalid/releases.atom', fetch });
+  const t0 = Date.parse('2026-11-30T10:00:00Z');
+  assert.equal((await checkRelease({ dir, now: t0, fetchLatest: look })).latest.version, '1.0.1');
+  const etag = readRelease(dir).etag;
+  assert.ok(etag);
+  const again = await checkRelease({ dir, now: t0 + 60_000, fetchLatest: look });
+  assert.equal(again.latest.version, '1.0.1');
+  assert.equal(again.etag, etag);
+  body = FEED('1.1.0', '1.0.1');
+  assert.equal((await checkRelease({ dir, now: t0 + 120_000, fetchLatest: look })).latest.version, '1.1.0', 'a new release is a new ETag');
+  assert.deepEqual(seen, [null, etag, etag]);
+  // The API's JSON still works (a sandbox's file).
+  const json = async () => new Response(JSON.stringify({ tag_name: 'v2.0.0', html_url: NOTES('2.0.0') }), { status: 200 });
+  assert.equal((await fetchLatest({ url: 'http://x', fetch: json })).latest.version, '2.0.0');
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -148,22 +194,47 @@ test('update: checks now, moves the clone, installs with the recorded options, a
   rmSync(root, { recursive: true, force: true });
 });
 
-test('the sidebar\'s release row: offered, running, failed, and gone when current', () => {
+test('the updates toast: one message at a time, and a button only once there is something to click', () => {
   const release = { current: '1.0.0', latest: '1.0.1', url: NOTES('1.0.1'), available: true, update: null };
-  assert.deepEqual(releaseRow(release), { state: 'offer', title: 'herdr-channels 1.0.1 available', detail: 'This Mac runs 1.0.0.', button: 'Update', notes: NOTES('1.0.1') });
-  assert.equal(releaseRow({ ...release, current: null }).detail, 'This Mac runs a version from before releases.');
-  assert.deepEqual(releaseRow({ ...release, update: { state: 'running', to: '1.0.1' } }), { state: 'running', title: 'Updating to 1.0.1…', detail: 'Installing. Chats restart once they are idle.', button: null, notes: null });
-  assert.deepEqual(releaseRow({ ...release, update: { state: 'failed', to: '1.0.1', message: 'The clone has changes not committed.' } }),
-    { state: 'failed', title: 'Update to 1.0.1 failed', detail: 'The clone has changes not committed.', button: 'Retry', notes: NOTES('1.0.1') });
-  assert.equal(releaseRow({ ...release, update: { state: 'failed', to: '1.0.0', message: 'old' } }).state, 'offer', 'a failure for an older release is stale');
   const at = '2026-11-20T22:20:11.000Z';
-  const done = { ...release, current: '1.0.1', available: false, update: { state: 'done', to: '1.0.1', message: 'Updated to 1.0.1. Restarted #general and #design.', at } };
-  assert.deepEqual(releaseRow(done, Date.parse(at) + 5000), { state: 'done', title: 'Updated to 1.0.1', detail: 'Restarted #general and #design.', button: null, notes: NOTES('1.0.1') });
-  assert.equal(releaseRow(done, Date.parse(at) + 61000), null, 'gone after a minute');
-  assert.equal(releaseRow(null), null);
+  const now = Date.parse(at) + 5000;
+  const upd = { name: 'channels.update' };
+  const restart = { name: 'channels.refresh' };
+  const chat = (channel, behind, state = 'idle') => ({ channel, behind, state, claude: '2.1.4' });
+  const updates = (...chats) => ({ build: { id: 'b', label: 'abc1234' }, claude: '2.1.5', asked: null, chats });
+  // A release out: one toast offering it.
+  assert.deepEqual(updateToast({ release, now }), { key: 'available:1.0.1', title: 'herdr-channels 1.0.1 is out', body: 'This Mac runs 1.0.0. Click to update.', level: 'info', timeout: STICKY, action: upd });
+  assert.equal(updateToast({ release: { ...release, current: null }, now }).body, 'This Mac runs a version from before releases. Click to update.');
+  // Clicked, or running: "Updating…", nothing to click, whatever else is behind.
+  const updating = { key: 'updating', title: 'Updating herdr-channels to 1.0.1…', body: 'Installing. Nothing to do.', level: 'info', timeout: STICKY, action: null };
+  assert.deepEqual(updateToast({ release, clicked: true, now }), updating);
+  assert.deepEqual(updateToast({ release: { ...release, update: { state: 'running', to: '1.0.1', at } }, updates: updates(chat('general', ['channels'])), now }), updating);
+  // Failed: why, and a click tries again. A failure for an older release is stale.
+  assert.deepEqual(updateToast({ release: { ...release, update: { state: 'failed', to: '1.0.1', message: 'The clone has changes not committed. Commit or drop them, then update again.', at } }, now }),
+    { key: `failed:${at}`, title: 'Update to 1.0.1 failed', body: 'The clone has changes not committed. Commit or drop them, then update again. Click to try again.', level: 'error', timeout: STICKY, action: upd });
+  assert.equal(updateToast({ release: { ...release, update: { state: 'failed', to: '1.0.0', message: 'old', at } }, now }).key, 'available:1.0.1');
+  // Done, the chats restarting on their own: says so, and goes by itself.
+  const done = { ...release, current: '1.0.1', available: false, update: { state: 'done', to: '1.0.1', message: 'Updated to 1.0.1. Restarted #general. #design restarts when its turn ends.', at } };
+  assert.deepEqual(updateToast({ release: done, updates: updates(chat('design', ['channels'], 'busy')), now }),
+    { key: `updated:${at}`, title: 'Updated to 1.0.1', body: 'Restarted #general. #design restarts when its turn ends.', level: 'success', timeout: SHORT, action: null });
+  // Done, but a chat needs a click: the same toast offers the restart, and keeps its key after the news is old.
+  const stuck = updates(chat('general', ['channels']));
+  const offer = updateToast({ release: done, updates: stuck, now });
+  assert.deepEqual(offer, { key: 'restart:general=channels', title: 'Updated to 1.0.1', body: '#general runs the version before. Click to restart it.', level: 'warning', timeout: STICKY, action: restart });
+  const later = updateToast({ release: done, updates: stuck, now: now + 120_000 });
+  assert.equal(later.key, offer.key, 'not posted again');
+  assert.equal(later.action.name, 'channels.refresh');
+  assert.equal(updateToast({ release: done, now: now + 120_000 }), null, 'gone after a minute');
+  // A newer Claude Code: the restart offer, when no update is under way.
+  assert.deepEqual(updateToast({ updates: updates(chat('general', ['claude']), chat('ops', ['claude'], 'busy')), now }).body, '2 chats run 2.1.4. Click to restart them.');
+  assert.equal(updateToast({ release, updates: updates(chat('general', ['claude'])), now }).title, 'Claude Code 2.1.5', 'the restart first, then the release');
+  // Restarting, then what it did.
+  assert.deepEqual(updateToast({ release, refreshing: true, now }), { key: 'refreshing', title: 'Restarting chats…', body: 'Each one restarts once its turn ends. Nothing to do.', level: 'info', timeout: STICKY, action: null });
+  assert.deepEqual(updateToast({ refreshed: { message: 'Restarted #general.', at: now - 1000 }, now }), { key: `refreshed:${now - 1000}`, title: 'Chats restarted', body: 'Restarted #general.', level: 'success', timeout: SHORT, action: null });
+  assert.equal(updateToast({ refreshed: { message: 'x', at: now - 1000, failed: true }, now }).level, 'error');
   // A mod-only install (a store on another machine): an update reloads the mod and restarts no chat.
-  assert.equal(releaseRow({ ...release, update: { state: 'running', to: '1.0.1' } }, Date.now(), { remote: true }).detail, 'Installing. The mod reloads; chats keep running.');
-  assert.equal(releaseRow({ ...done, update: { ...done.update, message: 'Updated to 1.0.1.' } }, Date.parse(at) + 5000, { remote: true }).detail, 'The mod reloads; chats keep running.');
+  assert.equal(updateToast({ release: { ...done, update: { ...done.update, message: 'Updated to 1.0.1.' } }, remote: true, now }).body, 'The mod reloaded. Chats keep running.');
+  assert.equal(updateToast({}), null);
   assert.equal(versionLabel('1.0.1'), 'v1.0.1');
   assert.equal(versionLabel(null), null);
 });
