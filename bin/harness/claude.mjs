@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { feedFlags } from '../feed.mjs';
 
 // A refusal the user can act on: bin/channels.mjs prints its message and exits 1, as for its own.
 export class HarnessError extends Error {
@@ -491,7 +492,9 @@ export function checkStart({ mode = null } = {}) {
 }
 export async function start({ deps, cwd, brief, name, model = null, mode = null }) {
   checkStart({ mode });
-  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), brief];
+  // A channel task runs the channel feed when this Mac can (bin/feed.mjs), so messages reach it as one-line events.
+  const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
+  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...(feed.length ? [...feed, '--'] : []), brief];
   const r = await deps.run(deps.claude, args, { cwd, env: cleanEnv(), timeout: 90_000 });
   const said = `${r.out}\n${r.err}`;
   const job = (/backgrounded · (\S+)/.exec(said) || /claude attach (\S+)/.exec(said) || [])[1];

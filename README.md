@@ -571,6 +571,29 @@ To see what the listener would do right now, run `channels listen <channel> --on
 it does). `channels pending <channel>` shows what waits for the chat's next message without taking
 it, and `channels seen <session>` clears a task's dot.
 
+### Messages into a task
+
+`channels send` (the chat, or the tasks panel) can hand a running task its message as one line in
+the task's view, `← channel: #design chat · the user: …`, the way task notices reach the chat. It
+arrives whether the task is idle or in the middle of a turn, and the task isn't stopped. This uses
+a Claude Code channel: install.mjs installs the `channel-messages` plugin (this repo's `plugins/`),
+off for your own sessions, and each task `channels start` starts turns it on for itself.
+
+A background session only loads a channel that the Mac's managed settings approve, and only an
+admin can write those. Until then, tasks start without it and a message reaches them as before. To
+turn it on, as an admin of the Mac:
+
+```sh
+sudo mkdir -p "/Library/Application Support/ClaudeCode"
+sudo tee "/Library/Application Support/ClaudeCode/managed-settings.json" >/dev/null <<'EOF'
+{ "channelsEnabled": true,
+  "allowedChannelPlugins": [{ "plugin": "channel-messages", "marketplace": "herdr-channels" }] }
+EOF
+```
+
+If that file already exists, add the entry to its `allowedChannelPlugins` instead of replacing it.
+Tasks started after this get it; tasks already running keep getting messages the old way.
+
 ## Remote Control
 
 Remote Control is off unless you turn it on, and it is set per Mac. When it is on, each channel's chat and every
