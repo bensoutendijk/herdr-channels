@@ -60,14 +60,18 @@ export function jobHasFeed(home, job) {
 export const inboxDir = (store, sessionId) => join(store, 'feed', sessionId);
 
 // Leaves a message in a task's inbox and waits for its feed to push it: true once pushed, false (and the message
-// taken back) when no feed took it in time, so the caller sends it another way.
-export async function sendToFeed({ store, sessionId, content, meta = {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), wait = FEED_WAIT }) {
+// taken back) when no feed took it in time.
+// `wake` (a stopped task): run once the message is in, to start the task so its feed takes it.
+export async function sendToFeed({ store, sessionId, content, meta = {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), wait = FEED_WAIT, wake = null }) {
   const dir = inboxDir(store, sessionId);
   mkdirSync(dir, { recursive: true });
   const id = `${now()}-${Math.random().toString(36).slice(2, 8)}`;
   const tmp = join(dir, `.${id}.tmp`);
   writeFileSync(tmp, JSON.stringify({ id, content, meta, at: new Date(now()).toISOString() }));
   renameSync(tmp, join(dir, `${id}.json`));
+  if (wake) {
+    try { await wake(); } catch (err) { try { rmSync(join(dir, `${id}.json`)); } catch { /* taken */ } throw err; }
+  }
   for (let k = Math.ceil(wait.pushMs / wait.pollMs); k >= 0; k--) {
     if (existsSync(join(dir, `${id}.pushed`))) { rmSync(join(dir, `${id}.pushed`), { force: true }); return true; }
     if (k) await sleep(wait.pollMs);

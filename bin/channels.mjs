@@ -365,6 +365,8 @@ export function defaultDeps(home = homedir()) {
     // The channel feed (bin/feed.mjs): whether Claude Code's managed settings approve it. CHANNELS_FEED_POLICY points
     // at another managed-settings folder, for tests.
     feedApproved: () => feedApproved(process.env.CHANNELS_FEED_POLICY || undefined),
+    // How long a send waits for the feed to take a message (CHANNELS_FEED_WAIT_MS, for tests).
+    ...(process.env.CHANNELS_FEED_WAIT_MS ? { feedWait: { pushMs: Number(process.env.CHANNELS_FEED_WAIT_MS), pollMs: 20 } } : {}),
   };
 }
 
@@ -1227,12 +1229,25 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   const channel = filed?.channel ?? null;
   const body = `${viaLine(channel, by)}${text}`;
   const asked = chatAsked(by === 'user' ? 'panel' : 'send', text);
-  // A task started with the channel feed (bin/feed.mjs) takes it as a channel event, idle or mid-turn: one line in
-  // its view. Otherwise, or when its feed doesn't take it, it goes the way below.
+  // A task started with the channel feed (bin/feed.mjs) gets the message only as a channel event, one line in its
+  // view, never as a prompt: idle or mid-turn it is pushed; stopped, the task is woken first with no prompt (it keeps
+  // its own saved flags, the feed among them), and the feed hands it the message as it starts. It is never typed
+  // into, stopped and resumed with the message, or copied; when the feed doesn't take it, nothing else is tried.
   const via = `${channel ? `#${channel}` : 'a channel'} ${by === 'user' ? 'panel' : 'chat'}`;
-  const fed = f.live && job?.job && jobHasFeed(deps.home, job.job) && (deps.feedApproved ? deps.feedApproved() : feedApproved())
-    && await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, ...(deps.feedWait ? { wait: deps.feedWait } : {}) });
-  const sent = fed ? { delivered_as: 'channel_event', job: job.job } : await claude.send({ deps, facts: f, body, machine: LOCAL, stopWaitMs: stopWaitMs() });
+  let sent;
+  if (job?.job && jobHasFeed(deps.home, job.job) && (deps.feedApproved ? deps.feedApproved() : feedApproved())) {
+    const wakeTask = f.live ? null : async () => {
+      const file = job.transcript && existsSync(job.transcript) ? job.transcript : findTranscript(deps.home, s.session_id);
+      const cwd = [claude.transcriptCwd(file), job.cwd, s.cwd].find((d) => d && existsSync(d)) || deps.projects;
+      const r = await deps.run(deps.claude, ['--bg', '--resume', s.session_id], { cwd, env: cleanEnv(), timeout: 90_000 });
+      const woke = (/backgrounded · (\S+)/.exec(`${r.out}\n${r.err}`) || [])[1];
+      if (woke && woke !== job.job) await deps.run(deps.claude, ['stop', woke], { cwd: deps.home, env: cleanEnv(), timeout: 60_000 });
+      if (woke !== job.job) fail(`${LOCAL}/${s.session_id} didn't wake to take the message${woke ? ` (Claude Code started a copy, ${woke}, which was stopped)` : `: ${oneLine(r.err || r.out || 'no output').slice(0, 240)}`}. Nothing was sent.`);
+    };
+    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, wake: wakeTask, ...(deps.feedWait ? { wait: deps.feedWait } : f.live ? {} : { wait: { pushMs: 60_000, pollMs: 500 } }) });
+    if (!pushed) fail(`${LOCAL}/${s.session_id}'s channel didn't take the message, so it wasn't delivered. Check it with \`channels read ${LOCAL}/${s.session_id}\` and send again.`);
+    sent = { delivered_as: 'channel_event', job: job.job, woken: !f.live };
+  } else sent = await claude.send({ deps, facts: f, body, machine: LOCAL, stopWaitMs: stopWaitMs() });
   const woke = sent.job;
   const jobId = woke;
   const reg = wake ? registration(wake, 'you sent it a message with --wake-on') : null;
@@ -1253,9 +1268,9 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
       });
     }
     const how = sent.delivered_as === 'channel_event'
-      ? `It has it as a message from the user via ${via}, one line in its view, whether it was idle or working.`
+      ? `It has it as a channel event from the user via ${via}, one line in its view${sent.woken ? '; it had stopped and was woken for it' : ''}.`
       : sent.delivered_as === 'typed'
-      ?'Its turn was over while a background task it started still runs: the message was typed into its view, and it takes it as its next turn while that task goes on.'
+      ? 'Its turn was over while a background task it started still runs: the message was typed into its view, and it takes it as its next turn while that task goes on.'
       : 'It continues with this as its next message.';
     return { id: s.session_id, machine: LOCAL, delivered_as: sent.delivered_as, job: woke, note: `${how}${reg ? (watching ? ` The chat is woken when it ${reg.on === 'finish' ? 'finishes' : reg.on === 'question' ? 'asks something' : 'finishes or asks something'}.` : ' It isn\'t a task in a channel, so --wake-on has nothing to register on.') : ''}` };
   }
