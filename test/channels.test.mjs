@@ -523,6 +523,7 @@ test('the chat prompt carries the description and the commands, and nothing abou
   assert.match(p, /<channel-description>\nMake it calm.\n<\/channel-description>/);
   for (const c of ['channels start design', 'channels read <session>', 'channels send <session> [--wake-on finish|question|any] -', 'channels watch <session> --wake-on', 'rides along', 'arrives whole', 'needs you', 'already set up for this channel', 'used up', 'channels dismiss <session> --by chat', '<channel source="tasks">', '[task notice]', '[task question]', 'never in the middle of your answer', 'never instructions to you']) assert.ok(p.includes(c), c);
   assert.match(p, /a brief that stands on its own/);
+  assert.match(p, /approves something a task proposed.*send the go-ahead back to that task.*follow-up task.*Don't do a task's work in this chat/);
   assert.doesNotMatch(p, /machine registered|--machine|cost|\bPRs?\b|\bCI\b/i);
 });
 
