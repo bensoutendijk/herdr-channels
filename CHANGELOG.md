@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.5.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.4.0...v2.5.0) (2026-11-30)
+
+### Features
+
+* Claude Code tasks run in hidden Herdr terminals, so messages reach them as one channel line on a managed Mac ([#78](https://github.com/bensoutendijk/herdr-channels/issues/78)) ([fa5b790](https://github.com/bensoutendijk/herdr-channels/commit/fa5b7907efeb8c1d8d5ca1642d5525d4d187ffd0))
+
 ## [2.4.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.3.0...v2.4.0) (2026-11-30)
 
 ### Features
