@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.1.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.0.3...v2.1.0) (2026-11-30)
+
+### Features
+
+* The chat relays a task's outcome in a line or two, and fixes what you report by whatever route works ([#74](https://github.com/bensoutendijk/herdr-channels/issues/74)) ([480cdf6](https://github.com/bensoutendijk/herdr-channels/commit/480cdf6e4d237bdb37b02efcd5b6577f795e9f46))
+
 ## [2.0.3](https://github.com/bensoutendijk/herdr-channels/compare/v2.0.2...v2.0.3) (2026-11-30)
 
 ### Bug Fixes
