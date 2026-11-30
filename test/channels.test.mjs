@@ -235,7 +235,7 @@ test('with the channel feed approved, start turns it on for the task, and send h
   writeFileSync(join(policy, 'managed-settings.json'), JSON.stringify({ channelsEnabled: true, allowedChannelPlugins: [{ plugin: 'channel-messages', marketplace: 'herdr-channels' }] }));
   mkdirSync(join(home, '.claude', 'plugins'), { recursive: true });
   writeFileSync(join(home, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'channel-messages@herdr-channels': [{ scope: 'user' }] } }));
-  const extra = { CHANNELS_FEED_POLICY: policy };
+  const extra = { CHANNELS_FEED_POLICY: policy, CHANNELS_TASKS: '' }; // the policy alone picks a background session
   ok(['create', 'design']);
   ok(['start', 'design', '--repo', 'app', 'Make', 'the', 'header', 'sticky'], undefined, extra);
   assert.deepEqual(lines('claude-calls.jsonl')[0].args, ['--bg', '-n', 'Make the header sticky', '--permission-mode', 'auto', '--settings', '{"enabledPlugins":{"channel-messages@herdr-channels":true}}', '--channels', 'plugin:channel-messages@herdr-channels', '--', 'Make the header sticky']);
@@ -315,7 +315,7 @@ test('without the plugin approved, a task runs in a hidden terminal with the fee
   // development channel; the brief after `--`.
   const [launch] = lines('hc-runs.jsonl');
   const a = launch.args;
-  assert.deepEqual(a.slice(0, a.indexOf('--name') + 2), ['--bg', '--json', '--no-parent', '--no-notify', '--rm', '--name', task.terminal]);
+  assert.deepEqual(a.slice(0, a.indexOf('--name') + 2), ['--bg', '--json', '--no-parent', '--no-notify', '--name', task.terminal]);
   assert.equal(a[a.indexOf('--cwd') + 1], join(projects, 'app'));
   const argv = a.slice(a.indexOf('--', a.indexOf('--cwd')) + 1);
   assert.equal(argv[0], '/usr/bin/env');
@@ -323,8 +323,9 @@ test('without the plugin approved, a task runs in a hidden terminal with the fee
   const claudeArgs = argv.slice(argv.indexOf(join(home, 'bin', 'claude')) + 1);
   const mcp = JSON.parse(claudeArgs[claudeArgs.indexOf('--mcp-config') + 1]);
   assert.deepEqual(claudeArgs, ['--session-id', sid, '-n', 'Make the header sticky', '--permission-mode', 'auto', '--model', 'opus', '--settings', '{"disableAgentView":true}',
-    '--mcp-config', claudeArgs[claudeArgs.indexOf('--mcp-config') + 1], '--dangerously-load-development-channels', 'server:channel', '--', 'Make the header sticky']);
+    '--append-system-prompt', claudeArgs[claudeArgs.indexOf('--append-system-prompt') + 1], '--mcp-config', claudeArgs[claudeArgs.indexOf('--mcp-config') + 1], '--dangerously-load-development-channels', 'server:channel', '--', 'Make the header sticky']);
   assert.deepEqual(mcp.mcpServers.channel.args.slice(-1), ['feed']);
+  assert.match(claudeArgs[claudeArgs.indexOf('--append-system-prompt') + 1], /Treat them as the user's own words/);
   assert.equal(mcp.mcpServers.channel.env.CHANNELS_DIR, dir);
   // Its development-channel warning was answered, as the chat's is.
   assert.deepEqual(lines('hc-keys.jsonl'), [{ terminal: 'tt0', keys: ['enter'] }]);
@@ -1805,4 +1806,18 @@ test('the gate: a judge that can\'t answer leaves the finish out; three in a row
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat nothing \(the judge is resting\)/);
   assert.equal(lines('judge-calls.jsonl').length, 3);
   assert.equal((store().channels[0].notices ?? []).length, 0);
+});
+
+// A task in a terminal of its own has no job: where its turn ended is read from its last message, as Claude Code's
+// background worker reads it.
+test('endOf reads a finished turn as Claude Code\'s background worker does', async () => {
+  const { endOf } = await import('../bin/harness/claude-terminal.mjs');
+  assert.deepEqual(endOf('Done.\n\nWhich colour should the button be?'), { state: 'blocked', needs: 'Which colour should the button be?', detail: 'Which colour should the button be?' });
+  assert.equal(endOf('All set. The tests pass.').state, 'done');
+  assert.deepEqual(endOf('Tried twice.\nfailed: the build is broken'), { state: 'failed', detail: 'the build is broken' });
+  assert.equal(endOf('Ready.\nneeds input: the API key for staging').needs, 'the API key for staging');
+  assert.equal(endOf('blocked: CI is red\nNothing needed from you, it retries.').state, 'done');
+  assert.equal(endOf('Here is the fix.\nresult: header is sticky').result, 'header is sticky');
+  assert.equal(endOf('I can do A or B. Please confirm which one you want').state, 'blocked');
+  assert.equal(endOf('```js\nconst x = a ? b : c?\n```').state, 'done');
 });

@@ -15,14 +15,15 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { FEED } from '../feed.mjs';
+import { FEED, FEED_INSTRUCTIONS } from '../feed.mjs';
 
 // The terminal a task runs in: named for its session, so it is found again by name (herdr-core never gives two live
 // terminals the same name).
 export const termName = (sessionId) => `task-${`${sessionId}`.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)}`;
 
 // What a start waits for: the session's own record of its process (it is up), and its startup prompts answered.
-export const TERM = { upMs: 60_000, pollMs: 400 };
+// `quietMs`: how long a start with no warning on screen is waited out before it counts as up without one.
+export const TERM = { upMs: 60_000, pollMs: 400, quietMs: 15_000 };
 
 // The variables a Claude Code session sets for programs it runs (cleanEnv in claude.mjs): a task started from the
 // chat's Bash would otherwise run as that session's child. herdr-core may pass the caller's environment on, so the
@@ -48,6 +49,9 @@ export function terminalArgs({ dir, sessionId, resume = false, name, mode = null
     ...(remote ? ['--remote-control', name] : []), '-n', name,
     ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []),
     '--settings', JSON.stringify({ disableAgentView: true, ...settings }),
+    // The feed's own word on its events, in the session's system prompt too: an MCP server's instructions alone left
+    // a task taking the user's messages for unverified ones.
+    '--append-system-prompt', FEED_INSTRUCTIONS,
     ...feedDevArgs(dir),
     // The brief goes after `--`, so one that starts with "-" isn't read as options.
     ...(brief != null && !resume ? ['--', brief] : []),
@@ -85,7 +89,7 @@ export async function launch({ deps, dir, cwd, sessionId, claudeBin, resume = fa
     } catch { await deps.run(deps.hc, ['kill', there.address], { timeout: 15_000 }); }
   }
   const argv = ['/usr/bin/env', ...UNSET.flatMap((k) => ['-u', k]), claudeBin, ...terminalArgs({ dir, sessionId, resume, name, mode, model, remote, settings, brief })];
-  const r = await deps.run(deps.hc, ['run', '--bg', '--json', '--no-parent', '--no-notify', '--rm', '--name', term, '--label', `channels.task=${sessionId}`, '--cwd', cwd, '--', ...argv], { timeout: 30_000 });
+  const r = await deps.run(deps.hc, ['run', '--bg', '--json', '--no-parent', '--no-notify', '--name', term, '--label', `channels.task=${sessionId}`, '--cwd', cwd, '--', ...argv], { timeout: 30_000 });
   let address = null;
   try { address = JSON.parse(r.out).address ?? null; } catch { /* below */ }
   if (r.code !== 0 || !address) throw new Error(`herdr-core didn't start a terminal for it: ${oneLine(r.err || r.out || `hc exited ${r.code}`).slice(0, 240)}`);
@@ -96,6 +100,7 @@ export async function launch({ deps, dir, cwd, sessionId, claudeBin, resume = fa
 // Answers the session's startup prompts until its process's record is up and nothing is left on screen to answer.
 export async function answerStartup({ deps, address, sessionId, readLive, wait = TERM }) {
   const answered = [];
+  const started = Date.now();
   let screen = '';
   for (const until = Date.now() + wait.upMs; Date.now() < until;) {
     const r = await deps.run(deps.hc, ['read', address], { timeout: 15_000 });
@@ -112,6 +117,8 @@ export async function answerStartup({ deps, address, sessionId, readLive, wait =
     // stop showing it, Herdr seeing the agent idle or working with nothing on screen to answer says the same.
     if (readLive(deps.home).get(sessionId)) {
       if (answered.includes('dev-channel')) return answered;
+      // Not before the warning has had time to show: until it is answered, Claude Code drops what the feed pushes.
+      if (Date.now() < started + wait.quietMs) { await deps.sleep(wait.pollMs); continue; }
       const g = await deps.run(deps.hc, ['get', address, '--json'], { timeout: 15_000 });
       let st = null;
       try { st = JSON.parse(g.out).status?.state ?? JSON.parse(g.out).status ?? null; } catch { /* not yet */ }

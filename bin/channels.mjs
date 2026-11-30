@@ -1120,7 +1120,9 @@ function otherHarness(dir, ref) {
 
 async function sessionFacts(deps, ref, dir = null) {
   const { id } = parseSessionRef(ref);
-  return claude.facts({ deps, id, machine: LOCAL, terminal: Boolean(dir && terminalTaskOf(dir, id)) });
+  // A task in a terminal of its own that has stopped has no job or process to find it by the start of its id.
+  const term = dir ? terminalTaskOf(dir, id) : null;
+  return claude.facts({ deps, id: term?.task.session_id ?? id, machine: LOCAL, terminal: Boolean(term) });
 }
 
 // The task that runs in a hidden terminal of its own (bin/harness/claude-terminal.mjs) for a session id (or the start
@@ -1155,7 +1157,7 @@ async function read({ dir, deps, ref, limit }) {
   const r = parseSessionRef(ref);
   if (r.machine === CLOUD_MACHINE) return readCloud({ dir, deps, id: r.id });
   const other = otherHarness(dir, ref);
-  const out = other ? await other.h.read({ deps, task: other.task, machine: LOCAL, limit }) : await claude.read({ deps, id: r.id, machine: LOCAL, limit, terminal: Boolean(terminalTaskOf(dir, r.id)) });
+  const out = other ? await other.h.read({ deps, task: other.task, machine: LOCAL, limit }) : await claude.read({ deps, id: terminalTaskOf(dir, r.id)?.task.session_id ?? r.id, machine: LOCAL, limit, terminal: Boolean(terminalTaskOf(dir, r.id)) });
   out.summary.project = projectOf(deps.projects, out.summary.folder);
   // The prompt its hook holds, which the chat can answer (bin/prompts.mjs).
   if (!other && out.summary.state === 'waiting_on_user') {
@@ -1278,8 +1280,10 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   // (its terminal gone) starts again in its terminal with no prompt, and the feed hands it the message as it starts.
   const term = filed?.task?.terminal ? filed.task : null;
   if (term) {
-    const wakeTask = f.live ? null : async () => { await claude.wakeTerminal({ deps, dir, task: term }); };
-    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, wake: wakeTask, ...(deps.feedWait ? { wait: deps.feedWait } : f.live ? {} : { wait: { pushMs: 60_000, pollMs: 500 } }) });
+    // Started again first, its development-channel warning answered, and only then given the message: Claude Code
+    // drops what a channel pushes before that warning is accepted.
+    if (!f.live) await claude.wakeTerminal({ deps, dir, task: term });
+    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, ...(deps.feedWait ? { wait: deps.feedWait } : f.live ? {} : { wait: { pushMs: 30_000, pollMs: 500 } }) });
     if (!pushed) fail(`${LOCAL}/${s.session_id}'s channel didn't take the message, so it wasn't delivered. Check it with \`channels read ${LOCAL}/${s.session_id}\` and send again.`);
     sent = { delivered_as: 'channel_event', job: null, woken: !f.live };
   } else if (job?.job && jobHasFeed(deps.home, job.job) && (deps.feedApproved ? deps.feedApproved() : feedApproved())) {

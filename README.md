@@ -593,18 +593,28 @@ it, and `channels seen <session>` clears a task's dot.
 
 ### Messages into a task
 
-`channels send` (the chat, or the tasks panel) can hand a running task its message as one line in
+`channels send` (the chat, or the tasks panel) hands a Claude Code task its message as one line in
 the task's view, `← channel: #design chat · the user: …`, the way task notices reach the chat. It
 arrives whether the task is idle or in the middle of a turn, and the task isn't stopped; a task that
-has stopped is woken for it (with no prompt), and the line is its first input. A task with the feed
-gets messages only this way, never as text typed into it; if its feed doesn't take one, `send` says
-so and nothing else is tried. This uses
-a Claude Code channel: install.mjs installs the `channel-messages` plugin (this repo's `plugins/`),
-off for your own sessions, and each task `channels start` starts turns it on for itself.
+has stopped is started again for it (with no prompt), and the line is its first input. A task gets
+messages only this way, never as text typed into it; if the line doesn't get through, `send` says
+so and nothing else is tried. This uses a Claude Code channel, the task's own feed, and how a task
+runs depends on whether the Mac's managed settings approve that channel:
 
-A background session only loads a channel that the Mac's managed settings approve, and only an
-admin can write those. Until then, tasks start without it and a message reaches them as before. To
-turn it on, as an admin of the Mac:
+- **Not approved** (the default, and what an organization-managed Mac gets): each Claude Code task
+  runs in a Herdr terminal of its own that stays open but out of sight, with the feed as a
+  development channel. Claude Code warns about a development channel each time one starts, and
+  `channels` answers that for it, as it does for the chat's notices. Opening the task in the panel
+  shows that same terminal. Quitting Herdr stops running tasks; a message to one, or opening it,
+  starts it again on the same session.
+- **Approved**: each task is a Claude Code background session (`claude --bg`), with the
+  `channel-messages` plugin (this repo's `plugins/`, which install.mjs installs, off for your own
+  sessions) as its channel. Background sessions keep running when Herdr quits, but they only load a
+  channel the managed settings approve: a background session drops a development channel.
+
+Which one a task gets is decided when it starts, and messages go the way it started.
+`CHANNELS_TASKS=bg` or `terminal` in the environment of `channels` picks one regardless. To
+approve the plugin, as an admin of the Mac:
 
 ```sh
 sudo mkdir -p "/Library/Application Support/ClaudeCode"
@@ -615,7 +625,7 @@ EOF
 ```
 
 If that file already exists, add the entry to its `allowedChannelPlugins` instead of replacing it.
-Tasks started after this get it; tasks already running keep getting messages the old way.
+Tasks started after this are background sessions; tasks already running keep the way they started.
 
 On a Mac whose Claude Code settings an organization manages, that local file is ignored: Claude Code
 reads one managed tier, the first it finds of server-managed settings, an MDM profile, then
@@ -623,7 +633,10 @@ reads one managed tier, the first it finds of server-managed settings, an MDM pr
 `"channelsEnabled": true`, and the entry `{"plugin": "channel-messages", "marketplace":
 "herdr-channels"}` added to what `allowedChannelPlugins` already lists (that list replaces
 Anthropic's default one, so keep the entries it has). If they set `strictKnownMarketplaces`, it must
-also let in the local `herdr-channels` marketplace that install.mjs registers.
+also let in the local `herdr-channels` marketplace that install.mjs registers. Without that, tasks
+run in their own hidden terminals, as above.
+
+![A task opened in the tasks panel: its own Claude Code session, showing messages from the channel's chat and panel as "← channel:" lines, idle and mid-turn](docs/task-terminal.png)
 
 ## Remote Control
 
@@ -1138,6 +1151,7 @@ again with `file` opens it again; `move-task` leaves it resolved.
 | `CHANNELS_PROJECTS` | `~/projects` | Folder where chats and tasks start |
 | `CHANNELS_MACHINE` | host name | Machine name that tasks are recorded under |
 | `CHANNELS_PERMISSION_MODE` | `auto` | Permission mode for a Claude Code task `start` makes; empty uses Claude Code's default (a Codex task uses Codex's own) |
+| `CHANNELS_TASKS` | as the Mac allows | How Claude Code tasks run: `terminal` (a hidden Herdr terminal each, the feed as a development channel) or `bg` (background sessions, the approved plugin as channel); unset, `bg` where the plugin is approved, else `terminal` |
 | `CHANNELS_CLAUDE` | `claude` | The Claude Code executable |
 | `CHANNELS_HC` | `hc` | The herdr-core executable |
 | `CHANNELS_STOP_WAIT_MS` | `30000` | How long `send` waits for a stopped task's processes to exit |
