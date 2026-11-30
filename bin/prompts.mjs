@@ -1,6 +1,5 @@
 // What a channel's Claude Code task is waiting on (a permission prompt, or a question it asked with AskUserQuestion),
-// and the user's answer to it, given in the channel's chat. A port of agent-os's mcp/prompts.mjs, which answers
-// prompts on boris the same way.
+// and the user's answer to it, given in the channel's chat.
 //
 // `channels start` launches a Claude Code task with a PermissionRequest hook (`channels prompt-hook`, in its
 // --settings, which Claude Code keeps for every resume). Claude Code runs it when the task is about to show either
