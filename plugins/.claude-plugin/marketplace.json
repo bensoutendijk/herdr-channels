@@ -1,0 +1,7 @@
+{
+  "name": "herdr-channels",
+  "owner": { "name": "herdr-channels" },
+  "plugins": [
+    { "name": "channel-messages", "source": "./channel-messages", "description": "Messages from a channel's chat or tasks panel, as one-line channel events in a task." }
+  ]
+}

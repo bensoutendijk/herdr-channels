@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,12 +47,14 @@ if (args[0] === '--bg' && args[1] === '--resume') {
   const job = fs.readdirSync(jobs).find((j) => JSON.parse(fs.readFileSync(path.join(jobs, j, 'state.json'), 'utf8')).sessionId === args[2]);
   fs.appendFileSync(at('resumes.jsonl'), JSON.stringify({ cwd: process.cwd() }) + '\\n');
   // The message comes after \`--\`: without it, one that starts with "-" is read as options, and starts a copy.
+  // No prompt at all: as Claude Code's does, the session starts idle with its own saved flags.
+  if (args.length === 3 && !records().some((r) => r.sessionId === args[2] && running(r.pid))) { process.stdout.write('backgrounded · ' + job + ' (idle — send a prompt to start)\\n'); process.exit(0); }
   if (args[3] !== '--') { process.stderr.write('note: the flags you passed started a copy\\n'); process.exit(1); }
   const holder = records().some((r) => r.sessionId === args[2] && running(r.pid));
   if (fs.existsSync(at('resume-copies')) || holder) {
     const copy = 'eeee' + String(n).padStart(4, '0');
     const dir = path.join(jobs, copy); fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ sessionId: copy + '-0000-4000-8000-000000000000', state: 'working', name: args[4].slice(0, 30), nameSource: 'auto', cwd: process.cwd() }));
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ sessionId: copy + '-0000-4000-8000-000000000000', state: 'working', name: (args[4] ?? '').slice(0, 30), nameSource: 'auto', cwd: process.cwd() }));
     // As Claude Code's does, it says why on stderr.
     process.stderr.write('note: session ' + job + (holder ? ' is already running in the background' : ' is open in another Claude Code process') + ', so this started a copy as ' + copy + '.\\n');
     process.stdout.write('backgrounded · ' + copy + ' · x\\n'); process.exit(0);
@@ -196,6 +198,70 @@ test('move, rename, icon and archive keep the order, the id, the tasks and the d
   assert.deepEqual(list().channels.map((c) => [c.name, c.position]), [['first', 1], ['three', 2]]);
   assert.deepEqual(list('--all').channels.map((c) => [c.name, c.position]), [['first', 1], ['two', null], ['three', 2]]);
   assert.match(run(['move', 'two', '1']).stderr, /#two is archived/);
+});
+
+// The channel feed (bin/feed.mjs): where the Mac approves it and the plugin is installed, a task starts with it, and a
+// message to a running task that has it goes in as one channel event, idle or mid-turn, never stopping it.
+test('with the channel feed approved, start turns it on for the task, and send hands a running task the message as a channel event', async (t) => {
+  const { home, dir, ok, lines, live, job, env } = setup(t);
+  const policy = join(home, 'policy');
+  mkdirSync(policy, { recursive: true });
+  writeFileSync(join(policy, 'managed-settings.json'), JSON.stringify({ channelsEnabled: true, allowedChannelPlugins: [{ plugin: 'channel-messages', marketplace: 'herdr-channels' }] }));
+  mkdirSync(join(home, '.claude', 'plugins'), { recursive: true });
+  writeFileSync(join(home, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'channel-messages@herdr-channels': [{ scope: 'user' }] } }));
+  const extra = { CHANNELS_FEED_POLICY: policy };
+  ok(['create', 'design']);
+  ok(['start', 'design', '--repo', 'app', 'Make', 'the', 'header', 'sticky'], undefined, extra);
+  assert.deepEqual(lines('claude-calls.jsonl')[0].args, ['--bg', '-n', 'Make the header sticky', '--permission-mode', 'auto', '--settings', '{"enabledPlugins":{"channel-messages@herdr-channels":true}}', '--channels', 'plugin:channel-messages@herdr-channels', '--', 'Make the header sticky']);
+
+  // A running task, mid-turn, started with the feed: its feed (standing in here) takes the message.
+  ok(['file', 'design', 'aaaaaaaa']);
+  job('aaaaaaaa', { sessionId: OLD, state: 'working', name: 'Fix the total', cwd: join(home, 'projects', 'app'), respawnFlags: ['--channels', 'plugin:channel-messages@herdr-channels'] });
+  live(OLD, { status: 'busy', jobId: 'aaaaaaaa' });
+  const inbox = join(dir, 'feed', OLD);
+  const pushed = [];
+  // `channels send` as a child process, with the task's feed standing in (taking each message) unless `take` is off.
+  const send = async (words, { take = true, more = {} } = {}) => {
+    const child = spawn(process.execPath, [cli, 'send', 'aaaaaaaa', ...words], { env: env({ ...extra, ...more }) });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (b) => { out += b; });
+    child.stderr.on('data', (b) => { err += b; });
+    const done = new Promise((r) => child.on('exit', r));
+    const feed = take && setInterval(() => {
+      for (const f of existsSync(inbox) ? readdirSync(inbox).filter((x) => x.endsWith('.json')) : []) {
+        pushed.push(JSON.parse(readFileSync(join(inbox, f), 'utf8')));
+        renameSync(join(inbox, f), join(inbox, f.replace(/\.json$/, '.pushed')));
+      }
+    }, 20);
+    const code = await done;
+    if (feed) clearInterval(feed);
+    return { code, out, err };
+  };
+  const others = () => lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args.includes('--resume'));
+  let r = await send(['Use', 'blue']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Sent to testmac\/aaaaaaaa-1111.*a channel event from the user via #design chat, one line in its view\./);
+  assert.deepEqual(pushed.map((m) => [m.content, m.meta]), [['#design chat · the user: Use blue', { from: 'user', via: '#design chat' }]]);
+  assert.deepEqual(others(), [], 'neither stopped nor resumed');
+
+  // Stopped: woken with no prompt at all (it keeps its own flags, the feed among them), and the feed takes it then.
+  rmSync(join(home, '.claude', 'sessions'), { recursive: true, force: true });
+  r = await send(['Use', 'green'], { more: { CHANNELS_PROJECTS: join(home, 'projects') } });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /it had stopped and was woken for it/);
+  assert.deepEqual(others().map((c) => c.args), [['--bg', '--resume', OLD]], 'a bare resume: no prompt, no flags, no stop');
+  assert.equal(pushed.at(-1).content, '#design chat · the user: Use green');
+
+  // The feed doesn't take it: a plain refusal, and nothing else is tried (no typing, no stop, no resume with it).
+  live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
+  const before = others().length;
+  r = await send(['Use', 'red'], { take: false, more: { CHANNELS_FEED_WAIT_MS: '150' } });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /channel didn't take the message, so it wasn't delivered/);
+  assert.equal(others().length, before);
+  assert.deepEqual(lines('hc-sends.jsonl'), []);
+  assert.deepEqual(readdirSync(inbox), [], 'the message is taken back');
 });
 
 test('start runs `claude --bg` in the projects folder or a project, without the calling session\'s variables, and records the task', (t) => {

@@ -290,3 +290,31 @@ test('a store on another machine needs its command, this computer\'s name in it 
   assert.equal(parse(['--projects', '~/p'], {}, '/h').projects, '/h/p');
   assert.equal(parse([], {}, '/h').on, null);
 });
+
+test('the channel feed: its plugin is copied into the store with the command\'s own path, registered, installed and left off', async (t) => {
+  const { installFeed } = await import('../install.mjs');
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'install-feed-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const store = join(home, 'store');
+  const calls = [];
+  const run = (cmd, args) => {
+    calls.push(args.join(' '));
+    if (args[0] === 'plugin' && args[1] === 'install') {
+      mkdirSync(join(home, '.claude', 'plugins'), { recursive: true });
+      writeFileSync(join(home, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'channel-messages@herdr-channels': [{}] } }));
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  assert.deepEqual(installFeed({ claude: null, store, wrapper: '/w/channels', home, run }), { state: 'not installed (claude not found)' });
+  const r = installFeed({ claude: 'claude', store, wrapper: '/w/channels', home, run });
+  assert.deepEqual(calls, ['plugin marketplace list', `plugin marketplace add ${join(store, 'plugins')}`, 'plugin install channel-messages@herdr-channels', 'plugin disable channel-messages@herdr-channels']);
+  const plugin = JSON.parse(readFileSync(join(store, 'plugins', 'channel-messages', '.claude-plugin', 'plugin.json'), 'utf8'));
+  assert.deepEqual(plugin.mcpServers.channel, { command: '/w/channels', args: ['feed'] });
+  assert.deepEqual(plugin.channels, [{ server: 'channel', displayName: 'channel' }]);
+  assert.match(r.state, /installed|on for new channel tasks/);
+  // Again: the marketplace is updated and the plugin updated, not added twice.
+  calls.length = 0;
+  const again = (cmd, args) => (args[1] === 'marketplace' && args[2] === 'list' ? { status: 0, stdout: '❯ herdr-channels\n', stderr: '' } : run(cmd, args));
+  installFeed({ claude: 'claude', store, wrapper: '/w/channels', home, run: (c, a) => { calls.push(a.join(' ')); return again(c, a); } });
+  assert.ok(calls.includes('plugin marketplace update herdr-channels') && calls.includes('plugin update channel-messages@herdr-channels'));
+});

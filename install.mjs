@@ -51,6 +51,7 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloneVersion, writeInstall } from './bin/release.mjs';
+import { FEED, FEED_ID, feedApproved, feedInstalled, policyDir } from './bin/feed.mjs';
 
 const REPO = dirname(fileURLToPath(import.meta.url));
 const MARK = '# herdr-channels: written by install.mjs';
@@ -376,8 +377,33 @@ export function install(o, { home = homedir(), env = process.env, log = console.
   mkdirSync(o.store, { recursive: true });
   writeAtomic(join(o.store, 'build.json'), `${JSON.stringify({ id, label: commitLabel(REPO) ?? id, version, at: new Date().toISOString() })}\n`);
   writeInstall(o.store, { repo: REPO, args: installArgs(o, name), at: new Date().toISOString() });
+  const feed = installFeed({ claude: env.CHANNELS_CLAUDE || found.claude, store: o.store, wrapper, home });
   const refreshed = refreshChats(wrapper);
-  return { wrapper, modDir, layoutFile, name, update, config, found, selected, timer, refreshed, build: id, version, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
+  return { wrapper, modDir, layoutFile, name, update, config, found, selected, timer, feed, refreshed, build: id, version, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
+}
+
+// 9. The channel feed (bin/feed.mjs): this repo's plugins/ copied into the store with the command's own path, known
+// to Claude Code as the "herdr-channels" marketplace, and its channel-messages plugin installed but off for the
+// user's own sessions (channel tasks turn it on for themselves). It runs only where Claude Code's managed settings
+// approve it as a channel, which only an admin of this Mac changes.
+export function installFeed({ claude, store, wrapper, home, run = spawnSync }) {
+  if (!claude) return { state: 'not installed (claude not found)' };
+  const market = join(store, 'plugins');
+  rmSync(market, { recursive: true, force: true });
+  cpSync(join(REPO, 'plugins'), market, { recursive: true });
+  const manifest = join(market, FEED.plugin, '.claude-plugin', 'plugin.json');
+  const p = JSON.parse(readFileSync(manifest, 'utf8'));
+  p.mcpServers[FEED.server].command = wrapper;
+  writeFileSync(manifest, `${JSON.stringify(p, null, 2)}\n`);
+  const c = (args) => run(claude, args, { encoding: 'utf8', cwd: home, timeout: 60_000 });
+  const listed = c(['plugin', 'marketplace', 'list']);
+  if (listed.status !== 0) return { state: `not installed (claude plugin marketplace list: ${`${listed.stderr || listed.stdout || ''}`.trim().split('\n').pop()})` };
+  if (new RegExp(`\\b${FEED.marketplace}\\b`).test(`${listed.stdout}`)) c(['plugin', 'marketplace', 'update', FEED.marketplace]);
+  else c(['plugin', 'marketplace', 'add', market]);
+  c(['plugin', feedInstalled(home) ? 'update' : 'install', FEED_ID]);
+  c(['plugin', 'disable', FEED_ID]);
+  if (!feedInstalled(home)) return { state: 'not installed (claude plugin install failed)' };
+  return { state: feedApproved() ? 'on for new channel tasks' : `installed, but not approved on this Mac yet, so tasks start without it: an admin adds {"plugin":"${FEED.plugin}","marketplace":"${FEED.marketplace}"} to allowedChannelPlugins, with "channelsEnabled": true, in ${join(policyDir(), 'managed-settings.json')}` };
 }
 
 // The options an update installs with again: this install's, with the name it got. Remote Control and cloud tasks
@@ -486,6 +512,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`  cloud    ${r.cloud ? 'on: channels start --cloud runs tasks at claude.ai/code (--no-cloud turns it off)' : 'off (--cloud turns it on; see the README, "Cloud tasks")'}`);
     console.log(`  codex    ${r.codex ? `on: channels start --harness codex runs tasks on Codex${r.codexAt ? '' : ' (codex isn\'t installed yet)'} (--no-codex turns it off)` : `off (--codex turns it on${r.codexAt ? '' : ', once codex is installed'}; see the README, "Codex tasks")`}`);
     if (r.timer) console.log(`  timer    ${r.timer.plist ? `${r.timer.plist}: ` : ''}${r.timer.state}`);
+    if (r.feed) console.log(`  feed     ${r.feed.state}`);
     if (r.refreshed) console.log(`  chats    ${r.refreshed.summary ?? `not refreshed: ${r.refreshed.error}. The updates toast offers it.`}`);
     if (missing.length) console.log(`\nNot found: ${missing.join(', ')}. Install ${missing.includes('hc') ? 'the herdr app (it brings hc), ' : ''}${missing.filter((m) => m !== 'hc').join(' and ') || ''} and run this again.`);
     if (!`${process.env.PATH}`.split(delimiter).includes(o.bin)) console.log(`\n${o.bin} isn't on your PATH. Add it to use \`channels\` in a terminal; the mod and chats find it without that.`);

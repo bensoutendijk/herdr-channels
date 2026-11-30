@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promptSettings } from '../prompts.mjs';
+import { feedFlags } from '../feed.mjs';
 
 // A refusal the user can act on: bin/channels.mjs prints its message and exits 1, as for its own.
 export class HarnessError extends Error {
@@ -490,12 +491,24 @@ export async function installed({ dir, deps }) {
 export function checkStart({ mode = null } = {}) {
   if (mode != null && mode !== '' && !/^[A-Za-z]{1,32}$/.test(mode)) fail('--permission-mode is one of Claude Code\'s permission modes, such as "auto" or "default".');
 }
+// Flags with `extra` settings merged into their --settings (or added as one), ending with `--` when there are any, so
+// a brief that starts with "-" isn't read as an option.
+export function withSettings(flags, extra) {
+  const out = [...flags];
+  if (extra) {
+    const at = out.indexOf('--settings');
+    if (at < 0) out.push('--settings', JSON.stringify(extra));
+    else out[at + 1] = JSON.stringify({ ...JSON.parse(out[at + 1]), ...extra });
+  }
+  return out.length ? [...out, '--'] : [];
+}
 export async function start({ deps, cwd, brief, name, model = null, mode = null }) {
   checkStart({ mode });
-  // A PermissionRequest hook (bin/prompts.mjs), so the task's questions and permission prompts can be answered from
-  // the channel's chat. Claude Code keeps the flag for every resume.
-  const hook = promptSettings(deps.bin);
-  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(hook ? ['--settings', JSON.stringify(hook)] : []), ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), brief];
+  // A channel task runs the channel feed when this Mac can (bin/feed.mjs), so messages reach it as one-line events. It
+  // also gets a PermissionRequest hook (bin/prompts.mjs), so its questions and permission prompts can be answered from
+  // the channel's chat. Claude Code keeps both flags for every resume. Their settings go in one --settings.
+  const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
+  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...withSettings(feed, promptSettings(deps.bin)), brief];
   const r = await deps.run(deps.claude, args, { cwd, env: cleanEnv(), timeout: 90_000 });
   const said = `${r.out}\n${r.err}`;
   const job = (/backgrounded · (\S+)/.exec(said) || /claude attach (\S+)/.exec(said) || [])[1];
