@@ -86,6 +86,7 @@ import { cloudId, cloudUrl, listCloudSessions, probeAttach, sendToCloudSession, 
 import * as claude from './harness/claude.mjs';
 import { alive, cleanEnv, exited, findTranscript, installedClaude, promptDraft, readJson, readLive, readTranscript, remoteOn, remoteUrl, renameJob } from './harness/claude.mjs';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from './harness/index.mjs';
+import { feedApproved, feedServer, jobHasFeed, sendToFeed } from './feed.mjs';
 
 // Claude Code's own records, Remote Control's links and renaming a job are the Claude harness's
 // (bin/harness/claude.mjs); they are exported from here too, as they were before there were harnesses.
@@ -361,6 +362,9 @@ export function defaultDeps(home = homedir()) {
     codexHome: process.env.CODEX_HOME ? resolve(expand(process.env.CODEX_HOME, home)) : join(home, '.codex'),
     codexSocket: process.env.CHANNELS_CODEX_SOCKET || null,
     codexMode: process.env.CHANNELS_CODEX_MODE || null,
+    // The channel feed (bin/feed.mjs): whether Claude Code's managed settings approve it. CHANNELS_FEED_POLICY points
+    // at another managed-settings folder, for tests.
+    feedApproved: () => feedApproved(process.env.CHANNELS_FEED_POLICY || undefined),
   };
 }
 
@@ -1223,13 +1227,18 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   const channel = filed?.channel ?? null;
   const body = `${viaLine(channel, by)}${text}`;
   const asked = chatAsked(by === 'user' ? 'panel' : 'send', text);
-  const sent = await claude.send({ deps, facts: f, body, machine: LOCAL, stopWaitMs: stopWaitMs() });
+  // A task started with the channel feed (bin/feed.mjs) takes it as a channel event, idle or mid-turn: one line in
+  // its view. Otherwise, or when its feed doesn't take it, it goes the way below.
+  const via = `${channel ? `#${channel}` : 'a channel'} ${by === 'user' ? 'panel' : 'chat'}`;
+  const fed = f.live && job?.job && jobHasFeed(deps.home, job.job) && (deps.feedApproved ? deps.feedApproved() : feedApproved())
+    && await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, ...(deps.feedWait ? { wait: deps.feedWait } : {}) });
+  const sent = fed ? { delivered_as: 'channel_event', job: job.job } : await claude.send({ deps, facts: f, body, machine: LOCAL, stopWaitMs: stopWaitMs() });
   const woke = sent.job;
   const jobId = woke;
   const reg = wake ? registration(wake, 'you sent it a message with --wake-on') : null;
   // The task has its answer: a question it waited on is no longer news for the chat.
   if (filed) dropWaiting(dir, `${LOCAL}/${s.session_id}`);
-  if (sent.delivered_as === 'resumed' || sent.delivered_as === 'typed') {
+  if (sent.delivered_as === 'resumed' || sent.delivered_as === 'typed' || sent.delivered_as === 'channel_event') {
     if (filed) reviveTask(dir, `${LOCAL}/${s.session_id}`); // a message is a new turn: a resolved task is back
     let watching = false;
     if (filed && (reg || asked)) {
@@ -1243,8 +1252,10 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
         }
       });
     }
-    const how = sent.delivered_as === 'typed'
-      ? 'Its turn was over while a background task it started still runs: the message was typed into its view, and it takes it as its next turn while that task goes on.'
+    const how = sent.delivered_as === 'channel_event'
+      ? `It has it as a message from the user via ${via}, one line in its view, whether it was idle or working.`
+      : sent.delivered_as === 'typed'
+      ?'Its turn was over while a background task it started still runs: the message was typed into its view, and it takes it as its next turn while that task goes on.'
       : 'It continues with this as its next message.';
     return { id: s.session_id, machine: LOCAL, delivered_as: sent.delivered_as, job: woke, note: `${how}${reg ? (watching ? ` The chat is woken when it ${reg.on === 'finish' ? 'finishes' : reg.on === 'question' ? 'asks something' : 'finishes or asks something'}.` : ' It isn\'t a task in a channel, so --wake-on has nothing to register on.') : ''}` };
   }
@@ -3087,6 +3098,11 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
         console.log(opts.json ? JSON.stringify({ ok: false, error: err.message }) : `${err.message}${/^The clone /.test(err.message) ? `\nThe clone: ${CLONE}` : ''}`);
         return 1;
       }
+    }
+    if (sub === 'feed') {
+      // A channel task's feed server (the channel-messages plugin), which Claude Code runs: MCP over stdio.
+      feedServer({ home: deps.home, store: dir });
+      return await new Promise(() => {});
     }
     if (sub === 'tick') {
       if (pos.length) fail('channels tick');

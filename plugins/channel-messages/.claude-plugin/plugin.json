@@ -1,0 +1,9 @@
+{
+  "name": "channel-messages",
+  "version": "1.0.0",
+  "description": "Messages from a channel's chat or tasks panel, as one-line channel events in a task (channels send).",
+  "mcpServers": {
+    "channel": { "command": "${HOME}/.local/bin/channels", "args": ["feed"] }
+  },
+  "channels": [{ "server": "channel", "displayName": "channel" }]
+}

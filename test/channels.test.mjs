@@ -2,8 +2,8 @@
 // fake home folder, a fake `claude` that records how it was started and a fake `hc` that records what it was sent.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -196,6 +196,43 @@ test('move, rename, icon and archive keep the order, the id, the tasks and the d
   assert.deepEqual(list().channels.map((c) => [c.name, c.position]), [['first', 1], ['three', 2]]);
   assert.deepEqual(list('--all').channels.map((c) => [c.name, c.position]), [['first', 1], ['two', null], ['three', 2]]);
   assert.match(run(['move', 'two', '1']).stderr, /#two is archived/);
+});
+
+// The channel feed (bin/feed.mjs): where the Mac approves it and the plugin is installed, a task starts with it, and a
+// message to a running task that has it goes in as one channel event, idle or mid-turn, never stopping it.
+test('with the channel feed approved, start turns it on for the task, and send hands a running task the message as a channel event', async (t) => {
+  const { home, dir, ok, lines, live, job, env } = setup(t);
+  const policy = join(home, 'policy');
+  mkdirSync(policy, { recursive: true });
+  writeFileSync(join(policy, 'managed-settings.json'), JSON.stringify({ channelsEnabled: true, allowedChannelPlugins: [{ plugin: 'channel-messages', marketplace: 'herdr-channels' }] }));
+  mkdirSync(join(home, '.claude', 'plugins'), { recursive: true });
+  writeFileSync(join(home, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'channel-messages@herdr-channels': [{ scope: 'user' }] } }));
+  const extra = { CHANNELS_FEED_POLICY: policy };
+  ok(['create', 'design']);
+  ok(['start', 'design', '--repo', 'app', 'Make', 'the', 'header', 'sticky'], undefined, extra);
+  assert.deepEqual(lines('claude-calls.jsonl')[0].args, ['--bg', '-n', 'Make the header sticky', '--permission-mode', 'auto', '--settings', '{"enabledPlugins":{"channel-messages@herdr-channels":true}}', '--channels', 'plugin:channel-messages@herdr-channels', '--', 'Make the header sticky']);
+
+  // A running task, mid-turn, started with the feed: its feed (standing in here) takes the message.
+  ok(['file', 'design', 'aaaaaaaa']);
+  job('aaaaaaaa', { sessionId: OLD, state: 'working', name: 'Fix the total', cwd: join(home, 'projects', 'app'), respawnFlags: ['--channels', 'plugin:channel-messages@herdr-channels'] });
+  live(OLD, { status: 'busy', jobId: 'aaaaaaaa' });
+  const inbox = join(dir, 'feed', OLD);
+  const pushed = [];
+  const child = spawn(process.execPath, [cli, 'send', 'aaaaaaaa', 'Use', 'blue'], { env: env(extra) });
+  let out = '';
+  child.stdout.on('data', (b) => { out += b; });
+  const done = new Promise((r) => child.on('exit', r));
+  const feed = setInterval(() => {
+    for (const f of existsSync(inbox) ? readdirSync(inbox).filter((x) => x.endsWith('.json')) : []) {
+      pushed.push(JSON.parse(readFileSync(join(inbox, f), 'utf8')));
+      renameSync(join(inbox, f), join(inbox, f.replace(/\.json$/, '.pushed')));
+    }
+  }, 20);
+  assert.equal(await done, 0);
+  clearInterval(feed);
+  assert.match(out, /Sent to testmac\/aaaaaaaa-1111.*one line in its view, whether it was idle or working/);
+  assert.deepEqual(pushed.map((m) => [m.content, m.meta]), [['#design chat · the user: Use blue', { from: 'user', via: '#design chat' }]]);
+  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args.includes('--resume')), [], 'neither stopped nor resumed');
 });
 
 test('start runs `claude --bg` in the projects folder or a project, without the calling session\'s variables, and records the task', (t) => {
