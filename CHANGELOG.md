@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.0.3](https://github.com/bensoutendijk/herdr-channels/compare/v2.0.2...v2.0.3) (2026-11-30)
+
+### Bug Fixes
+
+* When you approve a task's proposals in the chat, the task does the work, not the chat ([#72](https://github.com/bensoutendijk/herdr-channels/issues/72)) ([70a74ec](https://github.com/bensoutendijk/herdr-channels/commit/70a74ecbc746b32e78460eddd5166e194820fa3f)), closes [#71](https://github.com/bensoutendijk/herdr-channels/issues/71)
+
 ## [2.0.2](https://github.com/bensoutendijk/herdr-channels/compare/v2.0.1...v2.0.2) (2026-11-30)
 
 ### Bug Fixes
