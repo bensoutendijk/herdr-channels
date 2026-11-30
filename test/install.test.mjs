@@ -55,7 +55,7 @@ test('a fresh install writes the command, copies the mod and layout, and selects
   const build = JSON.parse(readFileSync(join(home, '.local', 'state', 'herdr-channels', 'build.json'), 'utf8'));
   assert.match(build.id, /^[0-9a-f]{12}$/);
   assert.equal(listed.updates.build.id, build.id);
-  assert.match(out, /chats {4}Every chat is up to date\./);
+  assert.match(out, /chats {4}Every chat and task is up to date\./);
   // The version beside it, and the options an update installs with again (this install's, under the name it got).
   assert.equal(build.version, cloneVersion());
   assert.equal(listed.updates.release.current, cloneVersion());

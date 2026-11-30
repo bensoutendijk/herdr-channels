@@ -134,15 +134,15 @@ test('a new build restarts an idle chat at once, on the same session in the same
   await until(() => JSON.parse(ok(['list', '--json'])).updates.chats[0]?.state === 'idle');
 
   // Up to date: nothing to do, and the list says so.
-  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.behind, { channels: 0, claude: 0, restart: 0 });
-  assert.match(ok(['refresh', '--auto']), /Every chat is up to date/);
+  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.behind, { channels: 0, claude: 0, restart: 0, tasks: 0 });
+  assert.match(ok(['refresh', '--auto']), /Every chat and task is up to date/);
 
   // A chat mid-turn is never interrupted.
   build('b2');
   set('status', 'busy');
   await until(() => JSON.parse(ok(['list', '--json'])).updates.chats[0]?.state === 'busy');
   const listed = JSON.parse(ok(['list', '--json'])).updates;
-  assert.deepEqual([listed.behind, listed.chats[0].behind], [{ channels: 1, claude: 0, restart: 0 }, ['channels']]);
+  assert.deepEqual([listed.behind, listed.chats[0].behind], [{ channels: 1, claude: 0, restart: 0, tasks: 0 }, ['channels']]);
   const waiting = JSON.parse(ok(['refresh', '--auto', '--json']));
   assert.deepEqual(waiting.chats.map((x) => [x.channel, x.did]), [['general', 'waits']]);
   assert.match(waiting.summary, /#general restarts when its turn ends/);
@@ -219,13 +219,13 @@ test('a newer Claude Code is offered, not forced: Refresh restarts the idle chat
   await until(() => JSON.parse(ok(['list', '--json'])).updates.chats[0]?.claude === '2.1.329');
   install('2.1.330');
   const listed = JSON.parse(ok(['list', '--json'])).updates;
-  assert.deepEqual([listed.claude, listed.behind, listed.chats[0].claude], ['2.1.330', { channels: 0, claude: 1, restart: 0 }, '2.1.329']);
+  assert.deepEqual([listed.claude, listed.behind, listed.chats[0].claude], ['2.1.330', { channels: 0, claude: 1, restart: 0, tasks: 0 }, '2.1.329']);
   assert.match(ok(['refresh', '--auto']), /up to date/, 'an install does not restart chats for Claude Code');
   assert.equal(chatFile(id).pid, first.pid);
   const r = JSON.parse(ok(['refresh', '--json']));
   assert.equal(r.summary, 'Restarted #general on Claude Code 2.1.330.');
   await until(() => JSON.parse(ok(['list', '--json'])).updates.chats[0]?.claude === '2.1.330');
-  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.behind, { channels: 0, claude: 0, restart: 0 });
+  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.behind, { channels: 0, claude: 0, restart: 0, tasks: 0 });
   assert.deepEqual(lines('chat-launches.jsonl').map((x) => x.version), ['2.1.329', '2.1.330']);
 });
 
@@ -296,7 +296,7 @@ test('refresh --all restarts every chat, behind or not: an idle one now, one mid
   }
   const first = { general: await until(() => chatFile(ids.general)), design: await until(() => chatFile(ids.design)) };
   await until(() => JSON.parse(ok(['list', '--json'])).updates.chats.filter((x) => x.state === 'idle').length === 2);
-  assert.match(ok(['refresh']), /Every chat is up to date/, 'without --all nothing is behind');
+  assert.match(ok(['refresh']), /Every chat and task is up to date/, 'without --all nothing is behind');
 
   // Both mid-turn (the stand-in claude takes its status from one file): nothing is behind, so only --all asks.
   set('status', 'busy');
@@ -305,7 +305,7 @@ test('refresh --all restarts every chat, behind or not: an idle one now, one mid
   assert.deepEqual(r.chats.map((x) => [x.channel, x.did, x.behind]).sort(), [['design', 'waits', ['restart']], ['general', 'waits', ['restart']]]);
   assert.match(r.summary, /^#\w+ and #\w+ restart when their turns end\.$/);
   assert.equal(lines('stops.jsonl').length, 0, 'a busy chat is never stopped');
-  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.behind, { channels: 0, claude: 0, restart: 2 });
+  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.behind, { channels: 0, claude: 0, restart: 2, tasks: 0 });
   assert.ok(existsSync(join(dir, 'refresh-all.json')));
 
   // The turns end: each chat's listener restarts it (every LISTEN.refreshMs), on the same session in the same terminal.
@@ -319,7 +319,7 @@ test('refresh --all restarts every chat, behind or not: an idle one now, one mid
   assert.equal(lines('stops.jsonl').length, 2);
   assert.deepEqual(lines('hc-sends.jsonl'), [], 'nothing typed into a chat');
   await until(() => JSON.parse(ok(['list', '--json'])).updates.behind.restart === 0);
-  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.behind, { channels: 0, claude: 0, restart: 0 });
+  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.behind, { channels: 0, claude: 0, restart: 0, tasks: 0 });
 
   // Idle chats restart at once, and the request is done with.
   await until(() => JSON.parse(ok(['list', '--json'])).updates.chats.filter((x) => x.state === 'idle').length === 2);
@@ -327,13 +327,13 @@ test('refresh --all restarts every chat, behind or not: an idle one now, one mid
   assert.deepEqual(now.chats.map((x) => x.did), ['restarted', 'restarted']);
   assert.match(now.summary, /^Restarted #\w+ and #\w+\.$/);
   assert.equal(existsSync(join(dir, 'refresh-all.json')), false);
-  assert.match(ok(['refresh']), /Every chat is up to date/);
+  assert.match(ok(['refresh']), /Every chat and task is up to date/);
 });
 
 test('refresh --all with no chat running says so', (t) => {
   const { ok } = setup(t);
   ok(['create', 'general']);
-  assert.equal(ok(['refresh', '--all']).trim(), 'No chat is running.');
+  assert.equal(ok(['refresh', '--all']).trim(), 'No chat or task is running.');
 });
 
 test('the prompt on a chat\'s screen: empty, a draft, or not there', () => {
@@ -347,7 +347,7 @@ test('the prompt on a chat\'s screen: empty, a draft, or not there', () => {
 
 test('a refresh says what it did in one line', () => {
   const r = (chats) => refreshSummary({ busy: false, claude: '2.1.330', chats });
-  assert.equal(r([]), 'Every chat is up to date.');
+  assert.equal(r([]), 'Every chat and task is up to date.');
   assert.equal(r([{ channel: 'a', behind: ['claude'], did: 'restarted' }, { channel: 'b', behind: ['channels'], did: 'restarted' }, { channel: 'c', behind: ['claude'], did: 'waits' }]),
     'Restarted #a and #b on Claude Code 2.1.330. #c restarts when its turn ends.');
   assert.equal(r([{ channel: 'a', behind: ['channels'], did: 'restarted' }]), 'Restarted #a.');

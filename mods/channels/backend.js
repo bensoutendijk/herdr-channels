@@ -90,7 +90,9 @@ export function herdrMachine(task, { backend, data, known = [] }) {
 // - move-task: `move-task <task> <channel>`, which moves a task (dismissed or not) with its record whole
 // - task-terminal: a Claude Code task may run in a hidden terminal of its own (`terminal` on it in list --json), which
 //   `channels terminal <task> --json` starts again when it has stopped, and `start --empty` starts a Claude Code one
-export const ALL_FEATURES = ["chat-bg", "seen", "routines", "rename-task", "refresh", "update", "routine-edit-on", "routine-manual", "routine-dry-run", "routine-status", "routine-by", "routine-runs", "harnesses", "refresh-all", "send-by", "gate", "chat-harness", "move-task", "task-terminal"];
+// - refresh-tasks: Refresh (and Refresh all) restarts the open tasks behind too: `updates.tasks` and `asked_tasks` in
+//   list --json, `tasks` in refresh --json
+export const ALL_FEATURES = ["chat-bg", "seen", "routines", "rename-task", "refresh", "update", "routine-edit-on", "routine-manual", "routine-dry-run", "routine-status", "routine-by", "routine-runs", "harnesses", "refresh-all", "send-by", "gate", "chat-harness", "move-task", "task-terminal", "refresh-tasks"];
 // What this repo's command could do before it listed its features.
 const UNLISTED = ["chat-bg", "seen", "routines", "rename-task", "refresh"];
 
