@@ -522,7 +522,7 @@ const LATER = new Date(Date.now() + 3_600_000).toISOString();
 const said = (text) => [{ type: 'user', message: { content: 'Draw the logo' } }, { type: 'assistant', message: { content: [{ type: 'text', text }] } }];
 const hook = (ok, id) => ok(['pending', id, '--hook'], JSON.stringify({ session_id: 'x', hook_event_name: 'UserPromptSubmit', prompt: 'hi' }));
 
-test('a finish is a one-line notice for the chat: no card, no unread dot, nothing riding along; the notices server pushes it once', (t) => {
+test('a finish is a one-line notice for the chat: no unread dot, nothing riding along; the notices server pushes it once', (t) => {
   const { ok, list, store, job, transcript } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
@@ -539,7 +539,7 @@ test('a finish is a one-line notice for the chat: no card, no unread dot, nothin
   assert.match(n.text, /…$/, 'cut');
   assert.deepEqual([n.task, n.pushed_at], [`${HERE}/${SID}`, null]);
   assert.match(n.id, /^n-[0-9a-f]{8}$/);
-  // No card, no dot, nothing for the next message.
+  // No dot, nothing for the next message.
   assert.deepEqual(store().channels[0].inbox ?? [], []);
   assert.equal(list().channels[0].tasks.find((x) => x.job === 'dddd0001').unread, null);
   assert.equal(hook(ok, id), '');
@@ -684,7 +684,7 @@ test('a notice the chat\'s transcript shows is settled; one it never got is type
   assert.deepEqual(store().channels[0].notices, []);
 });
 
-test('a turn that ended asking is a one-line notice beside its card and dot, never riding along too; the notices server pushes it once', async (t) => {
+test('a turn that ended asking is a one-line notice beside its dot and waiting mark, never riding along too; the notices server pushes it once', async (t) => {
   const { takeNotices: takeNoticesOf } = await import('../bin/channels.mjs');
   const { ok, list, store, job, transcript, dir } = setup(t);
   ok(['create', 'design']);
@@ -692,15 +692,14 @@ test('a turn that ended asking is a one-line notice beside its card and dot, nev
   transcript(SID, said('Task A is done.\n\nPlease start test tasks B and C.'));
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'Please start test tasks B and C.', name: 'Draw the logo' }, 2);
   const out = ok(['listen', 'design', '--once']);
-  assert.match(out, /^Tells the chat, in one line, and shows its card[^\n]*:\nTask "Draw the logo" \(testmac\/dddd0001[^)]*\) needs you: Please start test tasks B and C\.$/m);
+  assert.match(out, /^Tells the chat, in one line, and marks it waiting in the panel[^\n]*:\nTask "Draw the logo" \(testmac\/dddd0001[^)]*\) needs you: Please start test tasks B and C\.$/m);
   const c = store().channels[0];
   assert.equal(c.notices.length, 1);
   assert.match(c.notices[0].text, /^Task "Draw the logo" \(testmac\/dddd0001\S*\) needs you: Please start test tasks B and C\.$/);
   assert.equal(list().channels[0].tasks[0].unread.kind, 'needs', 'the dot stays');
-  assert.deepEqual([c.inbox.length, c.inbox[0].kind, c.inbox[0].card.state], [1, 'needs', 'question'], 'the card stays');
-  assert.ok(c.inbox[0].delivered_at, 'marked told');
+  assert.deepEqual(c.inbox, [], 'nothing waits in the inbox');
+  assert.equal(list().channels[0].tasks[0].asking.state, 'question', 'the sidebar\'s waiting mark');
   assert.equal(hook(ok, list().channels[0].id), '', 'it doesn\'t ride along on the next message');
-  assert.equal(store().channels[0].inbox.length, 1, 'still a card after that message');
   assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/, 'told once per blocked turn');
   const pushed = takeNoticesOf(dir, c.id);
   assert.deepEqual(pushed.map((n) => n.text), [c.notices[0].text]);
@@ -717,7 +716,7 @@ test('a question with no `needs` is told by the end of its last message, cut to 
   assert.equal(needsNoticeText({ ref: 'mac/abc', name: 'Logo' }), 'Task "Logo" (mac/abc) needs you, with no message');
 });
 
-test('a permission prompt in the chat\'s turn rides along, in the user\'s own turn it is a card only; a task\'s newer event replaces its older one in the inbox', (t) => {
+test('a permission prompt in the chat\'s turn rides along, in the user\'s own turn it is the panel\'s only; a task\'s newer event replaces its older one in the inbox', (t) => {
   const { ok, list, store, job, transcript, live } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
@@ -728,24 +727,25 @@ test('a permission prompt in the chat\'s turn rides along, in the user\'s own tu
   assert.match(ok(['listen', 'design', '--once']), /^Rides along.*\n- task "Draw the logo" \(testmac\/dddd0001[^)]*\) is waiting on the user since .*: it shows a prompt; it waits on: permission for Bash\(rm -rf build\)/);
   assert.equal(list().channels[0].tasks[0].unread.kind, 'needs');
   assert.equal((store().channels[0].notices ?? []).length, 0, 'no notice for the prompt');
-  assert.equal(store().channels[0].inbox[0].delivered_at, undefined);
+  assert.deepEqual([store().channels[0].inbox[0].kind, store().channels[0].inbox[0].state, store().channels[0].inbox[0].card], ['waits', 'prompt', undefined]);
+  assert.equal(list().channels[0].tasks[0].asking.state, 'prompt');
   assert.match(JSON.parse(hook(ok, id)).hookSpecificOutput.additionalContext, /permission for Bash/);
-  // The turn ends asking: a notice and a card, replacing the prompt's entry; the ask is answered.
+  assert.deepEqual(store().channels[0].inbox, [], 'the hook took it');
+  // The turn ends asking: a notice and a waiting mark; the ask is answered.
   live(SID, { status: 'idle' });
   transcript(SID, said('Which colour should it be?'));
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'which colour?', name: 'Draw the logo', updatedAt: LATER }, 3);
-  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and shows its card[^\n]*:\n.*needs you: which colour\?$/m);
+  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and marks it waiting in the panel[^\n]*:\n.*needs you: which colour\?$/m);
   assert.equal(store().channels[0].notices.length, 1);
-  assert.equal(store().channels[0].inbox.length, 1, 'one waiting event per task');
+  assert.equal(store().channels[0].inbox.length, 0, 'a question doesn\'t wait in the inbox');
   assert.equal(store().channels[0].tasks[0].asked, null, 'the ask is answered');
-  // The user answers in the task's view; a prompt in that turn is a card only, riding along nowhere.
+  // The user answers in the task's view; a prompt in that turn shows in the panel only, riding along nowhere.
   live(SID, { status: 'waiting', waitingFor: 'permission for Bash(npm publish)' });
   job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 4);
-  assert.match(ok(['listen', 'design', '--once']), /^Shows its card, and doesn't ride along \(a prompt in your own turn\)/);
-  const inbox = store().channels[0].inbox;
-  assert.equal(inbox.length, 1);
-  assert.match(inbox[0].text, /npm publish/);
-  assert.ok(inbox[0].delivered_at);
+  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat nothing \(a prompt in your own turn\): the panel shows it/);
+  assert.deepEqual(store().channels[0].inbox, []);
+  assert.equal(list().channels[0].tasks[0].unread.kind, 'needs');
+  assert.equal(list().channels[0].tasks[0].asking.state, 'prompt');
   assert.equal(hook(ok, id), '');
 });
 
@@ -760,7 +760,7 @@ test('a registration wakes the chat once on a question, saying why, and is used 
   // A question doesn't match a finish registration: it is a plain notice, and the registration stays.
   transcript(SID, said('Round or square?'));
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'round or square?', name: 'Draw the logo' }, 2);
-  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and shows its card[^\n]*:\n.*needs you: round or square\?$/m);
+  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and marks it waiting in the panel[^\n]*:\n.*needs you: round or square\?$/m);
   assert.equal(store().channels[0].tasks[0].wake.on, 'finish');
   // The finish is a notice that says why, uses the registration up, and takes the task's waiting question with it.
   transcript(SID, said('Logo drawn.'));
@@ -875,18 +875,18 @@ test('chat launches claude with the prompt, its own hook and its notices server;
   const settings = JSON.parse(launch.args[7]);
   assert.equal(settings.disableAgentView, true);
   assert.equal(settings.promptSuggestionEnabled, false, 'a suggestion would look like a draft to a refresh');
-  assert.equal(settings.tui, 'fullscreen', 'the fullscreen layout, where a click reaches the task cards');
+  assert.equal(settings.tui, undefined, 'the layout is the user\'s own');
   const [{ hooks: [h] }] = settings.hooks.UserPromptSubmit;
   assert.equal(h.type, 'command');
   assert.ok(h.command.includes(`pending '${c.id}' --hook`), h.command);
-  // The task cards mod, for this session only, told which channel it draws and how to run channels.
-  assert.deepEqual(launch.args.slice(8, 10), ['--plugin-dir', fileURLToPath(new URL('../mods/claude', import.meta.url))]);
-  assert.deepEqual([launch.channel, JSON.parse(launch.argv)], [c.id, [join(bin, 'channels')]]);
+  // No task cards mod: nothing is drawn above the prompt.
+  assert.ok(!launch.args.includes('--plugin-dir'));
+  assert.equal(launch.argv ?? null, null);
   // The notices server: this script's `notices <channel id>` under this node, and the channel flag for it.
-  assert.equal(launch.args[10], '--mcp-config');
-  const { tasks } = JSON.parse(launch.args[11]).mcpServers;
+  assert.equal(launch.args[8], '--mcp-config');
+  const { tasks } = JSON.parse(launch.args[9]).mcpServers;
   assert.deepEqual([tasks.command, tasks.args.slice(1), tasks.env.CHANNELS_DIR], [process.execPath, ['notices', c.id], dir]);
-  assert.deepEqual(launch.args.slice(12), ['--dangerously-load-development-channels', 'server:tasks']);
+  assert.deepEqual(launch.args.slice(10), ['--dangerously-load-development-channels', 'server:tasks']);
   assert.deepEqual(lines('hc-keys.jsonl'), [{ terminal: 't42', keys: ['enter'] }], 'confirmed once');
   // One wake: the registered question. The finish waits as a notice for the server.
   const sends = lines('hc-sends.jsonl');
@@ -919,38 +919,29 @@ test('a wake the chat can\'t take now is kept, with its registration, and arrive
   assert.equal(store().channels[0].tasks[0].wake, null);
 });
 
-test('a waiting event carries its card: a question with the options its message lists, a prompt; a finish has none', (t) => {
-  const { ok, store, job, transcript, live } = setup(t);
+test('a question marks its task as asking, with nothing in the inbox; so does a prompt in the user\'s turn after it; a finish clears the mark', (t) => {
+  const { ok, list, store, job, transcript, live } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
   transcript(SID, said('Which colour should the logo be?\n\n1. **Teal**\n2. Coral\n3. `Ink`\n\nI lean teal.'));
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'which colour?', name: 'Draw the logo' }, 2);
   ok(['listen', 'design', '--once']);
-  const [q] = store().channels[0].inbox;
-  assert.deepEqual([q.kind, q.card.state, q.card.waiting, q.card.options], ['needs', 'question', 'which colour?', ['Teal', 'Coral', 'Ink']]);
-  assert.match(q.card.message, /^Which colour should the logo be\?/);
+  assert.deepEqual(store().channels[0].inbox, []);
+  assert.equal(list().channels[0].tasks[0].asking.state, 'question');
   live(SID, { status: 'waiting', waitingFor: 'permission for Bash(rm -rf build)' });
   job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 3);
   ok(['listen', 'design', '--once']);
-  assert.deepEqual(store().channels[0].inbox.map((e) => [e.card.state, e.card.waiting, e.card.options]), [['prompt', 'permission for Bash(rm -rf build)', []]]);
+  assert.deepEqual(store().channels[0].inbox, [], 'the user\'s own turn: the panel only');
+  assert.equal(list().channels[0].tasks[0].asking.state, 'prompt');
   transcript(SID, said('Logo drawn.'));
   job('dddd0001', { sessionId: SID, state: 'done', name: 'Draw the logo' }, 4);
   live('ffffffff-0000-4000-8000-000000000000', {}); // the task's own process record is gone
   ok(['listen', 'design', '--once']);
-  assert.deepEqual(store().channels[0].inbox, [], 'the prompt\'s card goes with the finish, and the finish brings none');
+  assert.deepEqual(store().channels[0].inbox, [], 'the finish brings nothing');
+  assert.equal(list().channels[0].tasks[0].asking, null);
 });
 
-test('options: only a short list at the end of the message counts', async () => {
-  const { optionsOf } = await import('../bin/channels.mjs');
-  assert.deepEqual(optionsOf('Pick one:\n- Round\n- Square'), ['Round', 'Square']);
-  assert.deepEqual(optionsOf('a) Yes\nb) No'), ['Yes', 'No']);
-  assert.deepEqual(optionsOf('Done:\n- one thing'), [], 'one item is no choice');
-  assert.deepEqual(optionsOf('What should the tagline say?'), []);
-  assert.deepEqual(optionsOf(`- ${'x'.repeat(81)}\n- y`), [], 'too long to be an option');
-  assert.deepEqual(optionsOf(Array.from({ length: 7 }, (_, i) => `${i + 1}. o${i}`).join('\n')), [], 'too many');
-});
-
-test('a prompt stays a card after it rides along, marked delivered, and goes once the task moves on; a finish leaves with the ride', (t) => {
+test('a prompt rides along once and leaves the inbox; one not yet taken goes once the task moves on', (t) => {
   const { ok, list, store, job, transcript, live } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
@@ -959,14 +950,18 @@ test('a prompt stays a card after it rides along, marked delivered, and goes onc
   job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 2);
   ok(['listen', 'design', '--once']);
   const id = list().channels[0].id;
+  assert.match(ok(['pending', 'design']), /permission for Bash\(rm -rf build\)/, 'pending only looks');
   assert.match(JSON.parse(hook(ok, id)).hookSpecificOutput.additionalContext, /permission for Bash\(rm -rf build\)/);
-  const [q] = store().channels[0].inbox;
-  assert.ok(q.delivered_at, 'still a card, delivered');
+  assert.deepEqual(store().channels[0].inbox, [], 'nothing is kept once it rode along');
   assert.equal(hook(ok, id), '', 'not delivered twice');
   assert.equal(ok(['pending', 'design']).trim(), "Nothing waits for #design's chat.");
-  // Answered in its view: it works again, and its card goes.
-  live(SID, { status: 'busy' });
+  // Another prompt, not taken yet; answered in its view, it works again and its event goes.
+  live(SID, { status: 'waiting', waitingFor: 'permission for Bash(npm test)' });
   job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 3);
+  ok(['listen', 'design', '--once']);
+  assert.equal(store().channels[0].inbox.length, 1);
+  live(SID, { status: 'busy' });
+  job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 4);
   assert.match(ok(['listen', 'design', '--once']), /Drops testmac\/dddd0001\S*'s question: the task has moved on/);
   assert.deepEqual(store().channels[0].inbox, []);
 });
@@ -994,66 +989,82 @@ test('list --json says what a task asks and since when, for the sidebar: a quest
   assert.equal(list().channels[0].tasks[0].asking, null);
 });
 
-test('card dismiss takes a card quietly; card tell takes it and prints the whole question for the chat', (t) => {
-  const { ok, run, list, store, job, transcript } = setup(t);
+test('the card and open commands are gone', (t) => {
+  const { ok, run } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
-  const ask = `Which colour?\n${'Line of detail. '.repeat(400)}`;
-  transcript(SID, said(ask));
-  job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'which colour?', name: 'Draw the logo', updatedAt: LATER }, 2);
-  ok(['listen', 'design', '--once']);
-  assert.equal(list().channels[0].tasks[0].unread.kind, 'needs');
-  const told = ok(['card', 'tell', SID]);
-  assert.match(told, /^\[task question\] #design · task "Draw the logo" \(testmac\/dddd0001[^)]*\) is waiting on the user\.\n/);
-  assert.match(told, /The user pressed Tell chat on its card above the prompt/);
-  assert.ok(told.includes(ask.trim()), 'whole, not cut as a ride-along is');
-  assert.deepEqual(store().channels[0].inbox, [], 'it won\'t ride along too');
-  assert.equal(list().channels[0].tasks[0].unread, null, 'seen');
-  assert.equal(hook(ok, list().channels[0].id), '');
-  transcript(SID, said('Which shade, then?'));
-  job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'which shade?', name: 'Draw the logo' }, 3);
-  ok(['listen', 'design', '--once']);
-  assert.match(ok(['card', 'dismiss', SID]), /Dismissed testmac\/dddd0001\S*'s card in #design\./);
-  assert.deepEqual(store().channels[0].inbox, []);
-  assert.match(ok(['card', 'dismiss', SID]), /had no card waiting/);
-  assert.equal(hook(ok, list().channels[0].id), '');
-  assert.match(run(['card', 'flip', SID]).stderr, /channels card dismiss\|tell <session>/);
-  assert.match(run(['card', 'tell', 'ffffffff']).stderr, /No task testmac\/ffffffff in any channel/);
+  for (const args of [['card', 'dismiss', SID], ['card', 'tell', SID], ['open', SID], ['open', '--take']]) {
+    const r = run(args);
+    assert.notEqual(r.status, 0, args.join(' '));
+  }
 });
 
-// The stuck card: a task that ended its turn on a question stays "blocked" in Claude Code's records for days, so its
-// look never says it moved on. Its card goes once nobody answered it in two days, counted from when it was filed.
+test('tidyInbox: an inbox an install with cards left behind loses what only its cards showed, and what waits to ride along becomes a `waits`', async () => {
+  const { tidyInbox } = await import('../bin/channels.mjs');
+  const fresh = [{ task: 'mac/a', kind: 'waits', state: 'prompt', text: 'x' }];
+  assert.equal(tidyInbox(fresh), fresh, 'nothing to tidy: the same array');
+  assert.deepEqual(tidyInbox(undefined), []);
+  const legacy = [
+    { task: 'mac/q', kind: 'needs', text: 'it asks', card: { state: 'question', options: ['A', 'B'] }, delivered_at: '2026-11-20T00:00:00Z' },
+    { task: 'mac/p', kind: 'needs', text: 'it shows a prompt', card: { state: 'prompt' }, remote: 'https://claude.ai/code/session_x' },
+    { task: 'mac/c', kind: 'needs', text: 'Codex asks', card: { state: 'approval', command: 'curl' } },
+    { task: 'mac/o', kind: 'needs', text: 'mac/o shows a prompt: may it?' },
+  ];
+  assert.deepEqual(tidyInbox(legacy).map((e) => [e.task, e.kind, e.state, e.card]), [
+    ['mac/p', 'waits', 'prompt', undefined],
+    ['mac/c', 'waits', 'approval', undefined],
+    ['mac/o', 'waits', 'prompt', undefined],
+  ]);
+});
+
+test('a listener tidies a store a cards install left: the delivered card goes, a ride-along waiting stays and still rides', (t) => {
+  const { ok, list, store, dir, job, transcript } = setup(t);
+  ok(['create', 'design']);
+  ok(['start', 'design', 'Draw the logo']);
+  transcript(SID, said('Which colour?'));
+  job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'which colour?', name: 'Draw the logo' }, 2);
+  ok(['listen', 'design', '--once']);
+  const at = new Date().toISOString();
+  const s = store();
+  s.channels[0].inbox = [
+    { task: `${HERE}/ffffffff`, name: 'Other', kind: 'needs', at, text: 'it asks', card: { state: 'question' }, delivered_at: at, told_at: at, filed_at: at },
+    { task: `${HERE}/${SID}`, name: 'Draw the logo', kind: 'needs', at, text: '- task "Draw the logo" shows a prompt', card: { state: 'prompt' }, filed_at: at },
+  ];
+  writeFileSync(join(dir, 'channels.json'), JSON.stringify(s));
+  ok(['listen', 'design', '--once']);
+  const inbox = store().channels[0].inbox;
+  assert.deepEqual(inbox.map((e) => [e.task, e.kind, e.state, e.card]), [[`${HERE}/${SID}`, 'waits', 'prompt', undefined]]);
+  assert.match(JSON.parse(hook(ok, list().channels[0].id)).hookSpecificOutput.additionalContext, /task "Draw the logo" shows a prompt/);
+});
+
+// A task that ended its turn on a question stays "blocked" in Claude Code's records for days, so its look never says
+// it moved on. A question waiting in the inbox (from an install before the cards went) goes once nobody answered it in
+// two days, counted from when it was filed.
 test('a question nobody answered in two days leaves the inbox; the task still waits; a prompt that old stays', (t) => {
   const { ok, list, store, dir, job, transcript, live } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
   transcript(SID, said('Done: the logo is drawn. Shall I also make a dark version?'));
-  // Its turn ended long ago, but the listener only now sees it: a fresh card, not dropped at once.
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'a dark version?', name: 'Draw the logo', updatedAt: LATER }, 2);
   ok(['listen', 'design', '--once']);
-  const [q] = store().channels[0].inbox;
-  assert.equal(q.card.state, 'question');
-  assert.ok(q.filed_at, 'filed now');
   assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/);
-  assert.equal(store().channels[0].inbox.length, 1, 'still blocked, still a card');
-  // Three days on, still blocked and unanswered.
-  const age = (e) => ({ ...e, filed_at: new Date(Date.now() - 3 * 86_400_000).toISOString() });
+  // A question waiting from earlier, three days old, still blocked and unanswered.
+  const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
   const s = store();
-  s.channels[0].inbox = s.channels[0].inbox.map(age);
+  s.channels[0].inbox = [{ task: `${HERE}/${SID}`, name: 'Draw the logo', kind: 'waits', state: 'question', at: old, text: 'it asks', filed_at: old }];
   writeFileSync(join(dir, 'channels.json'), JSON.stringify(s));
   assert.match(ok(['listen', 'design', '--once']), /Drops testmac\/dddd0001\S*'s question: nobody answered it in 2 days \(it still waits in the tasks panel\)\./);
   assert.deepEqual(store().channels[0].inbox, []);
   assert.equal(list().channels[0].tasks[0].dismissed_at, null, 'the task itself is left as it was');
-  assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/, 'not filed again');
-  // A live permission prompt that old is still the task's own dialog: its card stays.
+  // A live permission prompt that old is still the task's own dialog: it stays.
   live(SID, { status: 'waiting', waitingFor: 'permission for Bash(rm -rf build)' });
   job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 3);
   ok(['listen', 'design', '--once']);
   const p = store();
-  p.channels[0].inbox = p.channels[0].inbox.map(age);
+  p.channels[0].inbox = [{ task: `${HERE}/${SID}`, name: 'Draw the logo', kind: 'waits', state: 'prompt', at: old, text: 'it shows a prompt', filed_at: old }];
   writeFileSync(join(dir, 'channels.json'), JSON.stringify(p));
   ok(['listen', 'design', '--once']);
-  assert.deepEqual(store().channels[0].inbox.map((e) => e.card.state), ['prompt']);
+  assert.deepEqual(store().channels[0].inbox.map((e) => e.state), ['prompt']);
 });
 
 test('staleQuestion: questions only, from when filed, an older entry from when it was told', async () => {
@@ -1062,54 +1073,40 @@ test('staleQuestion: questions only, from when filed, an older entry from when i
   const ago = (ms) => new Date(now - ms).toISOString();
   const old = ago(QUESTION_TTL_MS + 1000);
   const fresh = ago(1000);
-  assert.equal(staleQuestion({ kind: 'needs', at: old, filed_at: old, card: { state: 'question' } }, now), true);
-  assert.equal(staleQuestion({ kind: 'needs', at: old, filed_at: fresh, card: { state: 'question' } }, now), false, 'turn long over, filed just now');
-  assert.equal(staleQuestion({ kind: 'needs', at: old, told_at: old, delivered_at: old, card: { state: 'question' } }, now), true, 'an entry from before filed_at');
-  assert.equal(staleQuestion({ kind: 'needs', at: old, card: { state: 'prompt' } }, now), false);
-  assert.equal(staleQuestion({ kind: 'needs', at: old, card: { state: 'approval' } }, now), false);
+  assert.equal(staleQuestion({ kind: 'waits', at: old, filed_at: old, state: 'question' }, now), true);
+  assert.equal(staleQuestion({ kind: 'waits', at: old, filed_at: fresh, state: 'question' }, now), false, 'turn long over, filed just now');
+  assert.equal(staleQuestion({ kind: 'waits', at: old, state: 'prompt' }, now), false);
+  assert.equal(staleQuestion({ kind: 'waits', at: old, state: 'approval' }, now), false);
+  assert.equal(staleQuestion({ kind: 'needs', at: old, told_at: old, delivered_at: old, card: { state: 'question' } }, now), true, 'an entry from before filed_at, and before the cards went');
   assert.equal(staleQuestion({ kind: 'needs', at: old, text: 'it shows a prompt' }, now), false);
-  assert.equal(staleQuestion({ kind: 'needs', at: old, text: 'it asks' }, now), true, 'an older entry without a card');
+  assert.equal(staleQuestion({ kind: 'needs', at: old, text: 'it asks' }, now), true, 'an older entry without a state');
 });
 
-test('an answer sent to a task takes its question card with it', (t) => {
-  const { ok, store, job, transcript } = setup(t);
+test('an answer sent to a task takes what of it waits in the inbox', (t) => {
+  const { ok, store, dir, job, transcript } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
   transcript(SID, said('Which colour?\n- Teal\n- Coral'));
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'which colour?', name: 'Draw the logo', cwd: '/' }, 2);
   ok(['listen', 'design', '--once']);
-  assert.equal(store().channels[0].inbox.length, 1);
+  const s = store();
+  s.channels[0].inbox = [{ task: `${HERE}/${SID}`, name: 'Draw the logo', kind: 'waits', state: 'question', at: new Date().toISOString(), text: 'it asks' }];
+  writeFileSync(join(dir, 'channels.json'), JSON.stringify(s));
   assert.match(ok(['send', SID, '-'], 'Coral'), /It continues with this as its next message\./);
   assert.deepEqual(store().channels[0].inbox, []);
 });
 
-test('open asks the herdr window to show the task, leaving the request for the mod to take once', (t) => {
-  const { home, ok, run, dir } = setup(t);
-  const app = join(home, 'bin', 'herdr-app');
-  writeFileSync(app, `#!/bin/sh\necho "$@" >> '${join(home, 'app-calls')}'\nif [ -f '${join(home, 'app-fail')}' ]; then echo 'no window' >&2; exit 1; fi\nexit 0\n`);
-  chmodSync(app, 0o755);
-  ok(['create', 'design']);
-  ok(['start', 'design', 'Draw the logo']);
-  const extra = { CHANNELS_HERDR_APP: app, CHANNELS_HERDR_MOD: 'channels-2' };
-  assert.match(ok(['open', SID], '', extra), /Asked herdr to show testmac\/dddd0001\S* in #design's tasks panel\./);
-  assert.equal(readFileSync(join(home, 'app-calls'), 'utf8'), 'do channels-2.open-task\n');
-  const want = JSON.parse(ok(['open', '--take']));
-  assert.deepEqual([want.task, want.channel], [`${HERE}/${SID}`, 'design']);
-  assert.equal(ok(['open', '--take']).trim(), 'null', 'taken once');
-  writeFileSync(join(home, 'app-fail'), '');
-  assert.match(run(['open', SID], '', extra).stderr, /The herdr window didn't take it: no window/);
-  assert.equal(existsSync(join(dir, 'open.json')), false);
-});
-
-test('rename-task renames the background session in Claude Code, as its agents view does, and the task\'s card', (t) => {
-  const { home, ok, run, list, store, job, transcript } = setup(t);
+test('rename-task renames the background session in Claude Code, as its agents view does, and what of it waits for the chat', (t) => {
+  const { home, ok, run, list, store, dir, job, transcript } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
   const state = () => JSON.parse(readFileSync(join(home, '.claude', 'jobs', 'dddd0001', 'state.json'), 'utf8'));
   transcript(SID, said('Which colour?\n- Teal\n- Coral'));
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'which colour?', name: 'Draw the logo', nameSource: 'auto', cwd: '/', detail: 'asked' }, 2);
   ok(['listen', 'design', '--once']);
-  assert.equal(store().channels[0].inbox[0].name, 'Draw the logo');
+  const s0 = store();
+  s0.channels[0].inbox = [{ task: `${HERE}/${SID}`, name: 'Draw the logo', kind: 'waits', state: 'prompt', at: new Date().toISOString(), text: 'it shows a prompt' }];
+  writeFileSync(join(dir, 'channels.json'), JSON.stringify(s0));
   const out = ok(['rename-task', SID, 'Logo,', 'second', 'try']);
   assert.match(out, new RegExp(`Renamed ${HERE}/${SID} in #design to "Logo, second try" in Claude Code: \`claude agents\` shows the new name\\.`));
   // Only the name changes in the job's record, marked as the user's, as Claude Code's own rename writes it.
@@ -1119,7 +1116,7 @@ test('rename-task renames the background session in Claude Code, as its agents v
   assert.equal(list().channels[0].tasks[0].name, 'Logo, second try');
   assert.equal(store().channels[0].tasks[0].name, 'Logo, second try');
   assert.equal(store().channels[0].tasks[0].named, undefined, 'Claude Code holds the name');
-  assert.equal(store().channels[0].inbox[0].name, 'Logo, second try', 'the card shows it');
+  assert.equal(store().channels[0].inbox[0].name, 'Logo, second try', 'what waits for the chat says it');
   // By a short session id or the job too, and refused when empty or too long.
   assert.match(ok(['rename-task', 'dddd0001', 'Logo']), /to "Logo" in Claude Code/);
   assert.match(run(['rename-task', SID, '  ']).stderr, /A task name needs some text/);
@@ -1226,8 +1223,8 @@ test('file --name on a session with a job names it in Claude Code, so list shows
 });
 
 // Issue #61, gap 3: a move that keeps the task's record whole, without a dismissal that never happened.
-test('move-task moves a task with its record whole: dismissed or not, name, watch, unread, cards, notices and copies', (t) => {
-  const { home, ok, run, list, store, job, transcript, live } = setup(t);
+test('move-task moves a task with its record whole: dismissed or not, name, watch, unread, what waits for the chat, notices and copies', (t) => {
+  const { home, ok, run, list, store, dir, job, transcript, live } = setup(t);
   ok(['create', 'design']);
   ok(['create', 'other']);
   ok(['start', 'design', '--name', 'Draw the logo', 'Draw the logo']);
@@ -1236,11 +1233,15 @@ test('move-task moves a task with its record whole: dismissed or not, name, watc
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'which colour?', name: 'Logo, kept', nameSource: 'user', cwd: '/' }, 2);
   ok(['listen', 'design', '--once']);
   ok(['watch', SID, '--wake-on', 'finish', '--why', 'tell me when it is done']);
+  // An event of it waiting to ride along with the chat's next message.
+  const s0 = store();
+  s0.channels[0].inbox = [{ task: `${HERE}/${SID}`, name: 'Logo, kept', kind: 'waits', state: 'prompt', at: new Date().toISOString(), text: 'it shows a prompt' }];
+  writeFileSync(join(dir, 'channels.json'), JSON.stringify(s0));
   const before = store().channels[0];
   const was = JSON.parse(JSON.stringify(before.tasks[0]));
   assert.equal(before.inbox.length, 1);
   const calls = readFileSync(join(home, 'claude-calls.jsonl'), 'utf8');
-  assert.match(ok(['move-task', SID, 'other']), new RegExp(`Moved ${HERE}/${SID} \\(Logo, kept\\) from #design to #other, with its card\\. The session itself is untouched\\.`));
+  assert.match(ok(['move-task', SID, 'other']), new RegExp(`Moved ${HERE}/${SID} \\(Logo, kept\\) from #design to #other\\. The session itself is untouched\\.`));
   assert.equal(readFileSync(join(home, 'claude-calls.jsonl'), 'utf8'), calls, 'nothing of Claude Code\'s was run');
   const [d, o] = store().channels;
   assert.deepEqual([d.tasks.length, o.tasks.length, (d.inbox ?? []).length, o.inbox.length], [0, 1, 0, 1]);
@@ -1251,7 +1252,7 @@ test('move-task moves a task with its record whole: dismissed or not, name, watc
   assert.deepEqual([shown.name, shown.unread?.kind, shown.wake?.on], ['Logo, kept', 'needs', 'finish']);
   // A dismissed task stays dismissed when it moves, and back again.
   ok(['dismiss', SID, '--by', 'sam']);
-  assert.match(ok(['move-task', SID, 'design']), /from #other to #design, with its card\. It stays dismissed\./);
+  assert.match(ok(['move-task', SID, 'design']), /from #other to #design\. It stays dismissed\./);
   const back = store().channels[0].tasks[0];
   assert.deepEqual([back.dismissed_by, Boolean(back.dismissed_at)], ['sam', true]);
   // A copy's chain moves with it, and --json says so.
@@ -1371,7 +1372,7 @@ test('Remote Control on: the chat gets remoteControlAtStartup in its own setting
   assert.match(args[5], /^#general · /);
 });
 
-test('a task\'s claude.ai link comes from its job record, its live record or its transcript; list, read, link and its card carry it', (t) => {
+test('a task\'s claude.ai link comes from its job record, its live record or its transcript; list, read and link carry it', (t) => {
   const { home, ok, run, list, job, transcript, live, store } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
@@ -1399,9 +1400,6 @@ test('a task\'s claude.ai link comes from its job record, its live record or its
   chmodSync(opener, 0o755);
   assert.deepEqual(JSON.parse(ok(['link', SID, '--open', '--json'], '', { CHANNELS_OPEN: opener })), { id: `${HERE}/${SID}`, url, opened: true });
   assert.equal(readFileSync(join(home, 'opened'), 'utf8').trim(), url);
-  // The waiting event's card carries the link, for its Open on claude.ai.
-  ok(['listen', 'design', '--once']);
-  assert.equal(store().channels[0].inbox.find((e) => e.task === `${HERE}/${SID}`).remote, url);
 });
 
 test('remoteLink and transcriptBridge take only Remote Control session ids', async () => {
@@ -1494,7 +1492,7 @@ test('the gate: a failure or a question in the chat\'s turn wakes the chat witho
   ok(['send', SID, 'Which colour?']);
   transcript(SID, said('Blue or green?'));
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'blue or green?', name: 'Draw the logo', updatedAt: LATER }, 6);
-  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and shows its card \(it needs the chat\)/);
+  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and marks it waiting in the panel \(it needs the chat\)/);
   ok(['notify', 'design', '--set', 'all']);
   ok(['send', SID, 'Blue']);
   finish(job, transcript, 'Blue it is.', 8);

@@ -12,9 +12,9 @@
 // The outcomes:
 // - wake: the chat hears now, as a one-line notice (or, for a registration, its wake).
 // - judge: a chat-started turn that finished ordinarily: the judge says wake or skip.
-// - quiet: the panel only (its dot, its card if it asks). The chat isn't told, now or later.
-// - ride: a permission prompt or approval in the chat's turn: its card, and it rides along (as before the gate).
-// - card: a permission prompt or approval in the user's turn: its card only.
+// - quiet: the panel only (its dot, and its waiting mark if it asks). The chat isn't told, now or later.
+// - ride: a permission prompt or approval in the chat's turn: it rides along with the user's next message.
+// A permission prompt or approval in the user's turn is quiet: they were there.
 
 export const GATE = {
   // How long the panel's "this task is open" lasts without being said again.
@@ -109,7 +109,7 @@ export function inQuiet(quiet, date = new Date()) {
 export function decide({ kind, failed = false, who, reg = false, viewing = false, notify = readNotify(''), now = new Date(), judge = true, late = false }) {
   if (reg) return { do: 'wake', why: 'the chat asked to be told' };
   const chats = who === 'chat' || who === 'legacy';
-  if (kind === 'prompt') return chats ? { do: 'ride', why: 'a prompt in a turn the chat asked for' } : { do: 'card', why: 'a prompt in your own turn' };
+  if (kind === 'prompt') return chats ? { do: 'ride', why: 'a prompt in a turn the chat asked for' } : { do: 'quiet', why: 'a prompt in your own turn' };
   if (late) return { do: 'quiet', why: 'it stopped long before it was noticed' };
   if (who === 'user') return { do: 'quiet', why: 'you started that turn in the task' };
   if (viewing) return { do: 'quiet', why: 'you were looking at the task' };

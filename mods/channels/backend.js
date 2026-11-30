@@ -277,7 +277,7 @@ export const keyOf = (mod, word) => `${mod || "channels"}.${word}`;
 
 // What a channel has waiting for the person, for its row in the sidebar (`now` in ms):
 // - needs: tasks that wait on them now (a question, a permission prompt, a Codex approval: standing "needs"). A
-//   question nobody answered in two days doesn't count: its card has gone (QUESTION_TTL_MS), and the task waits on
+//   question nobody answered in two days doesn't count (QUESTION_TTL_MS), and the task waits on
 //   in the panel. `asking` ({ state, at }, from `channels list`) says which kind and since when; a store that doesn't
 //   give it has every "needs" task counted.
 // - unread: other tasks with an event not seen yet (most often a finish), when the store marks tasks seen (`seen`);

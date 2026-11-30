@@ -156,7 +156,7 @@ test('the listener in a Codex chat: hook review answered once, ride-along as con
   // Waiting for the chat: a prompt in a task (rides along) and a finish the gate let through (a notice).
   updateStore(s.dir, (st) => {
     const ch = st.channels[0];
-    ch.inbox = [{ task: 'testmac/abc', name: 'Logo', kind: 'needs', at: new Date().toISOString(), text: 'Logo shows a prompt: may it run curl?', card: { state: 'prompt' } }];
+    ch.inbox = [{ task: 'testmac/abc', name: 'Logo', kind: 'waits', at: new Date().toISOString(), text: 'Logo shows a prompt: may it run curl?', state: 'prompt' }];
     ch.notices = [{ id: 'n-1', task: 'testmac/def', name: 'Copy', at: new Date().toISOString(), text: 'Task testmac/def (Copy) finished: the copy is in.', queued_at: new Date().toISOString(), pushed_at: null }];
   });
   const l = startListener({ dir: s.dir, deps, channelId, terminal: 't9', codex: { socket, threadId: thread.id } });
@@ -236,20 +236,21 @@ test('refresh: a Codex chat behind its Codex or its harness restarts only when i
   assert.ok(after.chats[0].behind.includes('harness'));
 });
 
-test('the chat\'s prompt names its harness; a Codex chat has no cards, and runs channels outside its sandbox', () => {
+test('the chat\'s prompt names its harness; neither speaks of cards; a Codex chat runs channels outside its sandbox', () => {
   const root = mkdtempSync(join(tmpdir(), 'cxp-'));
   try {
     const claudeP = chatPrompt(root, 'site', { projects: '/p' });
     const codexP = chatPrompt(root, 'site', { projects: '/p', harness: 'codex' });
     assert.match(claudeP, /one long-lived Claude Code session/);
-    assert.match(claudeP, /A card above this chat's prompt/);
+    assert.match(claudeP, /the tasks panel marks the task as waiting, and the user answers it in the task's view there/);
+    assert.doesNotMatch(claudeP, /card|Tell chat/i);
     assert.match(claudeP, /<channel source="tasks"> event/);
     assert.match(codexP, /one long-lived Codex session/);
-    assert.doesNotMatch(codexP, /card above|<channel source=|Tell chat|Bash/);
-    assert.match(codexP, /This chat has no task cards: the tasks panel marks the task as waiting/);
+    assert.doesNotMatch(codexP, /card|<channel source=|Tell chat|Bash/i);
+    assert.match(codexP, /the tasks panel marks the task as waiting/);
     assert.match(codexP, /a message opening with "\[task notice\]" \(sent by the channels listener, not typed by the user\)/);
     assert.match(codexP, /outside the sandbox: ask for escalated permissions/);
-    assert.match(codexP, /`channels approve <session> allow\|deny` answers it/);
+    assert.match(codexP, /`channels approve <session> allow\|deny` answers it too/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

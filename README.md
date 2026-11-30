@@ -4,12 +4,12 @@ A chat for each of your workstreams that plans the work, hands it to Claude Code
 running side by side, and tells you what came back. It runs in the [Herdr](https://herdr.dev) app on
 your Mac.
 
-![The channels layout in Herdr. Left, the channel list, where #website has a red dot on its icon because a task waits on you. Middle, the #website chat: one-line notices from the contributing and hero-headline tasks, each followed by the chat saying in a few lines what the task did and what is still open, and above the prompt a card where the Codex pricing-page task asks to run headless Chrome outside its sandbox, with Allow, Deny, Open and Dismiss. Right, the tasks panel: pricing-page under Needs input, and hero-headline, contributing and page-title ready for review](preview.png)
+![The channels layout in Herdr. Left, the channel list, where #website has a red dot on its icon because a task waits on you. Middle, the #website chat: a one-line notice that the contributing task finished, then the chat answering where each task stands: contributing and page-title done, hero-headline waiting on the user to pick a headline, pricing-page still running. Right, the tasks panel: hero-headline under Needs input, and pricing-page, page-title and contributing ready for review](preview.png)
 
 You talk to a channel's chat. It writes a brief for each piece of work and starts a task for it: a
 whole Claude Code or Codex session of its own. You keep talking while the tasks run. When one
-finishes, the chat hears about it in one line and tells you what matters. When one needs you, a card
-above the chat's prompt asks you, and your answer goes straight to the task.
+finishes, the chat hears about it in one line and tells you what matters. When one needs you, the
+chat says so, the sidebar and the tasks panel mark it, and you answer it in the task's own view.
 
 ## What it does
 
@@ -20,10 +20,9 @@ above the chat's prompt asks you, and your answer goes straight to the task.
 - **News without noise.** A finished task reaches the chat as a one-line notice, the way a subagent's
   result does. A notice gate, with a small judge, keeps out what moves nothing: a rephrasing, a small
   fix, a report you already read.
-- **Questions on cards.** A task's question or permission prompt shows as a card above the chat's
-  prompt. Answer, open or dismiss it without the chat taking a turn, by click, by key or with
-  `/cards`. A Codex task's approval gets **Allow** and **Deny**. A red dot in the sidebar marks a
-  channel where something waits on you.
+- **Questions where the task is.** A task that asks something, shows a permission prompt or wants a
+  Codex approval is marked *Needs input* in the tasks panel, and a red dot in the sidebar marks its
+  channel. Open it and answer in its own view; the chat hears of a question in one line.
 - **Routines.** Prompts a chat gets on a schedule ("every weekday at 9, ask me for my plan"). Set
   them up in a dialog or by asking the chat, run one now, and see why a run didn't happen.
 - **On your phone, or in the cloud.** With Remote Control, chats and tasks show at claude.ai/code
@@ -43,7 +42,7 @@ while, that you want to watch or steer, or that should outlive the conversation 
 | | Subagent | Task |
 |---|---|---|
 | Lives | Inside the session that started it | On its own, as long as the work takes |
-| You can talk to it | Only through the agent that started it | Yes: open it and type, or answer its card |
+| You can talk to it | Only through the agent that started it | Yes: open it and type |
 | Its own view | A line in the parent's transcript | A live session in the tasks panel |
 | When the chat restarts | Gone | Keeps running |
 | Harness | The parent's | Claude Code or Codex, per task, or the cloud |
@@ -62,7 +61,6 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | The notice gate and judge | Rules, then a short `claude -p` call, decide whether a finish is worth a turn of the chat |
 | The notice server | An MCP server that pushes each notice into a Claude Code chat |
 | The Herdr mod | The sidebar, header bar, tasks panel and dialogs |
-| The chat's mod | The task cards above a Claude Code chat's prompt, and `/cards` |
 | Harnesses | Claude Code and Codex behind one interface ([docs/harnesses.md](docs/harnesses.md)) |
 | The timer | A launchd agent that runs `channels tick` every minute: routines, and the update check |
 
@@ -71,7 +69,6 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | Path | Purpose |
 |---|---|
 | `mods/channels/` | The herdr mod: sidebar (channels, and Herdr's own spaces), header bar, tasks panel and dialogs; `backend.js` says where its store is ([on another machine](#a-store-on-another-machine)) |
-| `mods/claude/` | The Claude Code mod each channel's chat loads: the [task cards](#task-cards) above its prompt |
 | `layouts/channels.json` | The herdr layout that arranges the mod |
 | `bin/channels.mjs` | The `channels` command (a Node script, no dependencies) |
 | `bin/schedule.mjs` | Routine schedules: parsing, and when a routine is due |
@@ -155,8 +152,6 @@ The installer:
 
 - writes the `channels` command to `~/.local/bin`,
 - copies the mod and layout into `~/.config/herdr-app`,
-- copies the task cards mod (`mods/claude`) to `~/.local/share/herdr-channels/chat-mod`, which
-  every channel's chat loads,
 - selects the channels layout, and
 - adds the routines timer: a launchd user agent, `~/Library/LaunchAgents/dev.herdr-channels.tick.plist`,
   that runs `channels tick` every minute (see [Routines](#routines)).
@@ -177,7 +172,7 @@ on). Running the installer again updates a previous installation in place.
 | `--store <dir>` | `~/.local/state/herdr-channels` | Where channels are stored |
 | `--by <name>` | `user` | Name recorded when a task is resolved from the panel |
 | `--bin <dir>` | `~/.local/bin` | Where the `channels` command is written |
-| `--chat-mod <dir>` | `~/.local/share/herdr-channels/chat-mod` | Where the chats' task cards mod is copied |
+| `--chat-mod <dir>` | `~/.local/share/herdr-channels/chat-mod` | Where an earlier install copied the task cards mod; an update removes that copy |
 | `--app-home <dir>` | `$HERDR_APP_HOME` or `~/.config/herdr-app` | herdr configuration folder |
 | `--label <label>` | `dev.herdr-channels.tick` | The launchd label of the routines timer |
 | `--remote-control` | off | Show this Mac's channel chats and tasks at claude.ai/code and in the Claude app (see [Remote Control](#remote-control)) |
@@ -364,8 +359,8 @@ lists the `refresh-all` feature.
 - **What waits for you.** A red dot on a channel's icon means one of its tasks needs you: a question,
   a permission prompt or a Codex approval (hover the icon for how many). A channel's name turns bold
   while something in it waits on you or hasn't been seen, such as a task that finished since you last
-  opened it in the tasks panel. A question nobody answered in two days stops counting, as its card
-  goes then; the task still waits under *Needs input*. Archived channels aren't listed. With a store
+  opened it in the tasks panel. A question nobody answered in two days stops counting; the task still
+  waits under *Needs input*. Archived channels aren't listed. With a store
   whose command has no `seen`, only what needs you is marked; one that doesn't say when a task asked
   (no `asking` in `list --json`) has every waiting task marked.
 
@@ -396,9 +391,8 @@ lists the `refresh-all` feature.
   check mark resolves a task: it is hidden from the panel, and the session is not stopped or deleted.
   A task's `···` menu (or a right-click on it), the pencil in an open task's header, or a click on
   its name there renames it. The rename reaches Claude Code itself, so `claude agents` shows the same
-  name, and the task's copies and its cards above the chat take it too. **Move to channel…** in the
-  same menu moves the task to another channel, as it is: its name, its cards, whether the chat
-  watches it, and resolved or not.
+  name, and the task's copies take it too. **Move to channel…** in the same menu moves the task to
+  another channel, as it is: its name, whether the chat watches it, and resolved or not.
 
   <img src="docs/task-view.png" width="420" alt="A task opened live in the tasks panel: its header has the task's name, Needs input, and Rename, Resolve and Close buttons; below, the task's Claude Code session asks which homepage headline to use, with three options to choose from">
 
@@ -441,17 +435,17 @@ saw. Nothing is saved up for later. It goes in this order, and the first rule th
 | # | If | Then |
 |---|---|---|
 | 1 | The chat [registered](#registrations) for this event | It wakes the chat, whoever started the turn. |
-| 2 | It's a permission prompt or a Codex approval | It gets its [card](#task-cards). It rides along with your next message only if the chat started that turn. |
+| 2 | It's a permission prompt or a Codex approval | The panel marks it. It rides along with your next message only if the chat started that turn. |
 | 3 | You started the turn yourself, by typing in the task's view | The panel only: you were there. |
 | 4 | You had the task open in the panel when it ended | The panel only: you saw it. |
 | 5 | You sent the turn from the panel (**Send message…**) | The panel only. |
 | 6 | The chat's turn failed | It wakes the chat. |
-| 7 | The chat's turn ended asking something | It wakes the chat ("needs you"), beside its card. |
+| 7 | The chat's turn ended asking something | It wakes the chat ("needs you"). |
 | 8 | Your rules say otherwise (below) | The panel only, or it wakes the chat. |
 | 9 | The chat's turn finished | A judge decides. |
 
 Who started a turn: the chat asked for the task's first turn (`channels start`), and for each turn it
-sends with `channels send` (a card's Send counts: the card is the chat's). The store keeps each ask
+sends with `channels send`. The store keeps each ask
 on the task, and the first turn end after it answers it. A turn with no ask before its end is one you
 started. Say the task gives a long report and you type "rephrase that more concisely" in its view:
 the chat hears about the report and never about the rephrasing. Codex and cloud tasks work the same way.
@@ -501,7 +495,7 @@ the session that started it:
 Claude Code holds the notice until the chat is idle, so it never cuts into an answer. Then the chat
 takes a short turn: it says what matters in a line or two, ties it to what you were talking about
 when it bears on it, and otherwise just acknowledges it. The task's full report stays in
-`channels read <session>`. A finish gets no card and no dot; the task shows as ready for review in
+`channels read <session>`. A finish gets no dot; the task shows as ready for review in
 the tasks panel.
 
 The notice travels through a Claude Code channel (an MCP server that pushes messages into a session): `channels chat`
@@ -523,30 +517,27 @@ per blocked turn:
 What it asks is the task's question, or, when Claude Code recorded none, the end of its last message,
 cut to the notice's length. The chat acts on the request only when it is what you already set up for
 the channel (say, "when A is done, start B and C"); otherwise it puts it to you in a line or two. The
-task also gets its dot in the panel and its [card](#task-cards) above the chat's prompt, where you can
-answer it, and the question doesn't ride along with your next message too: the notice already told the
+task also gets its dot in the panel and shows under *Needs input*, where you open it and answer it in
+its view, and the question doesn't ride along with your next message too: the notice already told the
 chat.
 
-**A task that waits on a permission prompt** (or another dialog in its own session) is no notice: its
-card answers it. It is delivered at one of three levels:
+**A task that waits on a permission prompt** (or another dialog in its own session) is no notice: you
+answer it in the task's view. It is delivered at one of three levels:
 
 | Level | When | What happens |
 |---|---|---|
 | **panel** | Every prompt and question | The task gets a dot in the tasks panel until you open it there. |
-| **ride-along** | The default for a prompt in a turn the chat asked for (one in a turn you started in the task's view shows only its card) | The chat takes no turn. The prompt shows as a [card](#task-cards) above the chat's prompt, and waits in the store to be attached to your next message in the chat as background context. The chat mentions it only if it's relevant or blocking, in one line. |
+| **ride-along** | The default for a prompt in a turn the chat asked for (one in a turn you started in the task's view is panel only) | The chat takes no turn. The prompt waits in the store to be attached to your next message in the chat as background context. The chat mentions it only if it's relevant or blocking, in one line. |
 | **wake** | Only when a registration exists for that task | The listener pastes a `[task question]`, with the task's whole last message, into the chat's herdr terminal with `hc send`, which waits until you stop typing. This starts a turn, and the message says why it woke the chat. It takes the place of a question's notice. |
 
 A cloud task can't be told apart this way: claude.ai's list says only that it waits on you
-(`requires_action`), for a question or a permission prompt alike, so both are a notice beside the card.
+(`requires_action`), for a question or a permission prompt alike, so both are a notice.
 
 Ride-along uses a Claude Code `UserPromptSubmit` hook. `channels chat` passes it to the chat with
 `--settings`, so it applies to that session only and your own settings files are not touched. The
 hook runs `channels pending <channel> --hook`, which prints the waiting events as additional
-context and marks them delivered. A task's newer event replaces its older one while it waits.
-A delivered question stays as a card until it is answered, dismissed or the task moves on, but
-isn't attached again. A question nobody answers in two days goes too: a task that ended its turn
-asking stays that way in Claude Code's records, so it would never move on by itself. The task
-still waits in the tasks panel, and `channels send` still answers it.
+context and takes them out of the store. A task's newer event replaces its older one while it waits,
+and one whose task has moved on (the prompt was answered in its view) goes without riding along.
 
 <a id="registrations"></a>
 A registration asks for the chat to be woken by a task's next matching event:
@@ -577,81 +568,6 @@ schedule is a wake by nature, and the waiting events ride along with it too.
 To see what the listener would do right now, run `channels listen <channel> --once` (it records what
 it does). `channels pending <channel>` shows what waits for the chat's next message without taking
 it, and `channels seen <session>` clears a task's dot.
-
-### Task cards
-
-Every question and permission prompt also shows as a card in the chat, in the band directly above its
-prompt. A finish has no card: it is a [notice](#task-events). Acting on a card never starts a turn of
-the chat:
-
-<img src="docs/task-cards.png" width="480" alt="A card above the #website chat's prompt: Pick a homepage headline ended its turn asking you, now, asking which headline the homepage hero should use, with an Answer select showing Projects, minus the chaos, and Send, Open and Dismiss; under them a dim line: Keys: ctrl+x tab, then s send · o open · d dismiss · or type /cards">
-
-| Card | Shows | Buttons |
-|---|---|---|
-| **A task asks something** (it ended its turn with a question) | The task's name, *ended its turn asking you*, and its question. If the question ends with a short list of choices (`1. Teal`, `- Coral`), they are in a Select, with *Something else…* for your own words; otherwise there is a text field. | **Send** gives the task your answer (`channels send <session> -`), and it carries on. **Open** shows the task in the tasks panel, as clicking it there does. **Dismiss** takes the card away and leaves the task as it is. |
-| **A task waits on a permission prompt** (or another dialog in its own session) | The task's name and what the prompt asks | **Open**, to answer it in the task's view. **Dismiss** |
-
-Every card has **Dismiss** (`channels card dismiss <session>`). A button whose command fails says why
-on the card, in red; **Open** that works says so in a toast.
-
-To reach a card from the keyboard, press `ctrl+x tab` to focus the band, then a letter: on the top
-card, `s` is **Send**, `o` **Open**, `d` **Dismiss**, `c` **Open on claude.ai**, and on a Codex
-approval `y` **Allow** and `n` **Deny**. The top card's last line says which apply. On a question
-with choices the focus starts on **Send**, so `enter` sends the answer shown. `tab` and
-`shift+tab` move between the controls, the cards below the top one included, and `enter` presses
-one; `esc` goes back to the prompt. On a question with a text field, the focus starts in the field:
-type and press `enter` to send, or `tab` out of it to use the letters. On the Select, `enter` opens
-it, the arrows pick, and `enter` again keeps the pick for **Send**:
-
-<img src="docs/task-card-answer.png" width="480" alt="The Pick a homepage headline card with its Answer select open, listing Projects, minus the chaos; From to-do to done, faster (highlighted); Built for small teams; and Something else…, above Send, Open and Dismiss">
-
-Clicking a card works only in Claude Code's fullscreen layout, the one that takes the whole terminal
-and keeps the prompt at the bottom. On the main-screen ("classic") layout the band takes no clicks,
-so use the keys there. `channels chat` asks for fullscreen in the chat's own settings (`tui`), but
-Claude Code keeps the main screen when `CLAUDE_CODE_NO_FLICKER=0` or
-`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` is set, when `tui` is set in managed settings, for a screen
-reader, or after a fullscreen start crashed on that Mac. `CLAUDE_CODE_DISABLE_MOUSE` and
-`CLAUDE_CODE_DISABLE_MOUSE_CLICKS` turn clicks off even in fullscreen. To see which layout a chat
-has, type `/tui` in it: it answers `Current renderer: fullscreen` or `classic`.
-
-The cards can also be used from the prompt, with no click and no focus on the band, which works in
-any layout and with any key bindings. Type `/cards` to list them, numbered from the top, with each
-one's question and choices, then act on one by its number (the top card when it is left out):
-
-```
-/cards                      lists the cards
-/cards send 2 Calm          answers card 2; a choice's number works too: /cards send 2 2
-/cards open 1               shows the task in the tasks panel
-/cards dismiss 1            takes the card away
-/cards allow 1, deny 1      answers a Codex approval
-/cards claude 1             opens the task on claude.ai
-```
-
-A lone number after `send` is the answer, so `/cards send 2` sends the top card its second choice.
-`/cards` starts no turn of the chat.
-
-<img src="docs/cards-command.png" width="480" alt="/cards typed in the chat and its answer: 1. Pick a homepage headline asks: The hero section is laid out. Which headline should the homepage hero use? Its choices, 1. Projects, minus the chaos 2. From to-do to done, faster 3. Built for small teams, and the commands that act on it: /cards send|open|dismiss 1">
-
-If `ctrl+x tab` does nothing (the band never shows a focused control), something before Claude Code
-takes the keys: a `ctrl+x tab` or `abovePrompt:focus` entry in `~/.claude/keybindings.json`, or a
-`ctrl-x` binding in Herdr's `~/.config/herdr-app/keys.json`. `/cards` works either way.
-
-Acting on a card marks its event handled in the store: it leaves the chat's inbox and the task's dot
-in the panel clears, so it doesn't also ride along with your next message. A prompt's card you don't
-act on still rides along; a question's was told as a notice already; nothing is delivered twice. A question you answer in the task's own view goes
-away by itself once the task works again. More than four cards are counted on one line, and the rest
-ride along as usual. A registered wake (`--wake-on`, `channels watch`) still wakes the chat with a
-turn and shows no card, since the chat is waiting on that answer.
-
-The cards are a Claude Code mod in `mods/claude`. `channels chat` starts the chat's `claude` with
-`--plugin-dir` pointing at the installed copy, so only channel chats load it: not tasks, and not
-your other Claude Code sessions. Every two seconds it reads the store's `channels.json` and draws
-the channel's waiting events; its buttons run `channels`:
-
-```
-channels send <session> -          Send
-channels open <session>            Open: herdr's channels mod shows the task (herdr-app do channels.open-task)
-```
 
 ## Remote Control
 
@@ -709,7 +625,7 @@ sessions"). `send` says so when it files a copy.
 **The claude.ai link.** Each session with Remote Control has a link of its own, the same across `send` and a
 chat's restart. `channels` reads it from Claude Code's records (the job's `state.json`, the running process's
 record in `~/.claude/sessions`, or the transcript). With a link, a task gets **Open on claude.ai** in its `···`
-menu, a button in its header when it is open in the panel, and a button on its card above the chat's prompt. Each
+menu and a button in its header when it is open in the panel. Each
 opens the link in your browser with macOS `open`. `channels link <session>` prints it, `--open` opens it, and
 `channels read` shows it on its first lines.
 
@@ -730,7 +646,7 @@ wakes; messages sent from the phone meanwhile wait.
 
 Cloud tasks are off unless you turn them on, and they are set per Mac. When they are on, a channel can run a task
 as a Claude Code cloud session at [claude.ai/code](https://claude.ai/code) ("Claude Code on the web") instead of on
-this Mac, and track it beside its local tasks: in the tasks panel, on cards above the chat's prompt, and in the
+this Mac, and track it beside its local tasks: in the tasks panel and in the
 events the chat hears about. The Mac can sleep while a cloud task works.
 
 **Read this before turning them on, the work laptop above all.** Cloud tasks ride on Claude Code's **private API**,
@@ -779,19 +695,17 @@ claude.ai, another Mac).
 as Working, one waiting on you (`requires_action`) as Needs input, one whose turn ended as Ready for review. The
 row has a cloud glyph and the session's cost so far. Each change is an event, as for a local task: a finish of a turn the chat asked for is a
 one-line notice in the chat (one you started on claude.ai or the phone tells the chat nothing, as a turn typed in
-a local task's view); so is a question (`Cloud task "…" needs you: …`), with a dot in the panel and a card
-above the chat's prompt, or a wake when the chat registered for it. A finish's text is claude.ai's one-line summary of the turn; the whole session is on claude.ai. After a 401
+a local task's view); so is a question (`Cloud task "…" needs you: …`), with a dot in the panel (answer it on claude.ai: **Open on
+claude.ai** in its `···` menu), or a wake when the chat registered for it. A finish's text is claude.ai's one-line summary of the turn; the whole session is on claude.ai. After a 401
 (Claude Code hasn't refreshed the login yet) it waits a minute; any other failure shows state unknown until a
 call works again.
 
 <img src="docs/cloud-task-row.png" width="420" alt="The tasks panel of #website with one cloud task under Ready for review, Cloud probe: hello file, with a cloud glyph, an unread dot and its cost, $0.24">
 
-<img src="docs/cloud-task-card.png" width="420" alt="A card above the channel chat's prompt: Cloud probe: hello file, cloud, asks you, 1m. Approve or deny AskUserQuestion. Answer it on claude.ai, with an Open button">
-
 | | Local task | Cloud task |
 |---|---|---|
 | Open (click the row) | Its live session in the panel | On claude.ai in the browser. In the panel with `claude --cloud <id>` only once Claude Code can attach a terminal for the account, which `channels` asks Claude Code now and then |
-| Its question, on a card | Answer (Select or field), Send, Open, Dismiss | What it asks, **Open**: answer it on claude.ai, and Dismiss |
+| Its question | Answer it in its view in the panel | Answer it on claude.ai |
 | Send | `channels send`, or type in its view | `channels send`, or **Send message…** in its `···` menu. Behind an open question the text waits until the question is answered on claude.ai, and both say so |
 | Rename | In Claude Code too | Here only: Claude Code has no supported way to rename a cloud session from outside, so claude.ai keeps its title (and a title changed on claude.ai shows here, until you rename it here) |
 | Resolve / dismiss | Hides the task | Hides the task. The session keeps running and stays on claude.ai: archive it there (`···` → Archive). There is no command for that |
@@ -802,7 +716,7 @@ call works again.
 
 A task can run on OpenAI's [Codex CLI](https://github.com/openai/codex) instead of Claude Code, and so can a
 channel's chat ([A Codex chat](#a-codex-chat)). Claude Code stays the default for both: a Codex task is started,
-followed, answered and reported on from the same chat, panel and cards as any other.
+followed, answered and reported on from the same chat and panel as any other.
 
 **Requirements.** `codex` installed and signed in (`codex login`). The installer turns Codex tasks on when it finds
 `codex` (`--no-codex` turns them off; `node install.mjs --codex` turns them on later). Off, nothing calls Codex.
@@ -831,21 +745,19 @@ permissions: the `workspace-write` sandbox, asking before it leaves it (the netw
 `bypassPermissions` (no sandbox, no approvals).
 
 **Following it.** Everything in [Task events](#task-events) holds: a finish, or a question, reaches the chat as a
-one-line notice; a question is a card you can answer; the unread dot works as before. A Codex task's
+one-line notice; the unread dot and *Needs input* work as before. A Codex task's
 row in the panel has a small mark when the channel has tasks on both harnesses, and its header names the harness
 and its sandbox. Opening it runs `codex resume` in the panel: you watch and type into the live session, mid-turn too;
 leaving it leaves the task running.
 
 ![The tasks panel of a channel with two tasks ready for review: a Claude Code task, and a Codex task with a small terminal mark by its age](docs/codex-panel.png)
 
-**Approvals from a card.** When a Codex task asks to run a command (or change files) outside its sandbox, its card
-shows what it would run and why, with **Allow** and **Deny**. Either answers it in Codex's service, the task goes on,
-and its own view in the panel clears the prompt by itself. `channels approve <session> allow|deny` does the same.
-Claude Code tasks' permission prompts still offer Open only.
+**Approvals.** When a Codex task asks to run a command (or change files) outside its sandbox, it shows under *Needs
+input* in the panel, and its own view there asks what Codex asks: what it would run and why. Answer it there. When
+you tell the chat what to answer, `channels approve <session> allow|deny` answers it in Codex's service, the task
+goes on, and its view clears the prompt by itself.
 
-![A channel's chat with a Codex task's approval card above the prompt (curl to example.com, with Codex's reason, and Allow, Deny and Open), beside the task's own view in the panel showing the same request](docs/codex-approval.png)
-
-**Messages.** `channels send` (or a card's Answer) to a Codex task whose turn is over starts its next turn, also
+**Messages.** `channels send` to a Codex task whose turn is over starts its next turn, also
 long after, when Codex has unloaded it. To one still working, the message is **queued** to run after its turn,
 rather than refused as for Claude Code, and channels doesn't report the task finished while a queued message waits.
 Renaming a Codex task renames it in Codex too.
@@ -893,17 +805,16 @@ context its next turn sees.
 asks to leave the sandbox. Codex's automatic reviewer answers those requests for the chat (as `--permission-mode
 auto` does for a task); anything it finds risky still asks you.
 
-**No task cards.** Task cards and `/cards` come from a Claude Code mod, and Codex has no surface above its prompt for
-them. In a Codex chat, a task that waits on you shows in the tasks panel (its row, its unread dot, and the red dot on
-the channel's icon in the sidebar), where you open it and answer it in its own view. A question in a turn the chat
-asked for still reaches the chat as a notice; a prompt or an approval rides along with your next message. Tell the
-chat what to answer, and it uses `channels send` or `channels approve`.
+**Waiting tasks.** As in a Claude Code chat, a task that waits on you shows in the tasks panel (its row, its unread
+dot, and the red dot on the channel's icon in the sidebar), where you open it and answer it in its own view. A
+question in a turn the chat asked for still reaches the chat as a notice; a prompt or an approval rides along with
+your next message. Tell the chat what to answer, and it uses `channels send` or `channels approve`.
 
 **Refresh.** Refresh and Refresh all chats restart a Codex chat as they do a Claude Code one: only when its thread is
 idle and its prompt is empty, on the same thread. The Refresh button also restarts a Codex chat that runs an older
 Codex than the one installed now.
 
-**What a Codex chat doesn't have.** Task cards (above), Remote Control's claude.ai link for the chat, and the chat
+**What a Codex chat doesn't have.** Remote Control's claude.ai link for the chat, and the chat
 in the Codex phone app: its server is the chat's own, not the shared Codex service that the phone pairs with.
 
 ## Routines
@@ -1083,9 +994,7 @@ channels move-task <session> <channel>
 channels dismiss <session> [--by <who>]
 channels listen <channel> --once
 channels pending <channel> [--hook]
-channels card dismiss|tell <session>
 channels notices <channel id>
-channels open <session>
 channels chat <channel> --bg [--json]
 channels routine list [<channel>] [--json]
 channels routine add <channel> <name> --schedule <schedule> [--catchup <window>] [--grace <time>] [--fail-after <n>] [--off] [--dry-run] <prompt | ->
@@ -1151,7 +1060,7 @@ session's own record: it says `claude agents` shows the new name only when that 
 otherwise that the session still shows the old one until its next turn, or until `/rename` inside
 it. Claude Code has no other way to rename a running background session from outside (its
 `rename_session` control request reaches only an SDK host or Remote Control). The task's copies are
-renamed with it, and so are its cards above the chat's prompt. A session that isn't a background job
+renamed with it. A session that isn't a background job
 (an interactive one filed with `channels file`) can only be renamed from inside, with `/rename`: for
 those the panel shows the new name and `claude agents` keeps the old one, and the command says so.
 
@@ -1161,8 +1070,8 @@ a copy's (which takes the name of the task it replaced) or one given with `renam
 does, so the list and `claude agents` agree; a session that isn't a background job keeps it in the
 store. A session that is a task in another channel isn't filed again: `channels move-task <session>
 <channel>` moves it, record and all: its name and harness, whether it is resolved, its unread mark,
-the chat's watch on it, the copies it replaced, its cards and any notice still on its way to the
-chat. Nothing of the session's is touched and neither chat takes a turn. Filing a resolved task
+the chat's watch on it, the copies it replaced, a prompt waiting to ride along and any notice still on
+its way to the chat. Nothing of the session's is touched and neither chat takes a turn. Filing a resolved task
 again with `file` opens it again; `move-task` leaves it resolved.
 
 ### Environment variables
@@ -1176,10 +1085,6 @@ again with `file` opens it again; `move-task` leaves it resolved.
 | `CHANNELS_CLAUDE` | `claude` | The Claude Code executable |
 | `CHANNELS_HC` | `hc` | The herdr-core executable |
 | `CHANNELS_STOP_WAIT_MS` | `30000` | How long `send` waits for a stopped task's processes to exit |
-| `CHANNELS_CHAT_MOD` | `mods/claude` in the clone | The task cards mod a chat loads |
-| `CHANNELS_HERDR_APP` | `herdr-app` | The Herdr desktop app's command, for a card's Open |
-| `CHANNELS_HERDR_MOD` | `channels` | The name the herdr mod was installed under |
-| `CHANNELS_HERDR_HOME` | herdr's default | The herdr app home a card's Open talks to |
 | `CHANNELS_REMOTE_CONTROL` | off | `1` turns on [Remote Control](#remote-control) for the chats and tasks `channels` starts; `install.mjs --remote-control` sets it |
 | `CHANNELS_OPEN` | `open` | What `channels link --open` opens a link with |
 | `CHANNELS_CLOUD` | off | `1` turns on [cloud tasks](#cloud-tasks); `install.mjs --cloud` sets it |
@@ -1208,13 +1113,6 @@ node --test test/*.test.mjs
 The tests use a temporary home folder with stand-ins for `claude` and `hc`, so they need neither.
 They never load a launchd agent: the installer's tests pass `--no-timer`, and the timer is tested
 with a stand-in for `launchctl`. CI runs them on Linux and macOS.
-
-The task cards mod has its own tests, run against Claude Code's plugin engine:
-
-```sh
-claude plugin validate mods/claude
-claude plugin test mods/claude
-```
 
 ### Releases
 
@@ -1277,8 +1175,8 @@ node ~/projects/herdr-channels/install.mjs --uninstall
 
 This unloads the routines timer and deletes its plist, and removes the `channels` command and the
 mod and layout this repository installed. Only files the installer marked as its own are removed;
-a mod or layout called `channels` that came from elsewhere is left alone. The task cards mod is
-removed too. Pass `--label`, `--bin`, `--chat-mod` or `--app-home` if you installed with them.
+a mod or layout called `channels` that came from elsewhere is left alone. The task cards mod an
+earlier install copied is removed too, if an update hasn't already. Pass `--label`, `--bin`, `--chat-mod` or `--app-home` if you installed with them.
 
 The channel store (`~/.local/state/herdr-channels`), the chats' terminals and any Claude Code
 sessions stay in place. Delete them separately if you no longer need them.
