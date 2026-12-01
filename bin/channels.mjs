@@ -8,7 +8,7 @@
 //   channels icon <channel> <text>            usually one emoji; an empty text clears it
 //   channels describe <name> [--set <text> | --set -]
 //   channels chat <channel>                   become the channel's chat: one long-lived interactive session
-//   channels start <channel> [--harness claude|codex] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--wake-on <on>] <brief | ->
+//   channels start <channel> [--harness claude|codex] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] <brief | ->
 //   channels harness <channel> [--tasks claude|codex] [--chat claude|codex]   what the channel's tasks start on when
 //                                                   start doesn't say, and what its chat runs on
 //   channels approve <session> allow|deny     answer the approval a Codex task waits on
@@ -655,16 +655,17 @@ export function launchExtras(opts) {
     if (settings.env != null && (typeof settings.env !== 'object' || Array.isArray(settings.env))) fail('--settings: its "env" is an object of names and values.');
   }
   const args = (opts.claudeArg ?? []).map(String);
-  const out = { ...(Object.keys(env).length ? { env } : {}), ...(settings && Object.keys(settings).length ? { settings } : {}), ...(args.length ? { args } : {}) };
+  // --no-remote-control: this task starts without Remote Control though channels has it on (a Code Mode task never has it).
+  const out = { ...(Object.keys(env).length ? { env } : {}), ...(settings && Object.keys(settings).length ? { settings } : {}), ...(args.length ? { args } : {}), ...(opts.noRemoteControl ? { remote: false } : {}) };
   return Object.keys(out).length ? out : null;
 }
-const hasExtras = (x) => Boolean(x && (x.env || x.settings || x.args?.length));
+const hasExtras = (x) => Boolean(x && (x.env || x.settings || x.args?.length || x.remote === false));
 
 // What a filed task was started with beyond its brief, model and mode: { env?, settings?, args? }, or null.
 function launchGiven(t) {
   const l = t?.launch ?? (t?.codex?.env ? { env: t.codex.env } : null);
   if (!l) return null;
-  const out = { ...(l.env ? { env: l.env } : {}), ...(l.settings ? { settings: l.settings } : {}), ...(l.args?.length ? { args: l.args } : {}) };
+  const out = { ...(l.env ? { env: l.env } : {}), ...(l.settings ? { settings: l.settings } : {}), ...(l.args?.length ? { args: l.args } : {}), ...(l.remote === false ? { remote: false } : {}) };
   return Object.keys(out).length ? out : null;
 }
 // The same in words, for `channels read`.
@@ -685,9 +686,9 @@ async function start({ dir, deps, name, repo, title, model, mode = null, brief, 
   // The harness: the one asked for, else the channel's default for tasks, else Claude Code.
   const h = harnessNamed(harness ?? (cloud ? DEFAULT_HARNESS : channelHarness(ch)));
   if (cloud && !h.caps.cloud) fail(`${h.label} has no cloud tasks: --cloud starts a Claude Code cloud session. Leave out --harness ${h.id}, or --cloud.`);
-  if (cloud && hasExtras(extras)) fail('--env, --settings and --claude-arg are for a task on this Mac: a cloud task runs in its cloud environment.');
+  if (cloud && hasExtras(extras)) fail('--env, --settings, --claude-arg and --no-remote-control are for a task on this Mac: a cloud task runs in its cloud environment.');
   if (cloud) return startCloud({ dir, deps, name, repo, title, model, brief, wake });
-  if (h.id !== DEFAULT_HARNESS && (extras?.settings || extras?.args?.length)) fail(`--settings and --claude-arg are Claude Code's: a ${h.label} task takes --env only.`);
+  if (h.id !== DEFAULT_HARNESS && (extras?.settings || extras?.args?.length || extras?.remote === false)) fail(`--settings, --claude-arg and --no-remote-control are Claude Code's: a ${h.label} task takes --env only.`);
   // An empty session (the panel's New session) is one you type the first message into, in the panel.
   if (empty && !h.startEmpty) fail(`${h.label} sessions with no brief start from the tasks panel (+), not here.`);
   // Claude Code tasks start in the permission mode the install gives (CHANNELS_PERMISSION_MODE, else auto); a task on
@@ -1255,6 +1256,9 @@ async function read({ dir, deps, ref, limit }) {
   const filedAs = filedTask(dir, ref)?.task ?? null;
   const given = launchGiven(filedAs);
   if (given) out.summary.launch = given;
+  // A task without Remote Control though channels has it on (Code Mode, or --no-remote-control): why it isn't on claude.ai.
+  const off = !other && filedAs ? claude.remoteOffWords(filedAs.launch) : null;
+  if (off) out.summary.not_on_claude_ai = off;
   // The prompt its hook holds, which the chat can answer (bin/prompts.mjs).
   if (!other && out.summary.state === 'waiting_on_user') {
     const open = P.promptOf(dir, out.summary.id);
@@ -1301,7 +1305,8 @@ function printSession({ summary: s, messages, more }) {
   if (note) console.log(note);
   if (s.remote_url) console.log(`On claude.ai: ${s.remote_url}`);
   if (s.harness && s.harness !== DEFAULT_HARNESS) console.log(`Runs on ${HARNESSES[s.harness]?.label ?? s.harness}.`);
-  if (s.launch) console.log(`Started with ${launchWords(s.launch)}; every resume and restart keeps them.`);
+  if (s.launch && launchWords(s.launch)) console.log(`Started with ${launchWords(s.launch)}; every resume and restart keeps them.`);
+  if (s.not_on_claude_ai) console.log(s.not_on_claude_ai);
   if (s.waiting_on) console.log(`Waiting on you: ${s.waiting_on}`);
   const ref = `${s.machine}/${s.id}`;
   if (s.prompt) {
@@ -1409,7 +1414,7 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   // A background task where tasks run in hidden terminals (one started before they did, or one a Refresh hasn't
   // moved yet) moves into one first, on the same session, once its turn is over: a message to a task is never typed
   // in or sent as its prompt.
-  if (filed && !term && claude.tasksInTerminal(deps)) {
+  if (filed && !term && claude.taskInTerminal(deps, filed.task.launch)) {
     const busy = channelBusy(f.st, ref0);
     if (busy) fail(busy);
     const m = await claude.moveToTerminal({ deps, dir, task: { ...filed.task, machine: LOCAL, session_id: s.session_id }, job: job?.job ?? s.job ?? null, live: f.live });
@@ -1623,6 +1628,8 @@ async function link({ dir, deps, ref, open = false }) {
     const { s, job, live } = await sessionFacts(deps, ref);
     id = `${LOCAL}/${s.session_id}`;
     url = remoteUrl(deps.home, { sessionId: s.session_id, job, live, file: job?.transcript });
+    const off = claude.remoteOffWords(filedTask(dir, ref)?.task?.launch);
+    if (!url && off) fail(`${LOCAL}/${s.session_id} has no claude.ai link. ${off}`);
     if (!url) fail(`${LOCAL}/${s.session_id} has no claude.ai link: it has never had Remote Control${remoteOn() ? '' : ', which is off for channels on this Mac (see the README, "Remote Control")'}.`);
   }
   if (open) {
@@ -3287,6 +3294,7 @@ export function parseArgs(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--json' || a === '--all' || a === '--once' || a === '--hook' || a === '--bg' || a === '--off' || a === '--on' || a === '--take' || a === '--open' || a === '--cloud' || a === '--auto' || a === '--check' || a === '--status' || a === '--empty' || a === '--none') opts[a.slice(2)] = true;
+    else if (a === '--no-remote-control') opts.noRemoteControl = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (VALUED.has(a) || REPEATED.has(a) || (a.includes('=') && (VALUED.has(a.split('=')[0]) || REPEATED.has(a.split('=')[0])))) {
       // --name value, or --name=value
@@ -3304,7 +3312,7 @@ export function parseArgs(args) {
 
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
 
 async function routineCommand({ dir, deps, pos, opts }) {
@@ -3671,7 +3679,7 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       return 0;
     }
     if (sub === 'start') {
-      if (pos.length < (opts.empty ? 1 : 2)) fail('channels start <channel> [--harness claude|codex] [--empty] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--run <routine run id>] <brief | ->');
+      if (pos.length < (opts.empty ? 1 : 2)) fail('channels start <channel> [--harness claude|codex] [--empty] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--run <routine run id>] <brief | ->');
       const name = channelName(pos[0]);
       const brief = pos.length === 2 && pos[1] === '-' ? readStdin() : pos.slice(1).join(' ');
       const empty = Boolean(opts.empty);
@@ -3688,6 +3696,8 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
         const h = harnessOf(t);
         const on = h.id === DEFAULT_HARNESS ? '' : ` on ${h.label}${t.codex?.mode === 'terminal' ? ` (in terminal ${t.codex.terminal}: ${t.codex.why})` : ''}`;
         console.log(`Started ${t.machine}/${t.session_id ?? `job:${t.job}`}${on} in #${name} (${t.repo ?? t.folder}): ${t.name}${t.wake ? `. The chat is woken on its next ${t.wake.on === 'any' ? 'event' : t.wake.on}.` : ''}`);
+        const off = h.id === DEFAULT_HARNESS ? claude.remoteOffWords(t.launch) : null;
+        if (off) console.log(off);
       }
       return 0;
     }

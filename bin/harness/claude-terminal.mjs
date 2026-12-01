@@ -61,12 +61,18 @@ export function terminalArgs({ dir, sessionId, resume = false, name, mode = null
 }
 
 // What Claude Code shows at start that the session waits on: its warning about a development channel (answered with
-// its first option, "I am using this for local development", as the chat's listener does), and, in a folder it hasn't
+// its first option, "I am using this for local development", as the chat's listener does); in a folder it hasn't
 // been told to trust, the trust question (answered "Yes, I trust this folder": a background session asks nothing
-// there either). null when neither is on screen.
+// there either); and Code Mode's first-time question (answered "Yes, turn on Code Mode"). null when none is on screen.
 export function startupPrompt(screen) {
   const s = `${screen ?? ''}`;
   if (/Loading development channels/.test(s) && /I am using this for local development/.test(s)) return { what: 'dev-channel', keys: ['enter'] };
+  // A Code Mode task (issue #87): the first time Code Mode starts on a machine, Claude Code asks to turn it on, with
+  // "No, start without it" first. The answer is "Yes, turn on Code Mode"; it then restarts itself in Code Mode.
+  if (/Yes, turn on Code Mode/.test(s) && /No, start without it/.test(s)) {
+    const onYes = /❯\s*(?:\d\.\s*)?Yes, turn on Code Mode/.test(s);
+    return { what: 'code-mode', keys: onYes ? ['enter'] : ['down', 'enter'] };
+  }
   if (/Yes, I trust this folder/.test(s) && /trust/i.test(s)) {
     // The cursor starts on "No, exit"; the answer is the option below it.
     const onYes = /❯\s*(?:\d\.\s*)?Yes, I trust this folder/.test(s);
