@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.8.4](https://github.com/bensoutendijk/herdr-channels/compare/v2.8.3...v2.8.4) (2026-12-01)
+
+### Bug Fixes
+
+* A task in a terminal of its own shows the fullscreen layout in the panel, with the prompt pinned at the bottom ([#90](https://github.com/bensoutendijk/herdr-channels/issues/90)) ([d8a9c27](https://github.com/bensoutendijk/herdr-channels/commit/d8a9c27a191db52d7b60c761a7d688d689bd15b9))
+
 ## [2.8.3](https://github.com/bensoutendijk/herdr-channels/compare/v2.8.2...v2.8.3) (2026-12-01)
 
 ### Bug Fixes
