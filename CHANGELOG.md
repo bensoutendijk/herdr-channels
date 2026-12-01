@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.10.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.9.1...v2.10.0) (2026-12-01)
+
+### Features
+
+* Updates install themselves, chats catch up on their own, and one toast says when it's done ([#94](https://github.com/bensoutendijk/herdr-channels/issues/94)) ([3d5233d](https://github.com/bensoutendijk/herdr-channels/commit/3d5233dc533472abbdec7beadda7390ae82d703d))
+
 ## [2.9.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.9.0...v2.9.1) (2026-12-01)
 
 ### Bug Fixes
