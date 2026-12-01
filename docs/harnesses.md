@@ -127,7 +127,7 @@ Every one of these was checked in the code:
 
 | Area | Claude Code specifics | Where |
 | --- | --- | --- |
-| Start a task | `claude --bg -n <name> [--permission-mode] [--model] [--remote-control] <brief>`; the job id parsed from its output, the session id from `~/.claude/jobs/<job>/state.json` | `start`, `bin/channels.mjs` |
+| Start a task | `claude --bg -n <name> [--permission-mode] [--model] [--remote-control] [<--claude-arg>…] --settings <ours over --settings/--env> <brief>`; the job id parsed from its output, the session id from `~/.claude/jobs/<job>/state.json` | `start`, `bin/channels.mjs` |
 | A task's state | `~/.claude/jobs/*/state.json` (state, needs, name, `nameSource`, timeline length) and `~/.claude/sessions/<pid>.json` (busy, idle, waiting) | `readJobs`, `readLive`, `stateOf` |
 | Its messages | Transcript JSONL under `~/.claude/projects` | `parseTranscript`, `findTranscript`, `transcriptTitle` |
 | Send | `claude stop`, wait for the process, `claude --bg --resume <id> <text>`; a copy filed when Claude Code starts one | `send` |

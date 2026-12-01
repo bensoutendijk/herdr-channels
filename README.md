@@ -1068,9 +1068,9 @@ channels rename <channel> <new-name>
 channels icon <channel> <text>
 channels describe <name> [--set <text> | --set -]
 channels chat <channel>
-channels start <channel> [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--wake-on <on>] <brief | ->
+channels start <channel> [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file | json>] [--claude-arg <arg>]... [--wake-on <on>] <brief | ->
 channels start <channel> --cloud --repo <project> [--name <name>] [--wake-on <on>] <brief | ->
-channels start <channel> --harness codex [--empty] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--wake-on <on>] <brief | ->
+channels start <channel> --harness codex [--empty] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--wake-on <on>] <brief | ->
 channels harness <channel> [--tasks claude|codex] [--chat claude|codex]
 channels approve <session> allow|deny
 channels file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>]
@@ -1105,7 +1105,23 @@ channels tick
 
 A catch-up window is a number of minutes or a length such as `15m`, `2h` or `1d`; a grace time is
 minutes or `15m`, `2h` (up to 12 hours), and `0` means a run is done once it is delivered.
-`channels start … --run <run-id>` ties the new task to a routine run (see [Routines](#routines)). `channels chat
+`channels start … --run <run-id>` ties the new task to a routine run (see [Routines](#routines)).
+
+A task's session can be given more than a model and a permission mode, and keeps it whenever it starts again: when
+it wakes for a message, moves into a hidden terminal, or restarts on a Refresh:
+
+- `--env KEY=VALUE` (repeat it for more) sets an environment variable in the session, through its `--settings`
+  `env`. Variables set on `channels start` itself don't reach it: a background session starts in Claude Code's
+  own service.
+- `--settings <file | json>` adds a Claude Code settings file, or JSON, to the session's settings. channels' own
+  keys win (the output style, the permission prompt hook, the channel feed); `env`, `hooks` and `enabledPlugins` are
+  merged key by key.
+- `--claude-arg <arg>` passes any other `claude` flag, one word each time: `--claude-arg --effort --claude-arg high`,
+  or `--claude-arg=--effort=high`. Flags channels sets itself (`--model`, `--permission-mode`, `--settings`,
+  `--resume`, `--mcp-config` and the like) are refused, naming what to use instead.
+
+`channels read` shows what a task was started with. A Codex task takes `--env` only: it is set for the commands
+Codex runs for the task (`shell_environment_policy.set`). `channels chat
 <channel> --bg` makes sure the chat runs in its herdr-core terminal and prints that terminal.
 `channels routine preview` shows a schedule in words with its next three runs, or what is wrong
 with it. `channels routine help` prints the routine commands, schedules and options (the chat's

@@ -489,17 +489,48 @@ export async function installed({ dir, deps }) {
 // A background session for a task: `claude --bg` in `cwd`. The brief is its first message, and all it gets. With
 // Remote Control on, the task also shows at claude.ai/code under its name. `send` passes no flags: Claude Code resumes
 // a background session with the options it started with, this one included. Answers { session_id, job }.
-export function checkStart({ mode = null } = {}) {
+export function checkStart({ mode = null, launch = null } = {}) {
   if (mode != null && mode !== '' && !/^[A-Za-z]{1,32}$/.test(mode)) fail('--permission-mode is one of Claude Code\'s permission modes, such as "auto" or "default".');
+  for (const a of launch?.args ?? []) {
+    const flag = `${a}`.split('=')[0];
+    if (RESERVED_ARGS.has(flag)) fail(`--claude-arg ${a}: channels sets ${flag} itself${RESERVED_HINT[flag] ? ` (${RESERVED_HINT[flag]})` : ''}.`);
+  }
 }
-// Flags with `extra` settings merged into their --settings (or added as one), ending with `--` when there are any, so
-// a brief that starts with "-" isn't read as an option.
-export function withSettings(flags, extra) {
+// The claude flags a task can't be given with --claude-arg: the ones channels sets itself, or that would make it
+// something other than a task (a print run, another session). The hint names what to use instead.
+const RESERVED_ARGS = new Set(['--', '--bg', '--background', '--resume', '-r', '--continue', '-c', '--session-id', '--fork-session', '-n', '--name', '-p', '--print',
+  '--model', '--permission-mode', '--settings', '--remote-control', '--channels', '--dangerously-load-development-channels', '--mcp-config', '--append-system-prompt']);
+const RESERVED_HINT = { '--model': 'use --model', '--permission-mode': 'use --permission-mode', '--settings': 'use --settings or --env', '-n': 'use --name', '--name': 'use --name' };
+
+// What a task was started with beyond its brief, as the store keeps it (`launch` on the task) and every resume, copy
+// and refresh starts it with again: { mode, model, env?, settings?, args? }. `env` and `settings` go into the task's
+// --settings, `args` (any other claude flags) on its command line.
+export const userSettings = (launch) => {
+  const s = launch?.settings && typeof launch.settings === 'object' ? launch.settings : {};
+  const env = launch?.env && typeof launch.env === 'object' ? launch.env : {};
+  return Object.keys(env).length ? { ...s, env: { ...(s.env ?? {}), ...env } } : s;
+};
+export const extraArgs = (launch) => (Array.isArray(launch?.args) ? launch.args.map(String) : []);
+
+// Settings the user gave (`user`) merged under channels' own (`ours`): every key of ours wins (the output style, the
+// prompt hook, the feed's plugin), and `env`, `hooks` and `enabledPlugins` are merged one level down, ours winning.
+export function mergeSettings(user, ours) {
+  const u = user && typeof user === 'object' ? user : {};
+  const out = { ...u, ...ours };
+  for (const k of ['env', 'hooks', 'enabledPlugins']) if (u[k] && typeof u[k] === 'object' && ours?.[k]) out[k] = { ...u[k], ...ours[k] };
+  return out;
+}
+
+// Flags with `extra` settings merged into their --settings (or added as one), over the user's settings (`user`),
+// ending with `--` when there are any, so a brief that starts with "-" isn't read as an option.
+export function withSettings(flags, extra, user = null) {
   const out = [...flags];
-  if (extra) {
+  const has = user && Object.keys(user).length;
+  if (extra || has) {
     const at = out.indexOf('--settings');
-    if (at < 0) out.push('--settings', JSON.stringify(extra));
-    else out[at + 1] = JSON.stringify({ ...JSON.parse(out[at + 1]), ...extra });
+    const merged = (base) => (has ? mergeSettings(user, { ...base, ...(extra ?? {}) }) : { ...base, ...(extra ?? {}) });
+    if (at < 0) out.push('--settings', JSON.stringify(merged({})));
+    else out[at + 1] = JSON.stringify(merged(JSON.parse(out[at + 1])));
   }
   return out.length ? [...out, '--'] : [];
 }
@@ -508,8 +539,9 @@ export function withSettings(flags, extra) {
 export const TASK_STYLE = 'Proactive';
 // The --settings every Claude Code task starts with: its output style, and the PermissionRequest hook (bin/prompts.mjs).
 export const taskSettings = (deps) => ({ outputStyle: TASK_STYLE, ...(promptSettings(deps.bin) ?? {}) });
-export async function start({ deps, dir = null, cwd, brief, name, model = null, mode = null }) {
-  checkStart({ mode });
+export async function start({ deps, dir = null, cwd, brief, name, model = null, mode = null, launch: given = null }) {
+  checkStart({ mode, launch: given });
+  const launch = launchRecord({ mode, model, given });
   // A channel task runs the channel feed (bin/feed.mjs), so messages reach it as one-line events. Where this Mac's
   // managed settings approve the channel-messages plugin, it is a background session with the plugin as its channel;
   // elsewhere it runs in a hidden Herdr terminal with the feed as a development channel (bin/harness/claude-terminal.mjs).
@@ -518,9 +550,9 @@ export async function start({ deps, dir = null, cwd, brief, name, model = null, 
   // keeps a background session's flags for every resume; their settings go in one --settings.
   const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
   const how = deps.taskMode === 'bg' || deps.taskMode === 'terminal' ? deps.taskMode : feed.length ? 'bg' : 'terminal';
-  if (how === 'terminal' && dir && deps.hc) return startInTerminal({ deps, dir, cwd, brief, name, model, mode });
-  const flags = withSettings(feed, taskSettings(deps));
-  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...(brief == null ? flags.filter((f) => f !== '--') : [...flags, brief])];
+  if (how === 'terminal' && dir && deps.hc) return startInTerminal({ deps, dir, cwd, brief, name, launch });
+  const flags = withSettings(feed, taskSettings(deps), userSettings(launch));
+  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...extraArgs(launch), ...(brief == null ? flags.filter((f) => f !== '--') : [...flags, brief])];
   const r = await deps.run(deps.claude, args, { cwd, env: cleanEnv(), timeout: 90_000 });
   const said = `${r.out}\n${r.err}`;
   const job = (/backgrounded · (\S+)/.exec(said) || /claude attach (\S+)/.exec(said) || [])[1];
@@ -531,7 +563,15 @@ export async function start({ deps, dir = null, cwd, brief, name, model = null, 
     sessionId = jobState(deps.home, job)?.sessionId ?? null;
     if (!sessionId) await deps.sleep(300);
   }
-  return { session_id: sessionId, job };
+  return { session_id: sessionId, job, launch };
+}
+
+// The launch record a start keeps: the mode and model, and what else was given, only when it was.
+function launchRecord({ mode, model, given }) {
+  const env = given?.env && Object.keys(given.env).length ? given.env : null;
+  const settings = given?.settings && Object.keys(given.settings).length ? given.settings : null;
+  const args = given?.args?.length ? given.args.map(String) : null;
+  return { mode: mode ?? null, model: model ?? null, ...(env ? { env } : {}), ...(settings ? { settings } : {}), ...(args ? { args } : {}) };
 }
 
 // A session with no brief (the panel's New session): you type its first message in the panel.
@@ -540,19 +580,19 @@ export const startEmpty = (o) => start({ ...o, brief: null });
 // A task in a hidden Herdr terminal of its own: a new session with the brief as its first message. Answers
 // { session_id, job: null, terminal }: the store keeps the terminal's name, and how it was started (`launch`), so a
 // stopped one starts again the same way.
-async function startInTerminal({ deps, dir, cwd, brief, name, model, mode }) {
+async function startInTerminal({ deps, dir, cwd, brief, name, launch }) {
   const sessionId = newSessionId();
   const remote = remoteOn();
   try {
-    const t = await launchTerminal({ deps, dir, cwd, sessionId, claudeBin: onPath(deps.claude) ?? deps.claude, name, mode, model, remote, settings: termSettings(deps), brief, readLive });
-    return { session_id: sessionId, job: null, terminal: t.terminal, launch: { mode: mode ?? null, model: model ?? null } };
+    const t = await launchTerminal({ deps, dir, cwd, sessionId, claudeBin: onPath(deps.claude) ?? deps.claude, name, mode: launch.mode, model: launch.model, remote, settings: termSettings(deps, launch), args: extraArgs(launch), brief, readLive });
+    return { session_id: sessionId, job: null, terminal: t.terminal, launch };
   } catch (err) {
     fail(`Claude Code didn't start a session in ${cwd}: ${err.message}`);
   }
 }
 
-// Settings a task's terminal session starts with beside its own: the same as a background task's.
-const termSettings = (deps) => taskSettings(deps);
+// Settings a task's terminal session starts with beside its own: the same as a background task's, over the user's.
+const termSettings = (deps, launch = null) => mergeSettings(userSettings(launch), taskSettings(deps));
 
 // Starts a task's hidden terminal again on its own session (`claude --resume`, no prompt: the feed hands it what
 // waits for it), with the flags it started with: its name, permission mode and model, and Remote Control as this
@@ -564,7 +604,7 @@ export async function wakeTerminal({ deps, dir, task, cwd }) {
   const where = [cwd, transcriptCwd(file), live?.cwd, task.folder].find((d) => d && existsSync(d)) || deps.projects;
   const name = task.name || transcriptTitle(deps.home, sessionId) || 'Task';
   try {
-    return await launchTerminal({ deps, dir, cwd: where, sessionId, claudeBin: onPath(deps.claude) ?? deps.claude, resume: true, name, mode: task.launch?.mode ?? null, model: task.launch?.model ?? null, remote: remoteOn(), settings: termSettings(deps), readLive });
+    return await launchTerminal({ deps, dir, cwd: where, sessionId, claudeBin: onPath(deps.claude) ?? deps.claude, resume: true, name, mode: task.launch?.mode ?? null, model: task.launch?.model ?? null, remote: remoteOn(), settings: termSettings(deps, task.launch), args: extraArgs(task.launch), readLive });
   } catch (err) {
     fail(`${task.machine}/${sessionId} didn't start again in its terminal: ${err.message}`);
   }
@@ -1010,7 +1050,7 @@ const optionOf = (argv, name) => {
 // Moves a background task (`claude --bg`, from before tasks ran in hidden terminals, or started where the plugin
 // was approved) into a hidden terminal of its own with the feed as its development channel, on the same session:
 // its own background process is stopped (stopOwn), and the session starts again in the terminal (`claude --resume`),
-// keeping its name, permission mode and model. Nothing of the conversation is lost and it takes no turn for it; its
+// keeping its name, permission mode, model and what else it was started with. Nothing of the conversation is lost and it takes no turn for it; its
 // stopped job stays in Claude Code's list. Its turn must be over: the caller checks. Answers { terminal, launch,
 // from_job } for the store. Throws a HarnessError the user can read.
 export async function moveToTerminal({ deps, dir, task, job = null, live = null, stopWaitMs = 30_000 }) {
@@ -1020,7 +1060,8 @@ export async function moveToTerminal({ deps, dir, task, job = null, live = null,
   if (live?.kind === 'interactive') fail(`${ref} is open in a Claude Code of its own (pid ${live.pid}), not as the task's background session, so it can't be moved onto the channel. Close it there, then send again. Nothing was sent.`);
   const j = jobState(deps.home, job);
   const flags = Array.isArray(j?.respawnFlags) ? j.respawnFlags : [];
-  const launch = { mode: optionOf(flags, '--permission-mode') ?? task.launch?.mode ?? null, model: optionOf(flags, '--model') ?? task.launch?.model ?? null };
+  // Its own --env, --settings and other claude flags (task.launch) come with it.
+  const launch = { ...(task.launch ?? {}), mode: optionOf(flags, '--permission-mode') ?? task.launch?.mode ?? null, model: optionOf(flags, '--model') ?? task.launch?.model ?? null };
   const left = await stopOwn({ deps, sid, job, ms: stopWaitMs });
   if (left.length) {
     const busy = left.some((h) => h.status === 'busy');
@@ -1158,13 +1199,14 @@ export function respawnWith(flags, owned) {
 }
 
 // Today's owned options for a background task, as start gives them (Remote Control without its name, as a job keeps
-// it).
-export function bgOptions(deps) {
+// it), with the settings and environment the task was started with (`launch`) under channels' own. Its other claude
+// flags aren't owned: the job keeps them as they are.
+export function bgOptions(deps, launch = null) {
   const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
-  return [...(remoteOn() ? ['--remote-control'] : []), ...withSettings(feed, taskSettings(deps)).filter((f) => f !== '--')];
+  return [...(remoteOn() ? ['--remote-control'] : []), ...withSettings(feed, taskSettings(deps), userSettings(launch)).filter((f) => f !== '--')];
 }
 // Today's options for a task in a hidden terminal, as wakeTerminal gives them.
-const termOptions = (deps, dir, sessionId) => terminalArgs({ dir, sessionId, resume: true, name: 'Task', remote: remoteOn(), settings: termSettings(deps) });
+const termOptions = (deps, dir, sessionId, launch = null) => terminalArgs({ dir, sessionId, resume: true, name: 'Task', remote: remoteOn(), settings: termSettings(deps, launch), args: extraArgs(launch) });
 
 // What the running task was launched with, against what a start would give it today: { now, want, behind } (keys
 // from launchKey), or null when that can't be read (no job record, no terminal).
@@ -1175,7 +1217,7 @@ export async function launchOf({ deps, dir, task, live }) {
     try { const t = JSON.parse(r.out); argv = t?.state === 'live' ? t.argv : null; } catch { argv = null; }
     if (!Array.isArray(argv)) return null;
     const now = launchKey(argv);
-    const want = launchKey(termOptions(deps, dir, task.session_id));
+    const want = launchKey(termOptions(deps, dir, task.session_id, task.launch));
     return { now, want, behind: now !== want };
   }
   const job = jobState(deps.home, live?.job ?? task.job);
@@ -1183,28 +1225,44 @@ export async function launchOf({ deps, dir, task, live }) {
   const now = launchKey(job.respawnFlags);
   // A background task where tasks run in hidden terminals is behind on where it runs: it moves into one.
   if (tasksInTerminal(deps)) return { now, want: 'terminal', behind: true };
-  const want = launchKey(bgOptions(deps));
+  const want = launchKey(bgOptions(deps, task.launch));
   return { now, want, behind: now !== want };
 }
 
-// Sets a stopped job's respawn flags to today's options, read back until they hold (Claude Code's daemon may write the
-// same file as the job stops). true when they hold.
-export async function freshFlags(deps, job) {
+// A job's flags with the task's own (`launch`: its permission mode, model and other claude flags) added where they're
+// missing. A copy Claude Code starts in a task's place (a resume while it ran) keeps none of the original's flags.
+export function withOwn(flags, launch) {
+  const out = [...flags];
+  if (!launch) return out;
+  const has = (f) => out.some((x) => x === f || `${x}`.startsWith(`${f}=`));
+  if (launch.mode && !has('--permission-mode')) out.push('--permission-mode', launch.mode);
+  if (launch.model && !has('--model')) out.push('--model', launch.model);
+  const args = extraArgs(launch);
+  const within = args.length && out.some((_, i) => args.every((a, j) => out[i + j] === a));
+  if (args.length && !within) out.push(...args);
+  return out;
+}
+
+// Sets a stopped job's respawn flags to today's options, with the task's own settings and environment (`launch`), and
+// its own other flags where they're missing; read back until they hold (Claude Code's daemon may write the same file
+// as the job stops). true when they hold.
+export async function freshFlags(deps, job, launch = null) {
   if (!job || !/^[A-Za-z0-9_-]{1,64}$/.test(job)) return false;
   const file = join(deps.home, '.claude', 'jobs', job, 'state.json');
-  const owned = bgOptions(deps);
+  const owned = bgOptions(deps, launch);
   const want = launchKey(owned);
+  const holds = (flags) => Array.isArray(flags) && launchKey(flags) === want && withOwn(flags, launch).length === flags.length;
   for (let k = 0; k < 5; k++) {
     const s = readJson(file);
     if (!s || typeof s !== 'object' || !Array.isArray(s.respawnFlags)) return false;
-    if (launchKey(s.respawnFlags) === want) { if (k > 0) return true; } else {
+    if (holds(s.respawnFlags)) { if (k > 0) return true; } else {
       const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-      writeFileSync(tmp, `${JSON.stringify({ ...s, respawnFlags: respawnWith(s.respawnFlags, owned) }, null, 2)}`, { mode: 0o600 });
+      writeFileSync(tmp, `${JSON.stringify({ ...s, respawnFlags: withOwn(respawnWith(s.respawnFlags, owned), launch) }, null, 2)}`, { mode: 0o600 });
       renameSync(tmp, file);
     }
     await deps.sleep(k === 0 ? 300 : 200);
   }
-  return launchKey(readJson(file)?.respawnFlags) === want;
+  return holds(readJson(file)?.respawnFlags);
 }
 
 // How long a restart watches for the task's own job to be woken again by something else after its stop.
@@ -1244,7 +1302,7 @@ export async function restartTask({ deps, dir, task, live }) {
   }
   // Today's options go in before the stop as well as after it (the same as the hub's own restart): whatever wakes the job again
   // (an attach someone has open on it) starts it on them, and its own job running again is the restart.
-  await freshFlags(deps, job);
+  await freshFlags(deps, job, task.launch);
   await closeViewers(deps, { sid, job });
   const stop = await deps.run(deps.claude, ['stop', job], { cwd: deps.home, env: cleanEnv(), timeout: 60_000 });
   if (stop.code !== 0) return { did: 'failed', why: `couldn't stop it: ${cut(oneLine(stop.err || stop.out || 'no output'), 200)}` };
@@ -1255,7 +1313,7 @@ export async function restartTask({ deps, dir, task, live }) {
   }
   const left = await released(deps, sid, 30_000);
   if (left.length) return { did: 'failed', why: `it was stopped, but a Claude Code background process still holds it (${left.map(holderLine).join('; ')}); it resumes with the next message` };
-  if (!(await freshFlags(deps, job))) return { did: 'failed', why: 'it stopped, but its job\'s options couldn\'t be set; it resumes with the next message' };
+  if (!(await freshFlags(deps, job, task.launch))) return { did: 'failed', why: 'it stopped, but its job\'s options couldn\'t be set; it resumes with the next message' };
   return wakeJob({ deps, sid, job, cwd: live.cwd });
 }
 

@@ -8,6 +8,8 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from '../bin/harness/index.mjs';
+import { terminalArgs } from '../bin/harness/claude-terminal.mjs';
+import { mergeSettings, withOwn, withSettings } from '../bin/harness/claude.mjs';
 import claude, { holders, procStarts, promptDraft, readLive, sessionState, standingOf, stateOf, turnEnded, turnStartedSince } from '../bin/harness/claude.mjs';
 
 const SHAPE = ['installed', 'start', 'scan', 'look', 'startedSince', 'withLast', 'row', 'find', 'read', 'send', 'rename'];
@@ -280,4 +282,26 @@ test('promptDraft reads Claude Code\'s prompt off a screen', () => {
   assert.equal(promptDraft('x\n❯ From the user: hi\n⏺ 4\n----\n❯ \n----\n  ⏺ main'), '');
   assert.equal(promptDraft('----\n❯ half\n----'), 'half');
   assert.equal(promptDraft('no prompt here'), null);
+});
+
+// Issue #82: a task's own settings go under channels' own, and its other flags on every terminal start.
+test('a task\'s own settings merge under channels\' own, and its flags go before the brief in a terminal', () => {
+  assert.deepEqual(mergeSettings({ outputStyle: 'Mine', env: { A: '1', B: '2' }, hooks: { Stop: [1], PermissionRequest: ['mine'] }, x: 1 }, { outputStyle: 'Proactive', env: { B: 'ours' }, hooks: { PermissionRequest: ['ours'] } }),
+    { outputStyle: 'Proactive', env: { A: '1', B: 'ours' }, hooks: { Stop: [1], PermissionRequest: ['ours'] }, x: 1 });
+  assert.deepEqual(withSettings(['--settings', '{"enabledPlugins":{"feed":true}}', '--channels', 'plugin:feed'], { outputStyle: 'Proactive' }, { enabledPlugins: { other: true, feed: false }, env: { A: '1' } }),
+    ['--settings', JSON.stringify({ enabledPlugins: { other: true, feed: true }, env: { A: '1' }, outputStyle: 'Proactive' }), '--channels', 'plugin:feed', '--']);
+  assert.deepEqual(withSettings([], { outputStyle: 'Proactive' }), ['--settings', '{"outputStyle":"Proactive"}', '--'], 'unchanged without the user\'s');
+  const a = terminalArgs({ dir: '/s', sessionId: 'sid', name: 'T', settings: { env: { A: '1' } }, args: ['--effort', 'high'], brief: 'Go' });
+  assert.deepEqual(JSON.parse(a[a.indexOf('--settings') + 1]), { disableAgentView: true, env: { A: '1' } });
+  assert.deepEqual(a.slice(-4), ['--effort', 'high', '--', 'Go']);
+  const r = terminalArgs({ dir: '/s', sessionId: 'sid', resume: true, name: 'T', args: ['--effort', 'high'] });
+  assert.deepEqual(r.slice(-2), ['--effort', 'high'], 'kept on a resume, which passes everything again');
+});
+
+test('a copy\'s empty flags get the task\'s own back; flags that have them stay as they are', () => {
+  const launch = { mode: 'auto', model: 'haiku', args: ['--effort', 'low'] };
+  assert.deepEqual(withOwn([], launch), ['--permission-mode', 'auto', '--model', 'haiku', '--effort', 'low']);
+  const full = ['-n', 'T', '--permission-mode', 'default', '--effort', 'low', '--model=opus'];
+  assert.deepEqual(withOwn(full, launch), full);
+  assert.deepEqual(withOwn(['-n', 'T'], null), ['-n', 'T']);
 });
