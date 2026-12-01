@@ -512,6 +512,31 @@ export const userSettings = (launch) => {
 };
 export const extraArgs = (launch) => (Array.isArray(launch?.args) ? launch.args.map(String) : []);
 
+// Claude Code's Code Mode (https://code.claude.com/docs/en/code-mode): a session whose environment sets this runs in
+// it, but only in the foreground and without Remote Control. So a task that asks for it (`--env`, or its --settings'
+// env) runs in a hidden terminal (never `claude --bg`, which Code Mode excludes), without --remote-control, on every
+// start, resume, refresh and move: the docs say such a session resumes only with Code Mode on.
+export const CODE_MODE_ENV = 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE';
+export const codeMode = (launch) => {
+  const v = userSettings(launch).env?.[CODE_MODE_ENV];
+  return v != null && !/^(|0|false|no|off)$/i.test(`${v}`.trim());
+};
+// Why a task runs without Remote Control though it is on for channels here: 'code-mode', 'asked' (`channels start
+// --no-remote-control`, kept as launch.remote false), or null when it has it as the machine does.
+export const remoteOffWhy = (launch) => (codeMode(launch) ? 'code-mode' : launch?.remote === false ? 'asked' : null);
+// Whether this task starts with --remote-control: on for channels here, and not turned off for the task.
+export const remoteFor = (launch) => remoteOn() && !remoteOffWhy(launch);
+// The same in words, for `channels start` and `channels read`. null when there's nothing to say.
+export function remoteOffWords(launch) {
+  const why = remoteOffWhy(launch);
+  if (why === 'code-mode') return 'Not on claude.ai: Code Mode can\'t run with Remote Control (or as a background session), so it runs in a hidden terminal without it. Messages, approvals and notices still go through its channel.';
+  if (why === 'asked') return 'Not on claude.ai: it was started with --no-remote-control. Messages, approvals and notices still go through its channel.';
+  return null;
+}
+// Whether a task runs in a hidden terminal on this Mac: a Code Mode task always (with herdr-core here), any other
+// as this Mac's tasks do (tasksInTerminal).
+export const taskInTerminal = (deps, launch) => (codeMode(launch) ? Boolean(deps.hc) : tasksInTerminal(deps));
+
 // Settings the user gave (`user`) merged under channels' own (`ours`): every key of ours wins (the output style, the
 // prompt hook, the feed's plugin), and `env`, `hooks` and `enabledPlugins` are merged one level down, ours winning.
 export function mergeSettings(user, ours) {
@@ -549,10 +574,12 @@ export async function start({ deps, dir = null, cwd, brief, name, model = null, 
   // (bin/prompts.mjs), so its questions and permission prompts can be answered from the channel's chat. Claude Code
   // keeps a background session's flags for every resume; their settings go in one --settings.
   const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
-  const how = deps.taskMode === 'bg' || deps.taskMode === 'terminal' ? deps.taskMode : feed.length ? 'bg' : 'terminal';
+  // A Code Mode task always runs in a terminal: Code Mode can't run as a background session.
+  const how = codeMode(launch) ? 'terminal' : deps.taskMode === 'bg' || deps.taskMode === 'terminal' ? deps.taskMode : feed.length ? 'bg' : 'terminal';
   if (how === 'terminal' && dir && deps.hc) return startInTerminal({ deps, dir, cwd, brief, name, launch });
+  if (codeMode(launch)) fail(`A Code Mode task (${CODE_MODE_ENV}) runs in a hidden terminal of its own, and herdr-core (hc) isn't here to start one.`);
   const flags = withSettings(feed, taskSettings(deps), userSettings(launch));
-  const args = ['--bg', ...(remoteOn() ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...extraArgs(launch), ...(brief == null ? flags.filter((f) => f !== '--') : [...flags, brief])];
+  const args = ['--bg', ...(remoteFor(launch) ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...extraArgs(launch), ...(brief == null ? flags.filter((f) => f !== '--') : [...flags, brief])];
   const r = await deps.run(deps.claude, args, { cwd, env: cleanEnv(), timeout: 90_000 });
   const said = `${r.out}\n${r.err}`;
   const job = (/backgrounded · (\S+)/.exec(said) || /claude attach (\S+)/.exec(said) || [])[1];
@@ -571,7 +598,8 @@ function launchRecord({ mode, model, given }) {
   const env = given?.env && Object.keys(given.env).length ? given.env : null;
   const settings = given?.settings && Object.keys(given.settings).length ? given.settings : null;
   const args = given?.args?.length ? given.args.map(String) : null;
-  return { mode: mode ?? null, model: model ?? null, ...(env ? { env } : {}), ...(settings ? { settings } : {}), ...(args ? { args } : {}) };
+  const off = given?.remote === false || codeMode(given);
+  return { mode: mode ?? null, model: model ?? null, ...(env ? { env } : {}), ...(settings ? { settings } : {}), ...(args ? { args } : {}), ...(off ? { remote: false } : {}) };
 }
 
 // A session with no brief (the panel's New session): you type its first message in the panel.
@@ -582,7 +610,7 @@ export const startEmpty = (o) => start({ ...o, brief: null });
 // stopped one starts again the same way.
 async function startInTerminal({ deps, dir, cwd, brief, name, launch }) {
   const sessionId = newSessionId();
-  const remote = remoteOn();
+  const remote = remoteFor(launch);
   try {
     const t = await launchTerminal({ deps, dir, cwd, sessionId, claudeBin: onPath(deps.claude) ?? deps.claude, name, mode: launch.mode, model: launch.model, remote, settings: termSettings(deps, launch), args: extraArgs(launch), brief, readLive });
     return { session_id: sessionId, job: null, terminal: t.terminal, launch };
@@ -596,7 +624,7 @@ const termSettings = (deps, launch = null) => mergeSettings(userSettings(launch)
 
 // Starts a task's hidden terminal again on its own session (`claude --resume`, no prompt: the feed hands it what
 // waits for it), with the flags it started with: its name, permission mode and model, and Remote Control as this
-// Mac has it now. A terminal that still runs it is left as it is. Answers { terminal, address, already? }.
+// Mac has it now (never for a task without it: Code Mode, or --no-remote-control). A terminal that still runs it is left as it is. Answers { terminal, address, already? }.
 export async function wakeTerminal({ deps, dir, task, cwd }) {
   const sessionId = task.session_id;
   const live = readLive(deps.home).get(sessionId) ?? null;
@@ -604,7 +632,7 @@ export async function wakeTerminal({ deps, dir, task, cwd }) {
   const where = [cwd, transcriptCwd(file), live?.cwd, task.folder].find((d) => d && existsSync(d)) || deps.projects;
   const name = task.name || transcriptTitle(deps.home, sessionId) || 'Task';
   try {
-    return await launchTerminal({ deps, dir, cwd: where, sessionId, claudeBin: onPath(deps.claude) ?? deps.claude, resume: true, name, mode: task.launch?.mode ?? null, model: task.launch?.model ?? null, remote: remoteOn(), settings: termSettings(deps, task.launch), args: extraArgs(task.launch), readLive });
+    return await launchTerminal({ deps, dir, cwd: where, sessionId, claudeBin: onPath(deps.claude) ?? deps.claude, resume: true, name, mode: task.launch?.mode ?? null, model: task.launch?.model ?? null, remote: remoteFor(task.launch), settings: termSettings(deps, task.launch), args: extraArgs(task.launch), readLive });
   } catch (err) {
     fail(`${task.machine}/${sessionId} didn't start again in its terminal: ${err.message}`);
   }
@@ -1203,10 +1231,10 @@ export function respawnWith(flags, owned) {
 // flags aren't owned: the job keeps them as they are.
 export function bgOptions(deps, launch = null) {
   const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
-  return [...(remoteOn() ? ['--remote-control'] : []), ...withSettings(feed, taskSettings(deps), userSettings(launch)).filter((f) => f !== '--')];
+  return [...(remoteFor(launch) ? ['--remote-control'] : []), ...withSettings(feed, taskSettings(deps), userSettings(launch)).filter((f) => f !== '--')];
 }
 // Today's options for a task in a hidden terminal, as wakeTerminal gives them.
-const termOptions = (deps, dir, sessionId, launch = null) => terminalArgs({ dir, sessionId, resume: true, name: 'Task', remote: remoteOn(), settings: termSettings(deps, launch), args: extraArgs(launch) });
+const termOptions = (deps, dir, sessionId, launch = null) => terminalArgs({ dir, sessionId, resume: true, name: 'Task', remote: remoteFor(launch), settings: termSettings(deps, launch), args: extraArgs(launch) });
 
 // What the running task was launched with, against what a start would give it today: { now, want, behind } (keys
 // from launchKey), or null when that can't be read (no job record, no terminal).
@@ -1223,8 +1251,9 @@ export async function launchOf({ deps, dir, task, live }) {
   const job = jobState(deps.home, live?.job ?? task.job);
   if (!Array.isArray(job?.respawnFlags)) return null;
   const now = launchKey(job.respawnFlags);
-  // A background task where tasks run in hidden terminals is behind on where it runs: it moves into one.
-  if (tasksInTerminal(deps)) return { now, want: 'terminal', behind: true };
+  // A background task where tasks run in hidden terminals (or a Code Mode one, anywhere) is behind on where it runs:
+  // it moves into one.
+  if (taskInTerminal(deps, task.launch)) return { now, want: 'terminal', behind: true };
   const want = launchKey(bgOptions(deps, task.launch));
   return { now, want, behind: now !== want };
 }
@@ -1297,7 +1326,7 @@ export async function restartTask({ deps, dir, task, live }) {
   const busy = still();
   if (busy) return { did: 'waits', why: busy };
   // Where tasks run in hidden terminals, a background task moves into one, onto the channel.
-  if (tasksInTerminal(deps) && dir) {
+  if (taskInTerminal(deps, task.launch) && dir) {
     try { return { did: 'restarted', moved: await moveToTerminal({ deps, dir, task, job, live }) }; } catch (err) { return { did: 'failed', why: err.message }; }
   }
   // Today's options go in before the stop as well as after it (the same as the hub's own restart): whatever wakes the job again

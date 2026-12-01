@@ -1068,7 +1068,7 @@ channels rename <channel> <new-name>
 channels icon <channel> <text>
 channels describe <name> [--set <text> | --set -]
 channels chat <channel>
-channels start <channel> [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file | json>] [--claude-arg <arg>]... [--wake-on <on>] <brief | ->
+channels start <channel> [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file | json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] <brief | ->
 channels start <channel> --cloud --repo <project> [--name <name>] [--wake-on <on>] <brief | ->
 channels start <channel> --harness codex [--empty] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--wake-on <on>] <brief | ->
 channels harness <channel> [--tasks claude|codex] [--chat claude|codex]
@@ -1119,6 +1119,13 @@ it wakes for a message, moves into a hidden terminal, or restarts on a Refresh:
 - `--claude-arg <arg>` passes any other `claude` flag, one word each time: `--claude-arg --effort --claude-arg high`,
   or `--claude-arg=--effort=high`. Flags channels sets itself (`--model`, `--permission-mode`, `--settings`,
   `--resume`, `--mcp-config` and the like) are refused, naming what to use instead.
+- `--no-remote-control` starts the task without Remote Control, even when it is on for channels: it isn't on
+  claude.ai, and messages, approvals and notices still reach it through its channel.
+
+A task asked to run in Claude Code's [Code Mode](https://code.claude.com/docs/en/code-mode)
+(`--env CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`) runs in it: Code Mode can't run with Remote Control or as a background
+session, so such a task always runs in a hidden terminal of its own, without Remote Control, and keeps both on every
+resume, Refresh and move. `channels start` and `channels read` say it isn't on claude.ai, and why.
 
 `channels read` shows what a task was started with. A Codex task takes `--env` only: it is set for the commands
 Codex runs for the task (`shell_environment_policy.set`). `channels chat

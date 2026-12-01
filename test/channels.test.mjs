@@ -1783,6 +1783,45 @@ test('Remote Control on: start passes --remote-control with the task\'s name; se
   assert.match(ok(['send', OLD, 'Green.'], '', RC), /The copy isn't on claude\.ai unless Remote Control is on for all sessions in Claude Code's own settings/);
 });
 
+// Issue #87: Code Mode can't run with Remote Control or as a background session. A task asked to run in it starts in
+// a hidden terminal without --remote-control (even where tasks are background sessions and Remote Control is on), and
+// keeps that on every restart; start, read and link say why it isn't on claude.ai. --no-remote-control does the same
+// for any task, which otherwise runs where tasks run.
+test('a Code Mode task runs in a hidden terminal without Remote Control; --no-remote-control leaves it out for any task', (t) => {
+  const { home, ok, run, lines, store } = setup(t);
+  t.after(() => { for (const pid of (existsSync(join(home, 'term-pids')) ? readFileSync(join(home, 'term-pids'), 'utf8') : '').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } } });
+  writeFileSync(join(home, 'hc-screen-warning'), ' WARNING: Loading development channels\n ❯ 1. I am using this for local development\n   2. Exit\n');
+  ok(['create', 'design']);
+  const out = ok(['start', 'design', '--env', 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1', '--model', 'opus', 'Refactor', 'it'], '', RC);
+  assert.match(out, /Not on claude\.ai: Code Mode can't run with Remote Control/);
+  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === '--bg'), [], 'never a background session');
+  const task = store().channels[0].tasks[0];
+  assert.equal(task.terminal, `task-${task.session_id.replace(/-/g, '').slice(0, 12)}`);
+  assert.deepEqual(task.launch, { mode: 'auto', model: 'opus', env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' }, remote: false });
+  const a = lines('hc-runs.jsonl')[0].args;
+  const claudeArgs = a.slice(a.indexOf(join(home, 'bin', 'claude')) + 1);
+  assert.equal(claudeArgs.includes('--remote-control'), false);
+  assert.equal(JSON.parse(claudeArgs[claudeArgs.indexOf('--settings') + 1]).env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE, '1');
+  // read says why it isn't on claude.ai; link refuses with the same reason.
+  const said = ok(['read', task.session_id], '', RC);
+  assert.match(said, /Started with env CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1;/);
+  assert.match(said, /Not on claude\.ai: Code Mode can't run with Remote Control/);
+  assert.match(JSON.parse(ok(['read', task.session_id, '--json'], '', RC)).summary.not_on_claude_ai, /Code Mode/);
+  assert.match(run(['link', task.session_id], '', RC).stderr, /has no claude\.ai link\. Not on claude\.ai: Code Mode/);
+
+  // --no-remote-control on a plain task: a background session (as tasks run here) without the flag, kept and said.
+  const plain = ok(['start', 'design', '--no-remote-control', 'Plain', 'one'], '', RC);
+  assert.match(plain, /Not on claude\.ai: it was started with --no-remote-control/);
+  const call = lines('claude-calls.jsonl').filter((c) => c.args[0] === '--bg').at(-1);
+  assert.equal(call.args.includes('--remote-control'), false);
+  assert.deepEqual(store().channels[0].tasks[1].launch, { mode: 'auto', model: null, remote: false });
+  assert.doesNotMatch(ok(['read', store().channels[0].tasks[1].session_id], '', RC), /Started with/);
+  // A task without it still gets Remote Control.
+  ok(['start', 'design', 'With', 'it'], '', RC);
+  assert.ok(lines('claude-calls.jsonl').filter((c) => c.args[0] === '--bg').at(-1).args.includes('--remote-control'));
+  assert.match(run(['start', 'design', '--cloud', '--no-remote-control', 'x'], '', RC).stderr, /--no-remote-control are for a task on this Mac|cloud/);
+});
+
 test('Remote Control on: the chat gets remoteControlAtStartup in its own settings and a claude.ai name with the machine', async (t) => {
   const { ok, run, list, lines } = setup(t);
   ok(['create', 'design']);

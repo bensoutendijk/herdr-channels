@@ -8,8 +8,8 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from '../bin/harness/index.mjs';
-import { terminalArgs } from '../bin/harness/claude-terminal.mjs';
-import { mergeSettings, withOwn, withSettings } from '../bin/harness/claude.mjs';
+import { startupPrompt, terminalArgs } from '../bin/harness/claude-terminal.mjs';
+import { bgOptions, codeMode, launchOf, mergeSettings, remoteFor, remoteOffWhy, withOwn, withSettings } from '../bin/harness/claude.mjs';
 import claude, { holders, procStarts, promptDraft, readLive, sessionState, standingOf, stateOf, turnEnded, turnStartedSince } from '../bin/harness/claude.mjs';
 
 const SHAPE = ['installed', 'start', 'scan', 'look', 'startedSince', 'withLast', 'row', 'find', 'read', 'send', 'rename'];
@@ -304,4 +304,42 @@ test('a copy\'s empty flags get the task\'s own back; flags that have them stay 
   const full = ['-n', 'T', '--permission-mode', 'default', '--effort', 'low', '--model=opus'];
   assert.deepEqual(withOwn(full, launch), full);
   assert.deepEqual(withOwn(['-n', 'T'], null), ['-n', 'T']);
+});
+
+// Issue #87: Code Mode (its env variable, from --env or --settings) turns Remote Control off for the task, as
+// --no-remote-control (launch.remote false) does, on every start and restart.
+test('Code Mode and --no-remote-control keep a task off Remote Control', () => {
+  const was = process.env.CHANNELS_REMOTE_CONTROL;
+  process.env.CHANNELS_REMOTE_CONTROL = '1';
+  try {
+    for (const v of ['1', 'true', 'yes']) assert.equal(codeMode({ env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: v } }), true, v);
+    for (const v of ['0', '', 'false', 'off']) assert.equal(codeMode({ env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: v } }), false, v);
+    assert.equal(codeMode({ settings: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' } } }), true, 'from --settings too');
+    assert.equal(codeMode(null), false);
+    assert.equal(remoteOffWhy({ env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' } }), 'code-mode');
+    assert.equal(remoteOffWhy({ remote: false }), 'asked');
+    assert.equal(remoteFor({ mode: 'auto' }), true);
+    assert.equal(remoteFor({ remote: false }), false);
+    const deps = { home: mkdtempSync(join(tmpdir(), 'rc-')), bin: null, feedApproved: () => false };
+    assert.equal(bgOptions(deps, { mode: 'auto' })[0], '--remote-control');
+    assert.equal(bgOptions(deps, { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' } }).includes('--remote-control'), false);
+    assert.equal(terminalArgs({ dir: '/x', sessionId: 's', name: 'n', remote: remoteFor({ remote: false }) }).includes('--remote-control'), false);
+  } finally { process.env.CHANNELS_REMOTE_CONTROL = was ?? ''; }
+});
+
+test('a background Code Mode task is behind on where it runs, even where tasks are background sessions', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'cm-'));
+  mkdirSync(join(home, '.claude', 'jobs', 'j1'), { recursive: true });
+  writeFileSync(join(home, '.claude', 'jobs', 'j1', 'state.json'), JSON.stringify({ sessionId: 's1', respawnFlags: ['--settings', '{}'] }));
+  const deps = { home, hc: '/bin/true', taskMode: 'bg', bin: null, feedApproved: () => true };
+  const cm = await launchOf({ deps, dir: home, task: { session_id: 's1', job: 'j1', launch: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' } } }, live: null });
+  assert.equal(cm.want, 'terminal');
+  const plain = await launchOf({ deps, dir: home, task: { session_id: 's1', job: 'j1', launch: { mode: 'auto' } }, live: null });
+  assert.notEqual(plain.want, 'terminal');
+});
+
+test('Code Mode\'s first-time question is answered with "Yes, turn on Code Mode"', () => {
+  const screen = '  Code Mode (experimental)\n\n  ❯ No, start without it\n    Yes, turn on Code Mode\n\n  Enter to confirm · Esc to start without it\n';
+  assert.deepEqual(startupPrompt(screen), { what: 'code-mode', keys: ['down', 'enter'] });
+  assert.deepEqual(startupPrompt(screen.replace('❯ No', '  No').replace('    Yes', '  ❯ Yes')), { what: 'code-mode', keys: ['enter'] });
 });
