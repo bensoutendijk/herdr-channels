@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.7.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.7.0...v2.7.1) (2026-12-01)
+
+### Bug Fixes
+
+* Every message to a task goes through its channel, and a send to an older task no longer fails or copies ([#83](https://github.com/bensoutendijk/herdr-channels/issues/83)) ([8b31cf3](https://github.com/bensoutendijk/herdr-channels/commit/8b31cf3e8e1c5ee8a5cc56599d253a10b3ca4221))
+
 ## [2.7.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.6.0...v2.7.0) (2026-11-30)
 
 ### Features
