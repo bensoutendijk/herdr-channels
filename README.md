@@ -350,7 +350,7 @@ next to **Channels** at the top of the sidebar and pick **Refresh all chats and 
 its turn ends, a chat with a draft once its prompt is empty. The sidebar shows Refreshing… and then
 what it did.
 
-<img src="docs/refresh-all-menu.png" width="400" alt="The ··· next to Channels at the top of the sidebar, open on its one item: a circular arrow and Refresh all chats and tasks">
+<img src="docs/refresh-all-menu.png" width="400" alt="The ··· next to Everything at the top of the sidebar, open on its one item: a circular arrow and Refresh all chats and tasks">
 
 Herdr's command palette (⌘⇧P) lists only Herdr's own commands; a mod can't add to it. For a key
 instead, bind the mod's `refresh-all` command in `~/.config/herdr-app/keys.json` (the mod's name is
@@ -364,6 +364,21 @@ With a store on another machine, the menu item and the key work only when that m
 lists the `refresh-all` feature.
 
 ## Usage
+
+- **Everything.** The top of the sidebar, above the channels: one chat across all of them, and one
+  tasks panel for every channel's tasks. Its chat sees every channel (`channels list`, `channels read`
+  on any task) and starts work of its own, which reports back to it. Its panel has three tabs:
+  - **Today**: the tasks that need you now, grouped by channel. A task needs you when it asks
+    something (a question, a permission prompt, an approval) or when its turn ended after you last
+    opened it. Each row says the status and the task's own line: what it asks, or how its turn ended.
+  - **All**: every other task, by when it last moved (Today, Yesterday, This week, Earlier), then the
+    resolved ones, folded. A task from a channel says which.
+  - **Scheduled**: every channel's routines, with the schedule in words and the next run.
+
+  A click opens the task in the same panel, as in a channel. Everything can't be renamed, moved or
+  archived. It needs a store whose command has the `everything` feature.
+
+  <img src="docs/everything.png" width="640" alt="Everything selected at the top of the sidebar, its chat in the middle, and its tasks panel on Today: tasks from Everything, website, design and research, each grouped under its channel with Ready for review and the task's own line">
 
 - **Channels.** Create a channel with **New channel** at the bottom of the sidebar. Use a channel's
   `···` menu to rename it, edit its instructions (the description its chat reads at startup), set

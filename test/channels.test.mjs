@@ -1986,6 +1986,9 @@ test('the gate: a turn the user typed in the task, one sent from the panel, and 
   assert.equal((store().channels[0].notices ?? []).length, 1, 'only the first finish');
   // Kept from the chat or not, each turn's end gives the task its one line for the panel.
   assert.deepEqual({ ...store().channels[0].tasks[0].said, at: 'x' }, { kind: 'done', text: 'Blue now.', at: 'x' });
+  // Opening it (`channels seen`) records when, so Everything's Today list knows a later finish is new.
+  ok(['seen', SID]);
+  assert.ok(Date.now() - Date.parse(store().channels[0].tasks[0].seen_at) < 60000, 'seen just now');
 });
 
 test('the gate: a failure or a question in the chat\'s turn wakes the chat without the judge; rules can keep the rest out or tell all', (t) => {

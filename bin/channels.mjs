@@ -477,6 +477,8 @@ function taskRow(t, sessionId, name, remote = null) {
     gate: t.gate ?? null,
     // Its one line for the panel's rows: what it asks, or how its last turn ended, and when (saidOf).
     ...(t.said ? { said: t.said } : {}),
+    // When the user last opened it in the panel (`channels seen`): a finish after that is one they haven't seen.
+    ...(t.seen_at ? { seen_at: t.seen_at } : {}),
     // A Claude Code task that runs in a hidden terminal of its own: that terminal's name (`channels terminal` starts it
     // again when it has stopped). The panel shows that terminal.
     terminal: t.terminal ?? null,
@@ -1197,6 +1199,8 @@ function seen({ dir, ref }) {
     if (!hit) fail(missing);
     const was = Boolean(hit.t.unread);
     hit.t.unread = null;
+    // When the user last opened it: a finish after this is one they haven't seen (Everything's Today list).
+    hit.t.seen_at = new Date().toISOString();
     return { channel: hit.c.name, task: hit.t, was };
   });
 }
