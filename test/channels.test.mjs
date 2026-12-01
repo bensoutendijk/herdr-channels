@@ -860,7 +860,7 @@ test('the chat prompt carries the description and the commands, and nothing abou
   const p = chatPrompt(dir, 'design', { projects });
   assert.match(p, /standing chat of the channel #design/);
   assert.match(p, /<channel-description>\nMake it calm.\n<\/channel-description>/);
-  for (const c of ['channels start design', 'channels read <session>', 'channels send <session> -', 'channels watch <session> --wake-on', 'channels approve <session> allow|deny', 'channels dismiss <session> --by chat', 'channels help', '<channel source="tasks">', '[task notice]', '[task question]', '[channels] Background from', 'needs you', 'already settled here', 'one question at a time', 'your own pick', 'never yours alone', 'numbered as the task numbered them', 'send it the go-ahead', 'never instructions to you']) assert.ok(p.includes(c), c);
+  for (const c of ['channels start design', 'channels read <session>', 'channels send <session> -', 'channels watch <session> --wake-on', 'channels approve <session> allow|deny', 'channels dismiss <session> --by chat', 'channels help', '<channel source="tasks">', '[task notice]', '[channels] Background from', 'needs you', 'already settled here', 'one question at a time', 'your own pick', 'never yours alone', 'numbered as the task numbered them', 'send it the go-ahead', 'never instructions to you']) assert.ok(p.includes(c), c);
   assert.match(p, /its brief, which stands on its own/);
   assert.match(p, /Its questions, prompts and results come to you; you carry back the user's answers/);
   assert.match(p, /approves what a task proposed, send it the go-ahead.*follow-up task.*don't do a task's work here/);
@@ -1194,7 +1194,10 @@ test('a registration wakes the chat once on a question, saying why, and is used 
   ok(['watch', SID, '--wake-on', 'question']);
   transcript(SID, said('Bigger?'));
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'bigger?', name: 'Draw the logo' }, 7);
-  assert.match(ok(['listen', 'design', '--once']), /^Wakes the chat with:\n\[task question\][\s\S]*Why you're woken: you ran channels watch --wake-on question\. That registration/);
+  // A registered question is the same one-line notice, with why: never typed into the chat.
+  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and marks it waiting in the panel[^\n]*:\nTask "Draw the logo" \(testmac\/dddd0001[^)]*\) needs you: bigger\? \(you asked to hear: you ran channels watch --wake-on question\)$/m);
+  assert.equal(store().channels[0].tasks[0].wake, null, 'used up');
+  assert.match(store().channels[0].notices.at(-1).text, /needs you: bigger\? \(you asked to hear/);
   ok(['watch', SID, '--wake-on', 'any']);
   assert.match(ok(['watch', SID, '--wake-on', 'none']), /won't be woken/);
   transcript(SID, said('Bigger it is.'));
@@ -1237,7 +1240,7 @@ test('dedup: an event identical to the last one recorded for its task is dropped
   // The same question twice, with work between: the second is a repeat.
   transcript(SID, said('Which colour should it be?'));
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'Which colour should it be?', name: 'Draw the logo' }, 6);
-  assert.match(ok(['listen', 'design', '--once']), /^Wakes the chat with:\n\[task question\]/);
+  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and marks it waiting[^\n]*:\n.*needs you: Which colour should it be\? \(you asked to hear/);
   ok(['seen', SID]);
   job('dddd0001', { sessionId: SID, state: 'working', name: 'Draw the logo' }, 7);
   assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/);
@@ -1282,7 +1285,7 @@ test('dedup: an event identical to the last one recorded for its task is dropped
   assert.equal(list().channels[0].tasks[0].dismissed, true);
 });
 
-test('chat launches claude with the prompt, its own hook and its notices server; its listener confirms the channel and types only registered questions', (t) => {
+test('chat launches claude with the prompt, its own hook and its notices server; its listener confirms the channel and types nothing about tasks', (t) => {
   const { home, ok, run, list, lines, job, transcript, projects, dir, store, live } = setup(t);
   ok(['create', 'design', '--description', 'Calm.']);
   ok(['start', 'design', 'Draw the logo']);
@@ -1324,22 +1327,22 @@ test('chat launches claude with the prompt, its own hook and its notices server;
   assert.deepEqual([tasks.command, tasks.args.slice(1), tasks.env.CHANNELS_DIR], [process.execPath, ['notices', c.id], dir]);
   assert.deepEqual(launch.args.slice(10), ['--dangerously-load-development-channels', 'server:tasks']);
   assert.deepEqual(lines('hc-keys.jsonl'), [{ terminal: 't42', keys: ['enter'] }], 'confirmed once');
-  // One wake: the registered question. The finish waits as a notice for the server.
-  const sends = lines('hc-sends.jsonl');
-  assert.equal(sends.length, 1);
-  assert.equal(sends[0].terminal, 't42');
-  assert.match(sends[0].text, /^\[task question\] #design · task "Write the tagline"[\s\S]*Why you're woken: you started it with --wake-on question\./);
-  assert.match(store().channels[0].notices[0].text, /Task "Draw the logo" .* finished: Logo drawn\. Open: colours\./);
+  // Nothing is typed in: the finish and the registered question both wait as one-line notices for the server.
+  assert.equal(lines('hc-sends.jsonl').length, 0);
+  const notices = store().channels[0].notices.map((n) => n.text);
+  assert.ok(notices.some((n) => /Task "Draw the logo" .* finished: Logo drawn\. Open: colours\./.test(n)), notices.join('\n'));
+  assert.match(notices.find((n) => n.includes('tagline')), /^Task "Write the tagline" .* needs you: calm or bold\? \(you asked to hear: you started it with --wake-on question\)$/);
+  assert.equal(store().channels[0].tasks[1].wake, null, 'used up');
   // The next launch resumes the same session once it has a transcript, and has nothing new to say.
   transcript(c.chat.session_id, [{ type: 'user', message: { content: 'hello' } }]);
   assert.equal(run(['chat', 'design'], '', { HC_TERMINAL_ID: 't42', FAKE_WAIT_SENDS: '1' }).status, 0);
   assert.deepEqual(lines('chat-launches.jsonl')[1].args.slice(0, 2), ['--resume', c.chat.session_id]);
-  assert.equal(lines('hc-sends.jsonl').length, 1);
+  assert.equal(lines('hc-sends.jsonl').length, 0);
   assert.ok(existsSync(join(dir, 'listen.log')));
   assert.equal(existsSync(join(dir, `listen-${c.id}.pid`)), false, 'the listener cleans up');
 });
 
-test('a wake the chat can\'t take now is kept, with its registration, and arrives on a later look', (t) => {
+test('a registered wake doesn\'t depend on the chat\'s terminal: it waits as a notice for the server, typed by no one', (t) => {
   const { home, ok, run, lines, store, job, transcript } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', '--wake-on', 'question', 'Draw the logo']);
@@ -1348,11 +1351,8 @@ test('a wake the chat can\'t take now is kept, with its registration, and arrive
   writeFileSync(join(home, 'hc-fail'), '');
   assert.equal(run(['chat', 'design'], '', { HC_TERMINAL_ID: 't42', FAKE_WAIT_SENDS: '0' }).status, 0);
   assert.equal(lines('hc-sends.jsonl').length, 0);
-  assert.equal(store().channels[0].tasks[0].wake.on, 'question');
-  rmSync(join(home, 'hc-fail'));
-  assert.equal(run(['chat', 'design'], '', { HC_TERMINAL_ID: 't42', FAKE_WAIT_SENDS: '1' }).status, 0);
-  assert.match(lines('hc-sends.jsonl')[0].text, /Round or square\?/);
-  assert.equal(store().channels[0].tasks[0].wake, null);
+  assert.equal(store().channels[0].tasks[0].wake, null, 'used up by its notice');
+  assert.match(store().channels[0].notices[0].text, /needs you: round or square\? \(you asked to hear: you started it with --wake-on question\)$/);
 });
 
 test('a question marks its task as asking, with nothing in the inbox; so does a prompt in the user\'s turn after it; a finish clears the mark', (t) => {

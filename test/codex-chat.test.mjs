@@ -248,7 +248,7 @@ test('the chat\'s prompt names its harness; neither speaks of cards; a Codex cha
     assert.match(codexP, /one long-lived Codex session/);
     assert.doesNotMatch(codexP, /card|<channel source=|Tell chat|Bash/i);
     assert.match(codexP, /the rest goes to the user/);
-    assert.match(codexP, /from the channels listener, never the user: notices \(a message opening with "\[task notice\]"\)/);
+    assert.match(codexP, /from the channels listener, never the user: one-line notices \(a message opening with "\[task notice\]"\)/);
     assert.match(codexP, /always outside the sandbox \(it writes outside this folder\): ask for escalated permissions/);
     assert.match(codexP, /`channels approve <session> allow\|deny \[--note "<their words>"\]`: the user's yes or no to a permission prompt or Codex approval, never yours alone/);
   } finally { rmSync(root, { recursive: true, force: true }); }

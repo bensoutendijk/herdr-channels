@@ -40,7 +40,7 @@ explicit lists override it.
 
 | # | If | Then |
 |---|---|---|
-| 1 | A registration matches | Wake |
+| 1 | A registration matches | Wake (the same one-line notice, ending "you asked to hear: …") |
 | 2 | Question, permission prompt or Codex approval the task shows | Notice in the chat's turn (unless you have the task open), answered from the chat; panel only in your own turn |
 | 3 | You typed the turn (no ask before its end) | Quiet |
 | 4 | You had the task open when it ended | Quiet |
