@@ -866,9 +866,12 @@ async function fileCloud({ dir, deps, name, id, title }) {
 }
 
 // The tasks a session ref names in the store: by its session id, the start of one (6 or more characters) or its
-// job. { open, found }: the ones not dismissed, and all of them. More than one open one is refused.
+// job. { open, found }: the ones not dismissed, and all of them. More than one open one is refused. A task filed
+// under another machine (a hub's store keeps its other machines' tasks) is found too: what is done with the record
+// alone (dismiss, seen, viewing, why, move-task) needs no way to reach that machine.
 function filedTasks(store, ref) {
-  const { machine, id } = parseSessionRef(ref);
+  const filed = new Set(store.channels.flatMap((c) => c.tasks.map((t) => `${t.machine ?? ''}`.toLowerCase())));
+  const { machine, id } = parseSessionRef(ref, filed);
   const found = [];
   for (const c of store.channels) {
     for (const t of c.tasks) {
@@ -1133,6 +1136,8 @@ function watch({ dir, ref, on, why }) {
     const { open, missing } = filedTasks(store, ref);
     if (!open.length) fail(missing);
     const { c, t } = open[0];
+    // The listener watches this machine's tasks (and cloud ones), so a wake on another machine would never come.
+    if (t.machine !== LOCAL && !isCloud(t)) fail(`${taskRef(t)} is on ${t.machine}: a wake can be registered on a task on ${LOCAL} only.`);
     t.wake = on === 'none' ? null : registration(on, 'you ran channels watch --wake-on', why);
     return { channel: c.name, task: t };
   });
