@@ -67,6 +67,10 @@ const PANELS = K("panels");
 const rememberPanel = (channel, task) => { if (channel) setShared(PANELS, remember(shared(PANELS), channel, task)); };
 const DEFAULT_ICON = "💬"; // every channel has an icon; this is the one a new channel starts with
 const iconOf = (channel) => channel?.icon || DEFAULT_ICON;
+// Everything (the store's "everything" feature): the built-in channel over all the others, shown above them in the
+// sidebar. Its chat sees every channel; its tasks panel lists every channel's tasks (render_everything).
+const EVERYTHING = "everything";
+const isEverything = (c) => Boolean(c?.everything);
 const FRESH = "New session";
 // Every task is a background session shown through the viewer, viewer.py beside this file: `claude
 // attach` behind a pass-through terminal that notices the moment you leave the session (left
@@ -323,12 +327,21 @@ function syncToast() {
 // The channels in the user's order: the store's own (`position`) once it keeps one, else the order
 // dragged on this computer, with channels it hasn't seen (new ones) at the bottom, oldest first.
 function channels() {
-  const all = shared(DATA)?.channels ?? [];
+  const all = (shared(DATA)?.channels ?? []).filter((c) => !isEverything(c));
   if (all.some((c) => c.position != null)) return [...all].sort((a, b) => (a.position ?? 1e9) - (b.position ?? 1e9));
   const order = shared(ORDER) ?? [];
   const at = (c) => { const i = order.indexOf(c.id ?? c.name); return i === -1 ? 1e9 : i; };
   return [...all].sort((a, b) => at(a) - at(b) || `${a.created_at}`.localeCompare(`${b.created_at}`));
 }
+// Everything's channel: the store's, once its chat has been opened; until then one made up here, which its first
+// `channels chat everything` makes real.
+function everything() {
+  if (!has("everything")) return null;
+  return (shared(DATA)?.channels ?? []).find(isEverything) ?? { id: "ch_everything", name: EVERYTHING, everything: true, tasks: [], routines: [] };
+}
+// Every channel a task can be in: Everything first, then the channels in the sidebar's order.
+const everyChannel = () => { const e = everything(); return e ? [e, ...channels()] : channels(); };
+
 // What a channel has waiting for you, for its row in the sidebar (backend.js waitingOf). Without `seen` the store
 // never clears a task's unread mark, so only what needs you counts there.
 const waiting = (c) => B.waitingOf(c, { seen: has("seen") });
@@ -420,7 +433,7 @@ const find = (node, id) => (!node ? null : node.id === id ? node : (node.childre
 // that channel is still the selected one (a slow start mustn't pull the panel to another channel).
 // `reveal: false` leaves a hidden panel hidden, as a channel switch does; its prompt takes the
 // keyboard only if the panel is on screen.
-const channelOf = (task) => channels().find((c) => (c.tasks ?? []).some((x) => x.id === task.id)) ?? null;
+const channelOf = (task) => everyChannel().find((c) => (c.tasks ?? []).some((x) => x.id === task.id)) ?? null;
 function showInPanel(task, address, { channel = channelOf(task) ?? current(), reveal = true } = {}) {
   rememberPanel(channel, task);
   if (keyOf(channel) !== keyOf(current())) return;
@@ -528,7 +541,7 @@ async function openOther(task, where) {
 // outlives the menu. Claude Code: `claude --bg` with no prompt, opened, then filed (as the panel's + does with only
 // Claude Code). Codex: an empty thread in Codex's service, filed, then opened, so you type its first message there.
 async function freshSession(channel, harness) {
-  const where = { channel: channels().find((c) => c.name === channel) ?? { name: channel } };
+  const where = { channel: everyChannel().find((c) => c.name === channel) ?? { name: channel } };
   if (harness === "claude" && !has("task-terminal")) {
     const out = await store(`cd "$1" && claude --bg${remoteOn() ? " --remote-control" : ""} 2>&1`, [PROJECTS], 60000);
     const job = out.match(/claude attach (\S+)/)?.[1] ?? null;
@@ -759,8 +772,10 @@ function chatShown(c) {
 
 // The selected channel: the one clicked last, else the one whose task is on screen, else the first.
 function current() {
+  const e = everything();
+  if (e && shared(CURRENT) === EVERYTHING) return e;
   const all = channels();
-  return all.find((c) => c.name === shared(CURRENT)) ?? all.find((c) => liveTasks(c).some(isShown)) ?? all[0] ?? null;
+  return all.find((c) => c.name === shared(CURRENT)) ?? all.find((c) => liveTasks(c).some(isShown)) ?? all[0] ?? e ?? null;
 }
 
 const ask = (dialog, channel, width, height) => openOverlay({ mod: MOD, kind: "dialog", width, height, props: { dialog, channel } });
@@ -768,7 +783,7 @@ const DIALOGS = { new: [520, 250], rename: [460, 220], instructions: [620, 470],
 const openDialog = (dialog, channel) => ask(dialog, channel, ...DIALOGS[dialog]);
 // A task's menu (Rename, Move to channel…, Open on claude.ai when it has a link, Resolve) opens at the pointer; its
 // Rename dialog looks like a channel's.
-const findTask = (id) => channels().flatMap((c) => c.tasks ?? []).find((x) => x.id === id) ?? null;
+const findTask = (id) => everyChannel().flatMap((c) => c.tasks ?? []).find((x) => x.id === id) ?? null;
 // The open channels a task can move to: every one but its own (`channels move-task`, which keeps its record whole).
 const moveTargets = (task) => (task && has("move-task") ? channels().filter((c) => !c.archived_at && !(c.tasks ?? []).some((x) => x.id === task.id)) : []);
 const canMove = (task) => moveTargets(task).length > 0;
@@ -1228,11 +1243,12 @@ export default class Channels extends View {
     if (drag) rows.push(...rows.splice(drag.from, 1));
 
     return v_flex().size_full().bg(t.chrome).text_color(t.foreground)
-      .child(h_flex().px(18).pt(8).pb(8).gap(10).items_center()
+      .when(Boolean(everything()), (el) => el.child(this.everythingRow(t, here)))
+      .when(!everything(), (el) => el.child(h_flex().px(18).pt(8).pb(8).gap(10).items_center()
         .child(svg(ICON("layers")).size(16).flex_none().text_color(t.accent))
         .child(div().flex_1().text_size(14).font_medium().child("Channels"))
         // The sidebar's own menu: what acts on every channel at once.
-        .when(has("refresh-all"), (el) => el.child(this.tool("side-more", "···", () => openOverlay({ mod: MOD, kind: "popup", width: has("refresh-tasks") ? 250 : 200, height: 44, props: { sidemenu: true } }), t))))
+        .when(has("refresh-all"), (el) => el.child(this.tool("side-more", "···", () => openOverlay({ mod: MOD, kind: "popup", width: has("refresh-tasks") ? 250 : 200, height: 44, props: { sidemenu: true } }), t)))))
       .when(Boolean(data?.error), (el) => el.child(div().px(18).py(4).text_size(12).text_color(t.blocked).child(data.error)))
       .when(!data, (el) => el.child(div().px(18).py(4).text_size(12).text_color(t.dim).child("Loading channels…")))
       .when(Boolean(failed) && Date.now() - failed.at < 12000, (el) => el.child(div().px(18).py(4).text_size(12).text_color(t.blocked).child(failed?.message ?? "")))
@@ -1301,7 +1317,12 @@ export default class Channels extends View {
     const t = theme();
     const here = current();
     return h_flex().size_full().px(16).gap(8).items_center().bg(t.background).border_b(1).border_color(t.border).text_color(t.foreground)
-      .when(Boolean(here), (el) => el
+      .when(Boolean(here) && isEverything(here), (el) => el
+        .child(svg(ICON("layers")).size(16).flex_none().text_color(t.accent))
+        .child(div().id("bar-channel").text_size(14).font_medium().cursor_pointer()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => openChannel(here)).child("Everything"))
+        .child(div().text_size(12.5).text_color(t.dim).child("all channels")))
+      .when(Boolean(here) && !isEverything(here), (el) => el
         .child(div().text_size(15).child(iconOf(here)))
         .child(div().id("bar-channel").text_size(14).font_medium().cursor_pointer()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => openChannel(here)).child(here.name)))
@@ -1328,7 +1349,7 @@ export default class Channels extends View {
         const out = await store(`cd "$1" && claude --bg${remoteOn() ? " --remote-control" : ""} 2>&1`, [PROJECTS], 60000);
         task.job = out.match(/claude attach (\S+)/)?.[1] ?? null;
         if (!task.job) throw new Error(out.trim().split("\n").pop() || "claude --bg gave no session");
-        await openTask(task, { channel: channels().find((c) => c.name === channel) ?? { name: channel } });
+        await openTask(task, { channel: everyChannel().find((c) => c.name === channel) ?? { name: channel } });
         await store('channels file "$1" "$2" --name "$3" --folder "$4"', [channel, task.job, FRESH, PROJECTS]);
         this.failed = null;
       } catch (err) {
@@ -1343,9 +1364,11 @@ export default class Channels extends View {
   open(task, cx) {
     this.keys.want = false;
     // Opening a task is seeing its events: its unread dot goes, and the store follows.
-    if (task.unread && has("seen")) submit((all) => eachTask(all, task.id, (x) => { x.unread = null; }), 'channels seen "$1"', [task.id], `mark ${task.name || "the task"} seen`);
+    // With Everything, every opening is recorded (seen_at), so a finish you have looked at leaves its Today list.
+    if ((task.unread || has("everything")) && has("seen")) submit((all) => eachTask(all, task.id, (x) => { x.unread = null; x.seen_at = new Date().toISOString(); }), 'channels seen "$1"', [task.id], `mark ${task.name || "the task"} seen`);
     cx.spawn(async (cx) => {
-      try { await openTask(task); this.failed = null; } catch (err) { this.failed = String(err?.message ?? err); }
+      // From Everything's list, the task opens in Everything's panel, whichever channel holds it.
+      try { await openTask(task, isEverything(current()) ? { channel: current() } : undefined); this.failed = null; } catch (err) { this.failed = String(err?.message ?? err); }
       cx.notify();
     });
   }
@@ -1383,6 +1406,7 @@ export default class Channels extends View {
   render_panel() {
     const t = theme();
     const here = current();
+    if (isEverything(here)) return this.render_everything(t, here);
     // A different channel starts on its Active tab, without the last one's error, and with its
     // rows simply there: only a row that turns up later grows in.
     if (this.shownFor !== here?.name) { this.shownFor = here?.name; this.tab = "active"; this.failed = null; this.known = { channel: here?.name, ids: null }; }
@@ -1493,12 +1517,137 @@ export default class Channels extends View {
             .child(div().text_size(12.5).text_color(t.dim).child(empty[1]))))));
   }
 
+  // ---------- Everything: its row in the sidebar, and its tasks panel across every channel ----------
+
+  // Above the channels: Everything, selected like a channel. A red dot while any channel has a task that needs you.
+  everythingRow(t, here) {
+    const on = isEverything(here) && !inSpace();
+    const needs = everyChannel().reduce((n, c) => n + waiting(c).needs, 0);
+    return h_flex().px(8).pt(8).pb(4).gap(4).items_center()
+      .child(h_flex().id("ch-everything").flex_1().min_w(0).h(36).px(10).gap(10).items_center().rounded(8).cursor_pointer()
+        .when(on, (el) => el.bg(t.selected)).hover((st) => st.bg(on ? t.selected : t.hover))
+        .on_click(() => openChannel(everything()))
+        .child(div().id("ch-everything-icon").relative().flex_none().child(svg(ICON("layers")).size(16).text_color(t.accent))
+          .when(needs > 0, (el) => el.tooltip(needs === 1 ? "A task needs you" : `${needs} tasks need you`)
+            .child(div().absolute().top(-3).right(-4).w(10).h(10).rounded(5).bg(t.blocked).border_2().border_color(on ? t.selected : t.chrome))))
+        .child(div().flex_1().text_size(14).font_medium().child("Everything")))
+      // The sidebar's own menu: what acts on every channel at once.
+      .when(has("refresh-all"), (el) => el.child(this.tool("side-more", "···", () => openOverlay({ mod: MOD, kind: "popup", width: has("refresh-tasks") ? 250 : 200, height: 44, props: { sidemenu: true } }), t)));
+  }
+
+  // Everything's tasks panel. Today: the tasks that need you now (a question, a permission prompt or an approval, or
+  // finished and not seen yet), by channel, Everything's own first. All: every other task, by when it last moved, then
+  // the resolved ones, folded. Scheduled: every channel's routines. A click opens the task here, in this panel.
+  render_everything(t, here) {
+    this.etab ??= "today";
+    this.folded ??= new Set(["resolved"]);
+    const chans = everyChannel().filter((c) => !c.archived_at);
+    // Needs you: it asks (a question, a prompt, an approval), or its turn ended after you last opened it.
+    const unseen = (x) => Boolean(x.unread) || (Boolean(x.said?.at) && x.said.kind !== "question" && x.said.kind !== "prompt" && (!x.seen_at || x.said.at > x.seen_at));
+    const needsYou = (x) => x.standing === "needs" || (x.standing !== "working" && unseen(x) && !isShown(x));
+    const atOf = (x) => x.said?.at ?? x.ended_at ?? x.added_at;
+    const fold = (key) => (_e, cx) => { if (this.folded.has(key)) this.folded.delete(key); else this.folded.add(key); cx.notify(); };
+    const heading = (key, icon, label, count) => h_flex().id(`eh-${key}`).h(36).flex_none().px(16).pt(8).gap(8).items_center().cursor_pointer()
+      .on_click(fold(key))
+      .when(Boolean(icon), (el) => el.child(icon))
+      .child(div().text_size(13).font_medium().text_color(t.muted).child(label))
+      .child(div().text_size(13).text_color(t.dim).child(`· ${count}`))
+      .child(svg(ICON(this.folded.has(key) ? "chevron-right" : "chevron-down")).size(12).text_color(t.dim));
+    const chanIcon = (c) => (isEverything(c) ? svg(ICON("layers")).size(14).flex_none().text_color(t.accent) : div().w(18).flex_none().text_size(14).child(iconOf(c)));
+
+    const body = [];
+    if (this.etab === "today") {
+      for (const c of chans) {
+        const tasks = liveTasks(c).filter(needsYou).sort((a, b) => `${atOf(b)}`.localeCompare(`${atOf(a)}`));
+        if (!tasks.length) continue;
+        const key = `today:${c.id ?? c.name}`;
+        body.push(heading(key, chanIcon(c), isEverything(c) ? "Everything" : c.name, tasks.length));
+        if (!this.folded.has(key)) body.push(...tasks.map((x) => this.erow(t, x, c, false)));
+      }
+    } else if (this.etab === "all") {
+      const rest = chans.flatMap((c) => liveTasks(c).filter((x) => !needsYou(x)).map((x) => [x, c])).sort((a, b) => `${atOf(b[0])}`.localeCompare(`${atOf(a[0])}`));
+      const day = (iso) => { const d = new Date(iso); d.setHours(0, 0, 0, 0); return d.getTime(); };
+      const today = day(new Date().toISOString());
+      const bucket = (iso) => { const n = Math.round((today - day(iso)) / 86400000); return n <= 0 ? "Today" : n === 1 ? "Yesterday" : n < 7 ? "This week" : "Earlier"; };
+      for (const label of ["Today", "Yesterday", "This week", "Earlier"]) {
+        const rows = rest.filter(([x]) => bucket(atOf(x)) === label);
+        if (!rows.length) continue;
+        const key = `all:${label}`;
+        body.push(heading(key, null, label, rows.length));
+        if (!this.folded.has(key)) body.push(...rows.map(([x, c]) => this.erow(t, x, c, true)));
+      }
+      const done = chans.flatMap((c) => doneTasks(c).map((x) => [x, c])).sort((a, b) => `${b[0].dismissed_at}`.localeCompare(`${a[0].dismissed_at}`));
+      if (done.length) {
+        body.push(heading("resolved", null, "Resolved", done.length));
+        if (!this.folded.has("resolved")) body.push(...done.map(([x, c]) => this.erow(t, x, c, true, true)));
+      }
+    } else {
+      for (const c of chans) {
+        const rs = (c.routines ?? []).filter((r) => r.enabled);
+        if (!rs.length) continue;
+        body.push(h_flex().h(36).flex_none().px(16).pt(8).gap(8).items_center().child(chanIcon(c))
+          .child(div().text_size(13).font_medium().text_color(t.muted).child(isEverything(c) ? "Everything" : c.name)).child(div().text_size(13).text_color(t.dim).child(`· ${rs.length}`)));
+        body.push(...rs.map((r) => h_flex().id(`es-${c.id}-${r.id ?? r.name}`).mx(8).px(8).py(8).gap(12).items_center().rounded(8)
+          .when(!isEverything(c) && has("routines"), (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(() => openDialog("routines", c.name)))
+          .child(div().w(28).h(28).flex_none().rounded(8).bg(t.raised).flex().items_center().justify_center().child(svg(ICON("clock")).size(15).text_color(t.muted)))
+          .child(v_flex().flex_1().min_w(0).gap(3)
+            .child(div().truncate().text_size(14).font_medium().child(r.name))
+            .child(div().truncate().text_size(12.5).text_color(t.muted).child(`${r.label ?? r.schedule ?? "Manual"}${r.next_at ? ` · next ${whenText(r.next_at)}` : ""}`)))));
+      }
+    }
+    const empty = { today: ["Nothing needs you", "Questions, prompts and finished work from every channel show here."], all: ["No other tasks", "Tasks from every channel show here."], scheduled: ["No routines on", "A channel's routines show here."] }[this.etab];
+    const pill = (id, label) => div().id(`ep-tab-${id}`).px(12).h(30).flex().items_center().rounded(8).text_size(13.5).cursor_pointer()
+      .text_color(this.etab === id ? t.foreground : t.muted).when(this.etab === id, (el) => el.bg(t.selected))
+      .hover((st) => st.text_color(t.foreground)).on_click((_e, cx) => { this.etab = id; cx.notify(); }).child(label);
+    return div().id("ep-root").size_full().bg(t.background)
+      .child(v_flex().size_full().text_color(t.foreground)
+        .child(h_flex().pl(16).pr(8).h(HEAD).flex_none().gap(4).items_center().border_b(1).border_color(t.border)
+          .child(div().flex_1().min_w(0).truncate().text_size(14).font_medium().child("Tasks in Everything"))
+          .child(this.tool("tp-new", svg(ICON("plus")).size(16), (_e, cx) => this.startFresh(here.name, cx), t))
+          .child(this.tool("tp-close", svg(ICON("x")).size(16), () => run("layout.hide", { id: TASKS_PANEL }), t)))
+        .child(h_flex().px(8).pt(10).pb(4).flex_none().gap(2).child(pill("today", "Today")).child(pill("all", "All")).child(pill("scheduled", "Scheduled")))
+        .when(Boolean(this.failed), (el) => el.child(div().px(16).py(4).text_size(12).text_color(t.blocked).child(this.failed)))
+        .child(div().id("ep-list").flex_1().min_h(0).pb(8).overflow_y_scrollbar()
+          .child(v_flex().w_full().children(body))
+          .when(body.length === 0, (el) => el.child(v_flex().px(16).pt(28).gap(4).items_center()
+            .child(div().text_size(13.5).text_color(t.muted).child(empty[0]))
+            .child(div().text_size(12.5).text_color(t.dim).child(empty[1]))))));
+  }
+
+  // One task in Everything's panel: its mark, name and age, then its status in colour and its one line (what it asks,
+  // or how its turn ended). In All, a task from another channel says which.
+  erow(t, task, c, chip, resolved = false) {
+    const reachable = herdrMachine(task) !== undefined;
+    const kind = resolved ? "resolved" : task.standing === "needs" ? "needs" : task.standing === "working" ? "working" : "ready";
+    const failed = !resolved && task.said?.kind === "failed";
+    const [label, color] = resolved ? ["Resolved", t.dim] : failed ? ["Failed", t.blocked]
+      : { needs: [task.said?.kind === "prompt" ? "Needs your OK" : "Needs input", t.blocked], working: ["Working", t.working], ready: ["Ready for review", t.ansi2] }[kind];
+    const icon = { needs: () => svg(`mods/${MOD}/needs.svg`).size(15).text_color(t.blocked), working: () => svg(ICON("spinner")).size(15).text_color(t.working).spin(900),
+      ready: () => svg(ICON(failed ? "triangle-alert" : "circle-check")).size(15).text_color(failed ? t.blocked : t.ansi2), resolved: () => svg(ICON("check")).size(15).text_color(t.dim) }[kind];
+    const unread = !resolved && Boolean(task.unread) && !isShown(task);
+    const at = resolved ? task.dismissed_at : task.said?.at ?? task.ended_at ?? task.added_at;
+    const text = resolved ? null : task.said?.text ?? null;
+    return h_flex().id(`er-${task.id}`).mx(8).px(8).py(8).gap(12).items_center().rounded(8).flex_none()
+      .when(reachable, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => this.open(task, cx)))
+      .when(menuItems(task) > 0, (el) => el.on_mouse_down("right", () => taskMenu(task)))
+      .child(div().w(28).h(28).flex_none().rounded(8).bg(t.raised).flex().items_center().justify_center().child(icon()))
+      .child(v_flex().flex_1().min_w(0).gap(3)
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(14).font_medium().text_color(reachable ? t.foreground : t.dim).child(task.name || shortId(task)))
+          .when(unread, (el) => el.child(div().w(8).h(8).flex_none().rounded(4).bg(t.accent)))
+          .child(div().flex_none().text_size(12).text_color(t.dim).child(ago(at))))
+        .child(h_flex().gap(6).items_center().text_size(12.5)
+          .child(div().flex_none().text_color(color).child(label))
+          .when(Boolean(text), (el) => el.child(div().flex_none().text_color(t.dim).child("·")).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(text))))
+        .when(chip && Boolean(c) && !isEverything(c), (el) => el.child(div().truncate().text_size(12).text_color(t.dim).child(`${iconOf(c)} ${c.name}`))));
+  }
+
   // ---------- the header over a task open in the panel ----------
 
   render_taskhead() {
     const t = theme();
     const id = shared(TASK);
-    const task = channels().flatMap((c) => c.tasks ?? []).find((x) => x.id === id) ?? null;
+    const task = everyChannel().flatMap((c) => c.tasks ?? []).find((x) => x.id === id) ?? null;
     const base = task?.dismissed ? ["Resolved", t.dim]
       : { needs: ["Needs input", t.blocked], working: ["Working", t.working], ready: ["Ready for review", t.ansi2] }[task?.standing ?? "ready"];
     // Idle with a background command running, or failed, says so (issue #65).
@@ -1515,6 +1664,7 @@ export default class Channels extends View {
           .child(h_flex().gap(8).items_center().text_size(12.5)
             .child(div().text_color(color).child(label))
             .when(isOther(task), (el) => el.child(div().flex_none().text_color(t.dim).child(`${harnessLabel(task.harness)}${task.codex?.sandbox ? ` · ${task.codex.sandbox}` : ""}${task.codex?.mode === "terminal" ? " · in a terminal" : ""}`)))
+            .when(isEverything(current()) && Boolean(task) && !isEverything(channelOf(task)), (el) => el.child(div().flex_none().text_color(t.dim).child(`${iconOf(channelOf(task))} ${channelOf(task)?.name ?? ""}`)))
             .child(this.where(task?.machine ?? storeName(), t))))
         .when(Boolean(remoteLink(task)), (el) => el.child(this.tool("th-remote", svg(ICON("external-link")).size(15), () => { openRemote(task); }, t)))
         .when(canRename(task), (el) => el.child(this.tool("th-rename", svg(ICON("square-pen")).size(15), () => renameTask(task), t)))
