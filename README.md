@@ -1107,8 +1107,8 @@ A catch-up window is a number of minutes or a length such as `15m`, `2h` or `1d`
 minutes or `15m`, `2h` (up to 12 hours), and `0` means a run is done once it is delivered.
 `channels start … --run <run-id>` ties the new task to a routine run (see [Routines](#routines)).
 
-A task's session can be given more than a model and a permission mode, and keeps it on every resume, on a copy
-Claude Code starts in its place, and on a Refresh restart:
+A task's session can be given more than a model and a permission mode, and keeps it whenever it starts again: when
+it wakes for a message, moves into a hidden terminal, or restarts on a Refresh:
 
 - `--env KEY=VALUE` (repeat it for more) sets an environment variable in the session, through its `--settings`
   `env`. Variables set on `channels start` itself don't reach it: a background session starts in Claude Code's
