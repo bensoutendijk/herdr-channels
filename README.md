@@ -676,7 +676,7 @@ Anthropic's default one, so keep the entries it has). If they set `strictKnownMa
 also let in the local `herdr-channels` marketplace that install.mjs registers. Without that, tasks
 run in their own hidden terminals, as above.
 
-![A task opened in the tasks panel: its own Claude Code session, showing messages from the channel's chat and panel as "← channel:" lines, idle and mid-turn](docs/task-terminal.png)
+![A task opened in the tasks panel: its own Claude Code session, showing messages from the channel's chat and panel as plain "← channel: #reviews chat — …" lines, each answered in turn](docs/task-terminal.png)
 
 ## Remote Control
 
