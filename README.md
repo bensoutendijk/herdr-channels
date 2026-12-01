@@ -271,22 +271,23 @@ ETag, so while nothing is new GitHub answers "not modified" with no body. (The R
 every ask, even an unchanged one, against the 60 an hour GitHub allows an IP without an account.)
 
 Updates happen on their own. A new release is installed as soon as the mod sees it, and the chats
-restart on it as soon as each one is free. Everything about it is said in one toast, Herdr's own, at
-the bottom right of the window:
+restart on it as soon as each one is free. What is going on is said in Herdr's own toasts, at the
+bottom right of the window. None of them stays: each goes by itself within seconds, so none sits
+over the chat, and a click on any of them closes it at once.
 
-| The toast says | When |
-| --- | --- |
-| **Updating herdr-channels to X.Y.Z…** Nothing to do. This says when it's done. | from the moment the release is seen until every chat runs it |
-| **herdr-channels updated to X.Y.Z.** Every chat runs it now. | done; it closes by itself after a minute |
-| **Update to X.Y.Z failed.** Why. Click to try again. | the only toast with something to click |
+| The toast says | When | Goes after |
+| --- | --- | --- |
+| **Updating herdr-channels to X.Y.Z…** Nothing to do. You'll get a note when it's done. | the release is seen | 8 s |
+| **herdr-channels updated to X.Y.Z.** Every chat runs it now. | every chat runs it | 10 s |
+| **Update to X.Y.Z failed.** Why. Click to try again. | the update stopped; the only toast with something to click | 20 s |
 
-A chat in the middle of a turn restarts when its turn ends, and the "Updating…" toast stays until
-it has. A chat that can't restart for ten minutes (a draft waits in its prompt) doesn't hold it up:
-the toast then says it is done and names that chat ("#research restarts on it when free"). The
-sidebar's footer shows the version installed.
+A chat in the middle of a turn restarts when its turn ends, and "updated" waits until it has. A
+chat that can't restart for ten minutes (a draft waits in its prompt) doesn't hold it up: the toast
+then names that chat ("#research restarts on it when free"). The sidebar's footer shows the version
+installed.
 
-<img src="docs/toast-updating.png" width="380" alt="Herdr's toast at the bottom right of the window while an update runs: Updating herdr-channels to 2.9.6…, Nothing to do. This says when it's done.">
-<img src="docs/toast-updated.png" width="380" alt="The same toast once every chat runs the new version: herdr-channels updated to 2.9.6, Every chat runs it now.">
+<img src="docs/toast-updating.png" width="380" alt="Herdr's toast at the bottom right of the window as an update starts: Updating herdr-channels to 2.10.2…, Nothing to do. You'll get a note when it's done.">
+<img src="docs/toast-updated.png" width="380" alt="The toast once every chat runs the new version: herdr-channels updated to 2.10.2, Every chat runs it now.">
 
 The same from a terminal:
 

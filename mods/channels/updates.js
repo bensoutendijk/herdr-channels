@@ -62,10 +62,12 @@ export function refreshRow(updates) {
 // The updates toast: the one message about updates, shown with Herdr's own notify() (bottom right of the window),
 // never drawn by this mod. Updates happen on their own: a new release is installed as soon as it is seen, and chats and
 // tasks behind (on herdr-channels, Claude Code or Codex) restart by themselves once they are free (main.js starts
-// both). So the toast only ever says what is going on, and asks for a click only when something went wrong:
+// both). So the toast only ever says what is going on, and asks for a click only when something went wrong. None of
+// them stays: each says its piece and goes within seconds, so none sits over the chat, and a click on any closes it
+// at once (Herdr's toast mod runs the action, if there is one, and dismisses it).
 //
-//   updating    "Updating herdr-channels to X…"   Nothing to do. This says when it's done.   (no action)
-//               (from the moment the release is seen until every chat runs it, for up to WAIT_MS)
+//   updating    "Updating herdr-channels to X…"   Nothing to do. You'll get a note when it's done.   (no action)
+//               (said once, when the release is seen; the update then runs until every chat runs it, up to WAIT_MS)
 //   updated     "herdr-channels updated to X"   Every chat runs it now.                    (closes by itself)
 //   failed      "Update to X failed"   <why>. Click to try again.                           click: channels.update
 //   restarting  "Restarting chats and tasks…"   Each one restarts once its turn ends.        (no action; Refresh all)
@@ -80,20 +82,22 @@ export function refreshRow(updates) {
 // another machine: an update reloads the mod and restarts no chat).
 //
 // Answers null (no toast) or { key, title, body, level, timeout, action }. `key` names the message: the mod posts a
-// new toast only when it changes, so the "Updating…" toast stays put while the chats catch up, and a toast the user
-// closed stays closed.
+// new toast only when it changes, so "Updating…" is said once while the chats catch up, and a toast the user closed
+// stays closed.
 export const DONE_MS = 60000; // how long "Chats restarted" counts as news
 export const NEWS_MS = 15 * 60_000; // how long after an update its "updated" counts as news
 export const WAIT_MS = 10 * 60_000; // how long "Updating…" waits for the chats to restart on the new version
-export const STICKY = 24 * 3600_000; // a toast that stays until it is answered or replaced (Herdr ignores a null timeout)
+export const STICKY = 24 * 3600_000; // a toast that would stay until answered (Herdr ignores a null timeout); none does now
 export const SHORT = 10000; // a toast that only says what happened
-export const DONE = 60000; // "updated": long enough to be seen on coming back to the window
+export const BRIEF = 8000; // "Updating…", "Restarting…": a heads-up; that it is done comes as its own toast
+export const DONE = 10000; // "updated"
+export const FAILED = 20000; // a failure: long enough to read why; it is said again if the next try fails too
 // "chats", or "chats and tasks" where the store restarts tasks too (it lists `updates.tasks`).
 const what = (updates) => (Array.isArray(updates?.tasks) ? "chats and tasks" : "chats");
 const What = (updates) => { const w = what(updates); return `${w[0].toUpperCase()}${w.slice(1)}`; };
-const updating = (to) => ({ key: `updating:${to ?? ""}`, title: `Updating herdr-channels${to ? ` to ${to}` : ""}…`, body: "Nothing to do. This says when it's done.", level: "info", timeout: STICKY, action: null });
+const updating = (to) => ({ key: `updating:${to ?? ""}`, title: `Updating herdr-channels${to ? ` to ${to}` : ""}…`, body: "Nothing to do. You'll get a note when it's done.", level: "info", timeout: BRIEF, action: null });
 export function updateToast({ release = null, updates = null, clicked = false, refreshing = false, refreshed = null, remote = false, now = Date.now() } = {}) {
-  if (refreshing) return { key: "refreshing", title: `Restarting ${what(updates)}…`, body: "Each one restarts once its turn ends. Nothing to do.", level: "info", timeout: STICKY, action: null };
+  if (refreshing) return { key: "refreshing", title: `Restarting ${what(updates)}…`, body: "Each one restarts once its turn ends. Nothing to do.", level: "info", timeout: BRIEF, action: null };
   if (refreshed && now - refreshed.at < DONE_MS) {
     return { key: `refreshed:${refreshed.at}`, title: refreshed.failed ? `Couldn't restart the ${what(updates)}` : `${What(updates)} restarted`, body: refreshed.message ?? "", level: refreshed.failed ? "error" : "success", timeout: SHORT, action: null };
   }
@@ -102,7 +106,7 @@ export function updateToast({ release = null, updates = null, clicked = false, r
   if (clicked || u?.state === "running") return updating(release?.latest ?? u?.to ?? null);
   if (release?.available && u?.state === "failed" && (!u.to || u.to === release.latest)) {
     const why = `${u.message ?? "It stopped before it finished."}`.replace(/\.?\s*$/, ".");
-    return { key: `failed:${u.at}`, title: `Update to ${release.latest} failed`, body: `${why} Click to try again.`, level: "error", timeout: STICKY, action: { name: "channels.update" } };
+    return { key: `failed:${u.at}`, title: `Update to ${release.latest} failed`, body: `${why} Click to try again.`, level: "error", timeout: FAILED, action: { name: "channels.update" } };
   }
   const at = Date.parse(u?.at ?? "");
   if (u?.state === "done" && !release.available && now - at < NEWS_MS) {
