@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.8.3](https://github.com/bensoutendijk/herdr-channels/compare/v2.8.2...v2.8.3) (2026-12-01)
+
+### Bug Fixes
+
+* A Code Mode task runs in Code Mode, in its terminal without Remote Control ([#88](https://github.com/bensoutendijk/herdr-channels/issues/88)) ([b56caf4](https://github.com/bensoutendijk/herdr-channels/commit/b56caf40a21e57b803d9871a8ea765c3674a7388))
+
 ## [2.8.2](https://github.com/bensoutendijk/herdr-channels/compare/v2.8.1...v2.8.2) (2026-12-01)
 
 ### Bug Fixes
