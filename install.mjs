@@ -493,7 +493,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.log(`  layout   ${r.layoutFile}`);
       console.log(`  store    \`${o.command.join(' ')}\` on ${o.on}, which calls this computer ${o.local}`);
       console.log(`  projects ${o.projects} on ${o.on}`);
-      console.log(`  version  ${r.config.version ?? 'none: this clone has no release tag (git fetch --tags)'}; the sidebar offers each new release`);
+      console.log(`  version  ${r.config.version ?? 'none: this clone has no release tag (git fetch --tags)'}; new releases install themselves`);
       console.log(`  chats    The mod reloaded; the chats on ${o.on} keep running.`);
       if (r.selected) console.log(`  The ${r.name} layout is ${r.selected}.`);
       if (!r.found.hc) console.log('\nNot found: hc. Install the herdr app (it brings hc) and run this again.');
@@ -513,7 +513,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`  codex    ${r.codex ? `on: channels start --harness codex runs tasks on Codex${r.codexAt ? '' : ' (codex isn\'t installed yet)'} (--no-codex turns it off)` : `off (--codex turns it on${r.codexAt ? '' : ', once codex is installed'}; see the README, "Codex tasks")`}`);
     if (r.timer) console.log(`  timer    ${r.timer.plist ? `${r.timer.plist}: ` : ''}${r.timer.state}`);
     if (r.feed) console.log(`  feed     ${r.feed.state}`);
-    if (r.refreshed) console.log(`  chats    ${r.refreshed.summary ?? `not refreshed: ${r.refreshed.error}. The updates toast offers it.`}`);
+    if (r.refreshed) console.log(`  chats    ${r.refreshed.summary ?? `not refreshed: ${r.refreshed.error}. They restart on their own once the sidebar sees it.`}`);
     if (missing.length) console.log(`\nNot found: ${missing.join(', ')}. Install ${missing.includes('hc') ? 'the herdr app (it brings hc), ' : ''}${missing.filter((m) => m !== 'hc').join(' and ') || ''} and run this again.`);
     if (!`${process.env.PATH}`.split(delimiter).includes(o.bin)) console.log(`\n${o.bin} isn't on your PATH. Add it to use \`channels\` in a terminal; the mod and chats find it without that.`);
     if (!o.dryRun && o.remote != null && r.remote !== r.was) console.log(`\nRemote Control is now ${r.remote ? 'on' : 'off'} for what channels starts from here. Running chats have restarted with it (or do when their turn ends). Tasks keep what they started with.`);
