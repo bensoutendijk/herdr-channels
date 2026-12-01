@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.10.2](https://github.com/bensoutendijk/herdr-channels/compare/v2.10.1...v2.10.2) (2026-12-01)
+
+### Bug Fixes
+
+* Update toasts close by themselves within seconds, so none sits over the chat ([#97](https://github.com/bensoutendijk/herdr-channels/issues/97)) ([5e7fd79](https://github.com/bensoutendijk/herdr-channels/commit/5e7fd79c5de9ced11d1b943ca4fea7be0bed3fa3))
+
 ## [2.10.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.10.0...v2.10.1) (2026-12-01)
 
 ### Bug Fixes
