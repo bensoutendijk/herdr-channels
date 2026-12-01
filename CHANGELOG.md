@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.8.2](https://github.com/bensoutendijk/herdr-channels/compare/v2.8.1...v2.8.2) (2026-12-01)
+
+### Bug Fixes
+
+* A chat still behind after its restart is restarted once for it, never in a loop ([#86](https://github.com/bensoutendijk/herdr-channels/issues/86)) ([bbd7d8b](https://github.com/bensoutendijk/herdr-channels/commit/bbd7d8b1e28c995426f073bfc7e5237295bac011))
+
 ## [2.8.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.8.0...v2.8.1) (2026-12-01)
 
 ### Bug Fixes
