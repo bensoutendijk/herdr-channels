@@ -1,4 +1,4 @@
-// The restart offer (refreshRow) and the updates toast (updateToast): what they say, from the `updates` that
+// What is behind (refreshRow, restartWanted) and the updates toast (updateToast), from the `updates` that
 // `channels list --json` gives (see "updates" in bin/channels.mjs). Plain functions, so the tests can run them without herdr (main.js posts the toast).
 //
 // updates: { build: { id, label } | null, claude: installed version | null, asked: version a refresh waits on | null,
