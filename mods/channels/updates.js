@@ -91,14 +91,15 @@ export const DONE = 60000; // "updated": long enough to be seen on coming back t
 // "chats", or "chats and tasks" where the store restarts tasks too (it lists `updates.tasks`).
 const what = (updates) => (Array.isArray(updates?.tasks) ? "chats and tasks" : "chats");
 const What = (updates) => { const w = what(updates); return `${w[0].toUpperCase()}${w.slice(1)}`; };
-const updating = (to) => ({ key: "updating", title: `Updating herdr-channels${to ? ` to ${to}` : ""}…`, body: "Nothing to do. This says when it's done.", level: "info", timeout: STICKY, action: null });
+const updating = (to) => ({ key: `updating:${to ?? ""}`, title: `Updating herdr-channels${to ? ` to ${to}` : ""}…`, body: "Nothing to do. This says when it's done.", level: "info", timeout: STICKY, action: null });
 export function updateToast({ release = null, updates = null, clicked = false, refreshing = false, refreshed = null, remote = false, now = Date.now() } = {}) {
   if (refreshing) return { key: "refreshing", title: `Restarting ${what(updates)}…`, body: "Each one restarts once its turn ends. Nothing to do.", level: "info", timeout: STICKY, action: null };
   if (refreshed && now - refreshed.at < DONE_MS) {
     return { key: `refreshed:${refreshed.at}`, title: refreshed.failed ? `Couldn't restart the ${what(updates)}` : `${What(updates)} restarted`, body: refreshed.message ?? "", level: refreshed.failed ? "error" : "success", timeout: SHORT, action: null };
   }
   const u = release?.update ?? null;
-  if (clicked || u?.state === "running") return updating(u?.to ?? release?.latest ?? null);
+  // Running: the release being installed is the latest known (the record names the one before until it has looked).
+  if (clicked || u?.state === "running") return updating(release?.latest ?? u?.to ?? null);
   if (release?.available && u?.state === "failed" && (!u.to || u.to === release.latest)) {
     const why = `${u.message ?? "It stopped before it finished."}`.replace(/\.?\s*$/, ".");
     return { key: `failed:${u.at}`, title: `Update to ${release.latest} failed`, body: `${why} Click to try again.`, level: "error", timeout: STICKY, action: { name: "channels.update" } };
@@ -124,7 +125,9 @@ export function updateToast({ release = null, updates = null, clicked = false, r
 // main.js asks for it on its own, once per `key` (what is behind), and says nothing about it. Answers { key } or null.
 export function restartWanted(updates) {
   if (!refreshRow(updates)?.offer) return null;
-  const key = [...(updates?.chats ?? []).filter((x) => x.behind?.length).map((x) => `${x.channel}=${x.behind.join("+")}`), ...(updates?.tasks ?? []).map((x) => `${x.ref}=${(x.behind ?? []).join("+")}`)].sort().join(",");
+  // What is behind, and on what: a later Claude Code, Codex or build is a new ask even for the same chats.
+  const on = [updates?.claude ?? "", updates?.harnesses?.codex ?? "", updates?.build?.id ?? ""].join("/");
+  const key = `${on}:${[...(updates?.chats ?? []).filter((x) => x.behind?.length).map((x) => `${x.channel}=${x.behind.join("+")}`), ...(updates?.tasks ?? []).map((x) => `${x.ref}=${(x.behind ?? []).join("+")}`)].sort().join(",")}`;
   return { key };
 }
 

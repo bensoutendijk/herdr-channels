@@ -202,14 +202,15 @@ test('the updates toast: one message at a time, never a question unless somethin
   const chat = (channel, behind, state = 'idle') => ({ channel, behind, state, claude: '2.1.4' });
   const updates = (...chats) => ({ build: { id: 'b', label: 'abc1234' }, claude: '2.1.5', asked: null, chats });
   // A release out: the mod installs it at once, so the toast says it is being installed, with nothing to click.
-  const updating = { key: 'updating', title: 'Updating herdr-channels to 1.0.1…', body: "Nothing to do. This says when it's done.", level: 'info', timeout: STICKY, action: null };
+  const updating = { key: 'updating:1.0.1', title: 'Updating herdr-channels to 1.0.1…', body: "Nothing to do. This says when it's done.", level: 'info', timeout: STICKY, action: null };
   assert.deepEqual(updateToast({ release, now }), updating);
   assert.deepEqual(updateToast({ release, clicked: true, now }), updating);
   assert.deepEqual(updateToast({ release: { ...release, update: { state: 'running', to: '1.0.1', at } }, updates: updates(chat('general', ['channels'])), now }), updating);
+  assert.deepEqual(updateToast({ release: { ...release, update: { state: 'running', to: '1.0.0', at } }, now }), updating, 'the record names the release before until the update has looked');
   // Failed: why, and a click tries again. A failure for an older release is stale: the new one is installed.
   assert.deepEqual(updateToast({ release: { ...release, update: { state: 'failed', to: '1.0.1', message: 'The clone has changes not committed. Commit or drop them, then update again.', at } }, now }),
     { key: `failed:${at}`, title: 'Update to 1.0.1 failed', body: 'The clone has changes not committed. Commit or drop them, then update again. Click to try again.', level: 'error', timeout: STICKY, action: upd });
-  assert.equal(updateToast({ release: { ...release, update: { state: 'failed', to: '1.0.0', message: 'old', at } }, now }).key, 'updating');
+  assert.equal(updateToast({ release: { ...release, update: { state: 'failed', to: '1.0.0', message: 'old', at } }, now }).key, 'updating:1.0.1');
   // Installed, a chat still to restart on it (mid-turn): the same "Updating…" toast stays, so nothing changes on screen.
   const done = { ...release, current: '1.0.1', available: false, update: { state: 'done', to: '1.0.1', message: 'Updated to 1.0.1. #design restarts when its turn ends.', at } };
   assert.deepEqual(updateToast({ release: done, updates: updates(chat('design', ['channels'], 'busy'), chat('ops', [])), now }), updating);
@@ -223,7 +224,7 @@ test('the updates toast: one message at a time, never a question unless somethin
   // A newer Claude Code, or a chat behind with no update under way: no toast; the mod restarts them on its own.
   assert.equal(updateToast({ updates: updates(chat('general', ['claude']), chat('ops', ['claude'], 'busy')), now }), null);
   assert.equal(updateToast({ updates: updates(chat('general', ['channels'])), now }), null);
-  assert.equal(updateToast({ release, updates: updates(chat('general', ['claude'])), now }).key, 'updating');
+  assert.equal(updateToast({ release, updates: updates(chat('general', ['claude'])), now }).key, 'updating:1.0.1');
   // Restarting (Refresh all), then what it did.
   assert.deepEqual(updateToast({ release, refreshing: true, now }), { key: 'refreshing', title: 'Restarting chats…', body: 'Each one restarts once its turn ends. Nothing to do.', level: 'info', timeout: STICKY, action: null });
   assert.deepEqual(updateToast({ refreshed: { message: 'Restarted #general.', at: now - 1000 }, now }), { key: `refreshed:${now - 1000}`, title: 'Chats restarted', body: 'Restarted #general.', level: 'success', timeout: SHORT, action: null });
@@ -240,9 +241,11 @@ test('a restart is wanted, without a click, whenever chats or tasks are behind a
   const updates = (chats, more = {}) => ({ build: { id: 'b', label: 'abc1234' }, claude: '2.1.5', asked: null, chats, ...more });
   assert.equal(restartWanted(null), null);
   assert.equal(restartWanted(updates([chat('general', [])])), null);
-  assert.deepEqual(restartWanted(updates([chat('ops', ['claude'], 'busy'), chat('general', ['claude'])])), { key: 'general=claude,ops=claude' });
+  assert.deepEqual(restartWanted(updates([chat('ops', ['claude'], 'busy'), chat('general', ['claude'])])), { key: '2.1.5//b:general=claude,ops=claude' });
+  // The same chats behind a later Claude Code: a new ask.
+  assert.notEqual(restartWanted({ ...updates([chat('general', ['claude'])]), claude: '2.1.6' }).key, restartWanted(updates([chat('general', ['claude'])])).key);
   // Asked already, the chat mid-turn: it restarts after its turn without another ask.
   assert.equal(restartWanted(updates([chat('ops', ['claude'], 'busy')], { asked: '2.1.5' })), null);
   // Tasks behind count too.
-  assert.deepEqual(restartWanted(updates([], { tasks: [{ channel: 'ops', ref: 'studio/s1', behind: ['claude'], state: 'working' }] })), { key: 'studio/s1=claude' });
+  assert.deepEqual(restartWanted(updates([], { tasks: [{ channel: 'ops', ref: 'studio/s1', behind: ['claude'], state: 'working' }] })), { key: '2.1.5//b:studio/s1=claude' });
 });
