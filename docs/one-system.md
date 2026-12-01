@@ -58,9 +58,9 @@ why every feature the hub lacks just disappears from the panel.
 
 ### The rule
 
-- herdr-channels never imports, names or installs anything from the hub. A test checks it: no hub name in
-  `bin/`, `mods/` or `install.mjs` apart from this doc.
-- the hub depends on herdr-channels as a pinned release (a git tag checkout on the home server, the way `channels update` installs
+- herdr-channels never imports, names or installs anything from the hub. `test/install.test.mjs` already refuses
+  the hub's name anywhere in the repo, and `test/backends.test.mjs` checks that no adapter loads without the setting.
+- The hub depends on herdr-channels as a pinned release (a git tag checkout on the home server, the way `channels update` installs
   one), not as copied files. `bin/vendor/` goes away.
 - The work laptop installs herdr-channels alone, with no adapter set, so nothing of the hub is on disk or reachable.
   The hub is never dialled because the core never dials anything. Only an adapter does, and none is loaded.
@@ -69,7 +69,7 @@ why every feature the hub lacks just disappears from the panel.
 
 The core loads one optional module named by `CHANNELS_ADAPTER` (an absolute path to an `.mjs`, written into the wrapper
 by `install.mjs --adapter <path>`). With none, it uses the built-in local backend, which is today's behaviour. The
-module default-exports `createBackend({ dir, machine, log }) → Backend`. Everything is async and returns plain data.
+module default-exports `createBackend({ machine, dir }) → Backend`. Everything is async and returns plain data.
 The core owns every word the user or a chat reads, and the adapter returns facts only.
 
 ```js
@@ -86,10 +86,12 @@ Backend = {
                              //   → { session_id, job }   settings/flags are the core's (styles, prompt hook, feed)
   look(tasks),               // → Map(session_id → { state, asking, turnStartedAt, procStart, title, waiting })
                              //   the same snapshot shape harness.look gives, so the gate and events don't care
-  read(task, { limit }),     // → { state, messages: [...] }
-  deliver(task, event),      // one feed channel event into the task (the core builds the event)
+  read({ machine, id, limit }),        // → { summary, messages, more }, the shape a harness's read gives  [built]
+  deliver({ machine, id, text, by }),  // one message into the task → { delivered_as }                       [built]
   respawn(task, flags),      // restart behind in the same conversation, with the core's flags (refresh-tasks)
   rename(task, name),
+
+  // [built] marks what step 1 shipped (bin/backends/index.mjs checks it). The rest arrive with the adapter, step 3.
   answer(task, promptId, answer),   // a permission prompt / question answered from the chat
 
   // Facts the core shows beside a task when present; never required.
@@ -134,10 +136,11 @@ The work laptop: `node install.mjs` as now. No adapter, its own store, its own c
 Each step is one PR (two where the hub changes too), released, and checked live before the next. The live chats on
 the home server are never refreshed for a test: a throwaway channel is used (`--channel <throwaway>`).
 
-1. **Core: the Backend seam, local only (herdr-channels, `refactor:`).** Add `bin/backends/local.mjs` and route the
-   machine-touching calls in `channels.mjs` through it. Add `CHANNELS_ADAPTER` loading and a test that no adapter is loaded without the setting (the repo already refuses the hub's name anywhere: test/install.test.mjs), and
-   a fake remote backend in the tests. Nothing changes for anyone: the work laptop and the `--on <hub>` panel behave
-   exactly as before. **This is the first step.** It fixes the contract in code before the hub relies on it.
+1. **Core: the Backend seam, local only (herdr-channels, `refactor:`). Done.** `bin/backends/` holds the loader
+   (`CHANNELS_ADAPTER`) and the local backend. `read` and `send` on another machine's task go through the backend,
+   `capabilities` adds its features, and `test/backends.test.mjs` proves the seam with a fake adapter. Without an
+   adapter nothing changes: the work laptop and the `--on <hub>` panel behave exactly as before. A command on a bare
+   id or this machine's tasks never loads an adapter, so a broken one can't stop local work.
 2. **Core: store compatibility (herdr-channels).** Read and write the hub's store as is: `v` key, `machine` field on tasks
    and chat, `codex`, `revived_at`, `judge`, `queue`, `notices`. The core is pointed at a copy of the home server's store in a
    sandbox and `list --json` must match `hub channels list --json`, apart from the new fields.

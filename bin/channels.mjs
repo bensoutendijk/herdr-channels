@@ -89,6 +89,7 @@ import * as claude from './harness/claude.mjs';
 import { alive, cleanEnv, exited, findTranscript, installedClaude, promptDraft, readJson, readLive, readTranscript, remoteOn, remoteUrl, renameJob } from './harness/claude.mjs';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from './harness/index.mjs';
 import { feedApproved, feedServer, jobHasFeed, sendToFeed } from './feed.mjs';
+import { BackendError, loadBackend, otherMachines } from './backends/index.mjs';
 
 // Claude Code's own records, Remote Control's links and renaming a job are the Claude harness's
 // (bin/harness/claude.mjs); they are exported from here too, as they were before there were harnesses.
@@ -124,7 +125,7 @@ const stopWaitMs = () => (Number(process.env.CHANNELS_STOP_WAIT_MS) > 0 ? Number
 export class UsageError extends Error {}
 const fail = (msg) => { throw new UsageError(msg); };
 // A refusal from a harness module (its own error class, named UsageError) counts as one of ours.
-const isUsage = (err) => err instanceof UsageError || err?.name === 'UsageError';
+const isUsage = (err) => err instanceof UsageError || err?.name === 'UsageError' || err instanceof BackendError;
 const oneLine = (s) => `${s ?? ''}`.replace(/\s+/g, ' ').trim();
 const cut = (s, n) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
 
@@ -393,9 +394,10 @@ function cloudDeps(home, projects) {
 
 // ---------- sessions ----------
 
-// "<machine>/2ebb0d50" or a bare id → { machine, id }. The store is this machine's only: another machine's name
-// is refused.
-export function parseSessionRef(raw) {
+// "<machine>/2ebb0d50" or a bare id → { machine, id }. Another machine's name is refused, unless it is one of
+// `others`: the machines the backend reaches (bin/backends/), given by the commands that can reach them. Then the
+// answer says { remote: true }.
+export function parseSessionRef(raw, others = null) {
   const text = `${raw ?? ''}`.trim();
   // A cloud session: cloud/session_…, a bare session_… or cse_…, or its claude.ai/code link. Kept as session_….
   const bare = text.startsWith(`${CLOUD_MACHINE}/`) ? text.slice(CLOUD_MACHINE.length + 1) : text;
@@ -408,9 +410,9 @@ export function parseSessionRef(raw) {
   const machine = i === -1 ? LOCAL : text.slice(0, i).toLowerCase();
   const id = i === -1 ? text : text.slice(i + 1);
   if (!MACHINE.test(machine)) fail(`"${machine}" isn't a machine name.`);
-  if (machine !== LOCAL) fail(`Channels here are this machine's only: "${machine}" isn't ${LOCAL}. Use the session id alone.`);
+  if (machine !== LOCAL && !others?.has(machine)) fail(`Channels here are this machine's only: "${machine}" isn't ${LOCAL}. Use the session id alone.`);
   if (!SESSION.test(id)) fail(`"${id}" isn't a session id.`);
-  return { machine, id };
+  return machine === LOCAL ? { machine, id } : { machine, id, remote: true };
 }
 
 // A session on this machine, from its harness's records (Claude Code's: bin/harness/claude.mjs, find).
@@ -1153,8 +1155,45 @@ async function readCloud({ dir, deps, id }) {
   };
 }
 
+// The run's backend (bin/backends/), loaded on first use, so a command that only touches this machine never loads
+// an adapter. Tests give their own as deps.backend.
+export async function backendOf(deps, dir = null) {
+  deps.backend ??= await loadBackend({ machine: LOCAL, dir });
+  return deps.backend;
+}
+
+// The machines besides this one that a session ref may name: none with the local backend. Only asked when the ref
+// names another machine, so a bare id never loads the backend.
+async function othersFor(deps, dir, ref) {
+  const text = `${ref ?? ''}`.trim();
+  const i = text.indexOf('/');
+  if (i === -1 || text.slice(0, i).toLowerCase() === LOCAL || text.slice(0, i).toLowerCase() === CLOUD_MACHINE) return null;
+  return otherMachines(await backendOf(deps, dir), LOCAL);
+}
+
+// A backend's method for a task on another machine, or a plain refusal when it has none.
+async function remoteCall(deps, dir, r, method, what) {
+  const b = await backendOf(deps, dir);
+  if (typeof b[method] !== 'function') fail(`${r.machine}/${r.id} is on ${r.machine}, and ${b.id} can't ${what} there.`);
+  return b[method].bind(b);
+}
+
+async function readRemote({ dir, deps, r, limit }) {
+  const out = await (await remoteCall(deps, dir, r, 'read', 'read a session'))({ machine: r.machine, id: r.id, limit });
+  if (!out?.summary || !Array.isArray(out.messages)) throw new BackendError(`${(await backendOf(deps, dir)).id}'s read gave no { summary, messages } for ${r.machine}/${r.id}.`);
+  return { ...out, summary: { ...out.summary, machine: r.machine, id: out.summary.id ?? r.id }, more: Boolean(out.more) };
+}
+
+async function sendRemote({ dir, deps, r, text, by }) {
+  const out = await (await remoteCall(deps, dir, r, 'deliver', 'send to a session'))({ machine: r.machine, id: r.id, text, by });
+  const as = `${out?.delivered_as ?? ''}`;
+  if (!as) throw new BackendError(`${(await backendOf(deps, dir)).id}'s deliver didn't say how ${r.machine}/${r.id} took the message.`);
+  return { id: r.id, machine: r.machine, delivered_as: as, job: null, note: `Delivered on ${r.machine} (${as}).` };
+}
+
 async function read({ dir, deps, ref, limit }) {
-  const r = parseSessionRef(ref);
+  const r = parseSessionRef(ref, await othersFor(deps, dir, ref));
+  if (r.remote) return readRemote({ dir, deps, r, limit });
   if (r.machine === CLOUD_MACHINE) return readCloud({ dir, deps, id: r.id });
   const other = otherHarness(dir, ref);
   const out = other ? await other.h.read({ deps, task: other.task, machine: LOCAL, limit }) : await claude.read({ deps, id: terminalTaskOf(dir, r.id)?.task.session_id ?? r.id, machine: LOCAL, limit, terminal: Boolean(terminalTaskOf(dir, r.id)) });
@@ -1256,7 +1295,11 @@ const viaLine = (channel, by) => (by === 'user'
 // dialog, isn't interrupted; one that isn't a background job can't be reached.
 async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   if (!text.trim()) fail('A message needs some text.');
-  const target = parseSessionRef(ref);
+  const target = parseSessionRef(ref, await othersFor(deps, dir, ref));
+  if (target.remote) {
+    if (wake) fail(`--wake-on is for a task on ${LOCAL}: ${target.machine}/${target.id} is on ${target.machine}.`);
+    return sendRemote({ dir, deps, r: target, text, by });
+  }
   if (target.machine === CLOUD_MACHINE) return sendCloud({ dir, deps, id: target.id, text, wake, by });
   const other = otherHarness(dir, ref);
   if (other) return sendOther({ dir, deps, other, text, wake, by });
@@ -3329,7 +3372,9 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       if (pos.length) fail('channels capabilities [--json]');
       // clock: the zone routine times are in, which the Routines dialog names.
       // harnesses: what a task can run on here (the mod offers a choice only when more than one is on and installed).
-      console.log(opts.json ? JSON.stringify({ features: FEATURES, clock: { tz: timeZone() }, harnesses: await harnessList({ dir, deps }) }) : FEATURES.join('\n'));
+      // features: this command's, and the ones its backend adds (none with the local one; bin/backends/).
+      const features = [...new Set([...FEATURES, ...(await backendOf(deps, dir)).features])];
+      console.log(opts.json ? JSON.stringify({ features, clock: { tz: timeZone() }, harnesses: await harnessList({ dir, deps }) }) : features.join('\n'));
       return 0;
     }
     if (sub === 'update') {
