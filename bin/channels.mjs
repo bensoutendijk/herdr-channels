@@ -72,7 +72,7 @@
 // The store is channels.json beside one <name>.md description per channel, in CHANNELS_DIR, else
 // ~/.local/state/herdr-channels. Its channels are in the user's order, which list follows: a new channel goes at
 // the bottom, and move changes the order. Sessions start in CHANNELS_PROJECTS, else ~/projects.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, uptime } from 'node:os';
@@ -1423,6 +1423,39 @@ const viaLine = (channel, by) => (by === 'user'
   ? (channel ? `From the user via #${channel}'s tasks panel: ` : 'From the user via a tasks panel: ')
   : (channel ? `From the user via #${channel}'s chat: ` : 'From the user via a channel chat: '));
 
+// The words a chat passes on, without a speaker label it put before them ("The user:", "<their name>:"): the
+// task is told they are the user's, so a label only repeats that. `names`: what the user is called (userNames).
+export function plainWords(text, names = userNames()) {
+  const who = names.filter(Boolean).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const label = new RegExp(`^\\s*(?:from\\s+)?(?:${who})(?:\\s+(?:says|said|wrote|asks))?\\s*(?::|—|–|-)\\s+(?=\\S)`, 'i');
+  return String(text).replace(label, '');
+}
+
+// What the user may be called in a message: the generic names, the name their Claude account goes by (what a chat
+// calls them), its full name's first word, and the computer account's (its full name on macOS and Linux). Read once.
+let namesCache = null;
+function userNames() {
+  if (namesCache) return namesCache;
+  const found = [];
+  const acct = readJson(join(homedir(), '.claude.json'))?.oauthAccount ?? {};
+  found.push(acct.displayName, String(acct.fullName ?? '').split(/\s+/)[0]);
+  try {
+    const user = process.env.USER || '';
+    const full = process.platform === 'darwin'
+      ? execFileSync('/usr/bin/id', ['-F'], { encoding: 'utf8', timeout: 2000 }).trim()
+      : (readFileSync('/etc/passwd', 'utf8').split('\n').find((l) => l.startsWith(`${user}:`)) || '').split(':')[4]?.split(',')[0] || '';
+    found.push(full.split(/\s+/)[0]);
+  } catch { /* no name */ }
+  const names = found.filter((n) => typeof n === 'string' && /^\p{L}[\p{L}'-]*(?: \p{L}[\p{L}'-]*)?$/u.test(n.trim())).map((n) => n.trim());
+  namesCache = [...new Set(['the user', 'user', 'me', ...names])];
+  return namesCache;
+}
+
+// The line a channel task sees for a message from its channel (Claude Code shows it as "← channel: <line>"): where
+// it came from, then the words. That they are the user's is said once, in the feed's instructions and the event's
+// `from`, so the line names nobody.
+export const relayLine = (via, text) => `${via} — ${text}`;
+
 // A message to a session. A Claude Code task in a channel gets it only through its channel (the feed), as one line
 // in its view, never as a prompt: one in a hidden terminal of its own directly; one still running as a background
 // session without the channel where tasks run in hidden terminals is moved into one first (claude.moveToTerminal);
@@ -1431,6 +1464,7 @@ const viaLine = (channel, by) => (by === 'user'
 // typed into its view while background work it started runs; a copy Claude Code starts instead is reported).
 async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   if (!text.trim()) fail('A message needs some text.');
+  text = plainWords(text);
   const target = parseSessionRef(ref, await othersFor(deps, dir, ref));
   if (target.remote) {
     if (wake) fail(`--wake-on is for a task on ${LOCAL}: ${target.machine}/${target.id} is on ${target.machine}.`);
@@ -1478,7 +1512,7 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
     const up = Boolean(f.live) && !moved;
     const fresh = up ? await freshen({ dir, deps, sessionId: s.session_id }) : false;
     if (!f.live && !moved) await claude.wakeTerminal({ deps, dir, task: term });
-    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, ...(deps.feedWait ? { wait: deps.feedWait } : up && !fresh ? {} : { wait: { pushMs: 30_000, pollMs: 500 } }) });
+    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: relayLine(via, text), meta: { from: 'user', via }, sleep: deps.sleep, ...(deps.feedWait ? { wait: deps.feedWait } : up && !fresh ? {} : { wait: { pushMs: 30_000, pollMs: 500 } }) });
     if (!pushed) fail(`${ref0}'s channel didn't take the message, so it wasn't delivered. Check it with \`channels read ${ref0}\` and send again.`);
     sent = { delivered_as: 'channel_event', job: null, woken: !up && !moved, moved };
   } else if (filed && !(job?.job && approved)) {
@@ -1496,7 +1530,7 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
       const r = await claude.wakeJob({ deps, sid: s.session_id, job: job.job, cwd: s.cwd });
       if (r.did !== 'restarted') fail(`${LOCAL}/${s.session_id} didn't wake to take the message: ${r.why}. Nothing was sent.`);
     };
-    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: `${via} · the user: ${text}`, meta: { from: 'user', via }, sleep: deps.sleep, wake: wakeTask, ...(deps.feedWait ? { wait: deps.feedWait } : f.live && !fresh ? {} : { wait: { pushMs: 60_000, pollMs: 500 } }) });
+    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: relayLine(via, text), meta: { from: 'user', via }, sleep: deps.sleep, wake: wakeTask, ...(deps.feedWait ? { wait: deps.feedWait } : f.live && !fresh ? {} : { wait: { pushMs: 60_000, pollMs: 500 } }) });
     if (!pushed) fail(`${LOCAL}/${s.session_id}'s channel didn't take the message, so it wasn't delivered. Check it with \`channels read ${LOCAL}/${s.session_id}\` and send again.`);
     sent = { delivered_as: 'channel_event', job: job.job, woken: !f.live };
   } else sent = await claude.send({ deps, facts: f, body, machine: LOCAL, stopWaitMs: stopWaitMs() }); // a session in no channel: not a task
@@ -1744,7 +1778,7 @@ export function chatPrompt(dir, name, { projects = projectsDir(), harness = DEFA
     cx ? 'Work through `channels` in your shell, always outside the sandbox (it writes outside this folder): ask for escalated permissions. `channels help` lists every command.'
       : 'Work through `channels` in Bash. `channels help` lists every command.',
     `- \`channels start ${name} [--repo <project>] [--name <short name>] -\`, the brief on stdin: when talk here turns into real work, start a task (${LOCAL}/<session id>) and say so in a line. It sees only its brief, which stands on its own: what to do and why, what is decided, what done looks like. Its questions, prompts and results come to you; you carry back the user's answers.`,
-    `- \`channels list ${name}\`; \`channels read <session>\` (state, messages, a question's options); \`channels send <session> -\` (stdin) reaches a task whose turn is over, or a channel-feed one mid-turn: to a question it is the answer, to a permission prompt a "no, do this instead". When the user approves what a task proposed, send it the go-ahead (or start a follow-up task if it can't take messages); don't do a task's work here beyond a small lookup.`,
+    `- \`channels list ${name}\`; \`channels read <session>\` (state, messages, a question's options); \`channels send <session> -\` (stdin: the user's words alone, unlabelled) reaches a task whose turn is over, or a channel-feed one mid-turn: to a question it is the answer, to a permission prompt a "no, do this instead". When the user approves what a task proposed, send it the go-ahead (or start a follow-up task if it can't take messages); don't do a task's work here beyond a small lookup.`,
     '- `channels approve <session> allow|deny [--note "<their words>"]`: the user\'s yes or no to a permission prompt or Codex approval, never yours alone.',
     '- `channels watch <session> --wake-on question|any [--why <text>]` (or `--wake-on` on start and send): wakes you at its next finish or question, once.',
     `- \`channels notify ${name} [--set -]\`: plain-word rules for what reaches you, to rewrite (keeping what still holds) when the user says what they want to hear; \`channels why <session>\` says why an event did or didn't.`,

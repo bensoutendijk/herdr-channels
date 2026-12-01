@@ -627,7 +627,8 @@ it, and `channels seen <session>` clears a task's dot.
 ### Messages into a task
 
 `channels send` (the chat, or the tasks panel) hands a Claude Code task its message as one line in
-the task's view, `← channel: #design chat · the user: …`, the way task notices reach the chat. It
+the task's view, `← channel: #design chat — …` with the user's words as they said them, the way
+task notices reach the chat. It
 arrives whether the task is idle or in the middle of a turn, and the task isn't stopped; a task that
 has stopped is started again for it (with no prompt), and the line is its first input. A task gets
 messages only this way, never as text typed into it; if the line doesn't get through, `send` says

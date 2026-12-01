@@ -314,7 +314,7 @@ test('with the channel feed approved, start turns it on for the task, and send h
   let r = await send(['Use', 'blue']);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /Sent to testmac\/aaaaaaaa-1111.*a channel event from the user via #design chat, one line in its view\./);
-  assert.deepEqual(pushed.map((m) => [m.content, m.meta]), [['#design chat · the user: Use blue', { from: 'user', via: '#design chat' }]]);
+  assert.deepEqual(pushed.map((m) => [m.content, m.meta]), [['#design chat — Use blue', { from: 'user', via: '#design chat' }]]);
   assert.deepEqual(others(), [], 'neither stopped nor resumed');
 
   // Stopped: woken with no prompt at all (it keeps its own flags, the feed among them), and the feed takes it then.
@@ -323,7 +323,7 @@ test('with the channel feed approved, start turns it on for the task, and send h
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /it had stopped and was woken for it/);
   assert.deepEqual(others().map((c) => c.args), [['--bg', '--resume', OLD]], 'a bare resume: no prompt, no flags, no stop');
-  assert.equal(pushed.at(-1).content, '#design chat · the user: Use green');
+  assert.equal(pushed.at(-1).content, '#design chat — Use green');
 
   // The feed doesn't take it: a plain refusal, and nothing else is tried (no typing, no stop, no resume with it).
   live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
@@ -408,7 +408,7 @@ test('without the plugin approved, a task runs in a hidden terminal with the fee
   assert.equal(r.code, 0, r.err);
   r = await send(['--by', 'user', 'From', 'the', 'panel']);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(pushed, ['#design chat · the user: Use blue', '#design chat · the user: Use green', '#design panel · the user: From the panel']);
+  assert.deepEqual(pushed, ['#design chat — Use blue', '#design chat — Use green', '#design panel — From the panel']);
   assert.deepEqual(lines('hc-sends.jsonl'), [], 'never typed into its view');
   assert.equal(lines('hc-runs.jsonl').length, 1, 'never started again while it runs');
 
@@ -437,7 +437,7 @@ test('without the plugin approved, a task runs in a hidden terminal with the fee
   assert.deepEqual(againArgs.slice(0, 8), ['--resume', sid, '-n', 'Make the header sticky', '--permission-mode', 'auto', '--model', 'opus']);
   assert.ok(!againArgs.includes('--'), 'no prompt: the message comes through the feed');
   assert.ok(againArgs.includes('--dangerously-load-development-channels'));
-  assert.equal(pushed.at(-1), '#design chat · the user: Yes, mobile too');
+  assert.equal(pushed.at(-1), '#design chat — Yes, mobile too');
   assert.equal(lines('hc-keys.jsonl').length, 2, 'its warning was answered again');
   assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args.includes('--resume') || c.args[0] === 'stop'), []);
 
@@ -646,7 +646,7 @@ test('send moves a background task into a hidden terminal with the feed, on the 
   assert.deepEqual(claudeArgs.slice(0, 8), ['--resume', OLD, '-n', 'Fix the total', '--permission-mode', 'auto', '--model', 'opus']);
   assert.ok(claudeArgs.includes('--dangerously-load-development-channels') && !claudeArgs.includes('--'), 'the feed as its channel, no prompt');
   assert.deepEqual(lines('hc-keys.jsonl').map((k) => k.keys), [['enter']], 'its warning was answered');
-  assert.deepEqual(lines('feed-pushed.jsonl'), [{ session: OLD, content: '#design chat · the user: Use blue' }]);
+  assert.deepEqual(lines('feed-pushed.jsonl'), [{ session: OLD, content: '#design chat — Use blue' }]);
   const task = store().channels[0].tasks[0];
   assert.deepEqual([task.terminal, task.launch, task.job, task.moved_from_job], ['task-aaaaaaaa1111', { mode: 'auto', model: 'opus', env: { MY_FLAG: '1' }, args: ['--effort', 'high'] }, null, 'aaaaaaaa']);
   assert.deepEqual(claudeArgs.slice(-2), ['--effort', 'high'], 'its own flags');
@@ -656,7 +656,7 @@ test('send moves a background task into a hidden terminal with the feed, on the 
   // From then on it is a task in its terminal: the next message goes straight through the feed.
   ok(['send', OLD, '--by', 'user', 'And', 'green'], '', extra);
   assert.equal(lines('hc-runs.jsonl').length, 1, 'not started again');
-  assert.deepEqual(lines('feed-pushed.jsonl').at(-1), { session: OLD, content: '#design panel · the user: And green' });
+  assert.deepEqual(lines('feed-pushed.jsonl').at(-1), { session: OLD, content: '#design panel — And green' });
   assert.deepEqual(lines('hc-sends.jsonl'), [], 'never typed in');
 });
 

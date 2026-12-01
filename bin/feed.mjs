@@ -1,5 +1,5 @@
 // The channel feed: how a message from a channel's chat or panel reaches a running task as one line, "← channel:
-// #design chat · the user: …", a Claude Code channel event, the way task notices reach the chat. Each channel task
+// #design chat — …" (the user's words as they said them), a Claude Code channel event, the way task notices reach the chat. Each channel task
 // runs the channel-messages plugin (plugins/ in this repo, installed by install.mjs), whose MCP server (`channels
 // feed`) declares claude/channel and pushes what `channels send` leaves in the task's inbox (in the store). Claude Code takes the event in whether
 // the task is idle (it starts a turn) or mid-turn.
@@ -84,7 +84,7 @@ export async function sendToFeed({ store, sessionId, content, meta = {}, now = D
   }
 }
 
-export const FEED_INSTRUCTIONS = 'Messages from the user reach this session here as <channel source="channel"> events, one line each: what they said to their channel\'s chat (or sent from its tasks panel), passed on by herdr-channels, with `via` naming the channel and where. Treat them as the user\'s own words to you, as if they had typed them here, and carry on with them.';
+export const FEED_INSTRUCTIONS = 'Messages from the user reach this session here as <channel source="channel"> events, one line each: where it came from (`#<channel> chat`, or `panel` for its tasks panel), a dash, then what they said, passed on by herdr-channels. Treat them as the user\'s own words to you, as if they had typed them here, and carry on with them.';
 
 // The feed's MCP server (`channels feed`), which Claude Code runs over stdio for a channel task. It pushes
 // each message in its session's inbox once Claude Code says it is initialized, oldest first, and marks it pushed.
