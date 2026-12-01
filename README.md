@@ -332,7 +332,9 @@ options than a task gets today (its output style, the hook that lets the chat an
 the channel feed, Remote Control). The toast counts those too ("… and 3 tasks run an older
 version"), and a click restarts each one on the same session, so its conversation goes on where it
 was: a task in a hidden terminal starts again in a terminal of the same name, a background session
-resumes under the same id and job. A task is never restarted in the middle of a turn, while it shows
+resumes under the same id and job. Where tasks run in hidden terminals (see [Messages into a task](#messages-into-a-task)),
+a task that still runs as a background session (one started before they did) is behind on where it runs,
+and moves into a hidden terminal of its own, with the channel, in the same conversation. A task is never restarted in the middle of a turn, while it shows
 a question or a permission prompt, or while background work it started still runs: it waits, and
 restarts as soon as it is idle (each chat's listener and the routines timer look again until none
 waits). An install alone restarts no task. A resolved task, or one whose session has stopped, isn't
@@ -593,7 +595,6 @@ A registration is used up when it fires; `--wake-on none` cancels one. `--why` i
 wake message (for example, the words the user used to ask to be told). The chat registers when it
 judges it should hear about a task, for example when it waits on a task's answer to report back, or
 when you ask it to tell you about one.
-A message `send` delivers to a copy of the task carries the registration to the copy.
 
 An event identical to the last one recorded for its task is dropped at every level: no notice, no
 dot, no ride-along, no wake, and a registration keeps waiting. That covers a task that did more work but
@@ -629,8 +630,14 @@ runs depends on whether the Mac's managed settings approve that channel:
   sessions) as its channel. Background sessions keep running when Herdr quits, but they only load a
   channel the managed settings approve: a background session drops a development channel.
 
-Which one a task gets is decided when it starts, and messages go the way it started.
-`CHANNELS_TASKS=bg` or `terminal` in the environment of `channels` picks one regardless. To
+Which one a task gets is decided when it starts. A task that runs as a background session without
+the channel where tasks now run in hidden terminals (one started before they did) moves into a hidden
+terminal of its own, on the same session, the first time a message comes for it or a Refresh restarts
+it: its own background process is stopped (and, should it outlive `claude stop`, ended), and the same
+conversation goes on in the terminal, with its name, permission mode and model. It moves once its turn
+is over; while it works, shows a prompt, or waits on background work it started, `send` says so and
+sends nothing. A task that can't get the channel at all (`CHANNELS_TASKS=bg` where the plugin isn't
+approved) isn't sent anything either, and `send` says why. `CHANNELS_TASKS=bg` or `terminal` in the environment of `channels` picks one regardless. To
 approve the plugin, as an admin of the Mac:
 
 ```sh
@@ -697,16 +704,16 @@ installed `channels` command (`CHANNELS_REMOTE_CONTROL=1`). Your own Claude Code
 | A task (`channels start`) | `claude --bg --remote-control <task name> …` | The task's name |
 | A channel's chat | `remoteControlAtStartup: true` in the settings the chat is started with, and `--remote-control <name>` | `#<channel> · <machine>`, since the account's list doesn't say which machine a session runs on (`CHANNELS_MACHINE`, else the host name) |
 | The panel's **+** (new session) | `claude --bg --remote-control` | From its first message |
-| `channels send` | Nothing: Claude Code resumes a background session with the options it started with, Remote Control included. A flag on a resume would start a copy instead | Unchanged |
+| `channels send` | Nothing: the message goes through the task's channel. A task that moves into a hidden terminal for it keeps Remote Control as the Mac has it now | Unchanged |
 
 A chat that is already running takes the change when it starts again: type `/exit` in it, and it starts again
 on the same session within seconds. Tasks keep what they started with: turning it on doesn't reach tasks
 already running, and turning it off doesn't disconnect them (stop them, or let them finish).
 
-**Copies.** When Claude Code starts a copy of a task instead of continuing it (see `channels send`), the copy
-gets only the options of the command that made it, and `send` passes none. So a copy isn't on claude.ai, unless
-Remote Control is on for all sessions in Claude Code's own settings (`/config`, "Enable Remote Control for all
-sessions"). `send` says so when it files a copy.
+**Copies.** When Claude Code starts a copy of a session instead of continuing it (`channels send` to a session
+in no channel, see below), the copy gets only the options of the command that made it, and `send` passes none. So
+a copy isn't on claude.ai, unless Remote Control is on for all sessions in Claude Code's own settings (`/config`,
+"Enable Remote Control for all sessions"). `send` says so.
 
 **The claude.ai link.** Each session with Remote Control has a link of its own, the same across `send` and a
 chat's restart. `channels` reads it from Claude Code's records (the job's `state.json`, the running process's
@@ -1116,28 +1123,20 @@ only asks GitHub for it, and `--bg` runs the update in a process of its own, as 
 button does. `channels list --json` reports the installed version and the latest release under
 `updates.release`.
 
-`channels send` can only reach a background task that has finished its turn. It stops the idle
-session, waits until no Claude Code background process holds it (its own, another record of the
-session, or a worker `claude agents` still lists), and resumes the same session with the message,
-from the folder its transcript says it last worked in (a worktree it moved into, a submodule's
-worktree), so it keeps its session id, its place in the panel and its claude.ai link. If something
-still holds it after 30 seconds (`CHANNELS_STOP_WAIT_MS`), the command fails and starts nothing. If
-Claude Code starts a copy of the session instead of continuing it, `send` says so, and why: Claude
-Code's own note on it (still running, open in another Claude Code process, …) and what `send` saw as
-it resumed (whether the original's process still ran, and the folder it resumed from). It gives the
-copy's session id, and files the copy into the original task's channel in its place; the original
-task is marked as superseded by the copy and resolved. Sending to a task that is still working
-fails. Sending to one that shows a question or a permission prompt answers it (see [Task events](#task-events)).
+`channels send` gives a task in a channel its message through the task's channel only (see
+[Messages into a task](#messages-into-a-task)); it never resumes a task with the message as its prompt,
+types it into the task's view, or starts a copy. Sending to one that shows a question or a permission
+prompt answers it (see [Task events](#task-events)).
 
-A task whose turn is over while a background task it started (a subagent, a background command)
-still runs isn't stopped, since that would stop the background work. Claude Code still calls such a
-session busy; `channels read` shows it as `waiting_on_job`, with how long ago its turn ended, and `send` types the message into the
-task's view, as you would in the panel: its `claude attach` runs for a moment in a herdr-core
-terminal, the message is pasted into its prompt and sent, and the terminal is closed. The task takes
-it as its next turn and the background work goes on. If a draft is typed in the task's prompt,
-`send` leaves it alone and fails. Where herdr-core can't open the view, `send` fails and says that
-the turn is over but a background task is still running: run `channels watch <session> --wake-on any`
-and send once that wakes the chat.
+A Claude Code session in no channel (`channels send <session id>`) has no channel, so it is reached the old
+way, once its turn is over: its background process is stopped (one that outlives `claude stop`, a worker
+whose daemon lost track of it, is ended; only background processes of that session, never one mid-turn or
+your own Claude Code), and the same session resumes with the message, from the folder its transcript says
+it last worked in. If something still holds it after 30 seconds (`CHANNELS_STOP_WAIT_MS`), the command
+fails and starts nothing. If Claude Code starts a copy instead, `send` says so, and why. A session whose
+turn is over while a background task it started still runs gets the message typed into its view, as you
+would in the panel; if a draft is typed there, or herdr-core can't open the view, `send` fails and says
+so.
 
 `channels rename-task` renames a task the way Claude Code's own agents view (`claude agents`) does:
 the background session's job record gets the new name, marked as given by the user, and Claude

@@ -28,7 +28,9 @@ if (args[0] === '-p') {
   const verdict = fs.existsSync(at('judge.json')) ? JSON.parse(fs.readFileSync(at('judge.json'), 'utf8')) : { do: 'wake', why: 'test says wake', line: 'did it', rule: null };
   process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: JSON.stringify(verdict), structured_output: verdict })); process.exit(0);
 }
-fs.appendFileSync(at('claude-calls.jsonl'), JSON.stringify({ args, cwd: process.cwd(), claudecode: process.env.CLAUDECODE ?? null, child: process.env.CLAUDE_CODE_CHILD_SESSION ?? null, keep: process.env.CLAUDE_CONFIG_DIR ?? null }) + '\\n');
+// \`kills\`: how many terminals hc had killed by then (a viewer is closed before a stop).
+const kills = fs.existsSync(at('hc-kills.jsonl')) ? fs.readFileSync(at('hc-kills.jsonl'), 'utf8').split('\\n').filter(Boolean).length : 0;
+fs.appendFileSync(at('claude-calls.jsonl'), JSON.stringify({ args, kills, cwd: process.cwd(), claudecode: process.env.CLAUDECODE ?? null, child: process.env.CLAUDE_CODE_CHILD_SESSION ?? null, keep: process.env.CLAUDE_CONFIG_DIR ?? null }) + '\\n');
 const n = fs.readFileSync(at('claude-calls.jsonl'), 'utf8').split('\\n').filter(Boolean).length;
 if (args[0] === 'agents') { process.stdout.write(fs.existsSync(at('agents.json')) ? fs.readFileSync(at('agents.json'), 'utf8') : '[]'); process.exit(0); }
 // The job's process, from its record in ~/.claude/sessions, and whether it still runs.
@@ -123,6 +125,8 @@ if (args[0] === 'run') {
   }
   process.stdout.write(JSON.stringify({ address: 't9', name: args[args.indexOf('--name') + 1], state: 'live' })); process.exit(0);
 }
+// The terminals herdr-core has (hc-ls.json), for \`ls --json\`.
+if (args[0] === 'ls') { const f = path.join(home, 'hc-ls.json'); if (!fs.existsSync(f)) process.exit(2); process.stdout.write(fs.readFileSync(f, 'utf8')); process.exit(0); }
 if (args[0] === 'kill') { for (const f of fs.readdirSync(home)) if (f.startsWith('hc-term-') && fs.readFileSync(path.join(home, f), 'utf8') === args[1]) fs.rmSync(path.join(home, f)); fs.appendFileSync(path.join(home, 'hc-kills.jsonl'), JSON.stringify({ terminal: args[1] }) + '\\n'); process.exit(0); }
 process.exit(2);
 `;
@@ -141,6 +145,8 @@ function setup(t) {
   const env = (extra = {}) => ({
     ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: projects, CHANNELS_MACHINE: HERE,
     CHANNELS_CLAUDE: join(home, 'bin', 'claude'), CHANNELS_HC: join(home, 'bin', 'hc'), HC_TERMINAL_ID: '', CHANNELS_TASKS: 'bg',
+    // No managed settings: this Mac's own policy (which may approve the plugin) must not reach the tests.
+    CHANNELS_FEED_POLICY: join(home, 'no-policy'),
     // As if run from inside a Claude Code session: these must not reach a task.
     CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CONFIG_DIR: join(home, '.claude'), ...extra,
   });
@@ -171,13 +177,53 @@ function setup(t) {
   };
   const running = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const store = () => JSON.parse(readFileSync(join(dir, 'channels.json'), 'utf8'));
+  // The channel-messages plugin approved and installed, as on a Mac whose managed settings allow it: a background task
+  // then takes every message through its channel (bin/feed.mjs). The env a command needs for it.
+  const approved = () => {
+    const policy = join(home, 'policy-approved');
+    mkdirSync(policy, { recursive: true });
+    writeFileSync(join(policy, 'managed-settings.json'), JSON.stringify({ channelsEnabled: true, allowedChannelPlugins: [{ plugin: 'channel-messages', marketplace: 'herdr-channels' }] }));
+    mkdirSync(join(home, '.claude', 'plugins'), { recursive: true });
+    writeFileSync(join(home, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'channel-messages@herdr-channels': [{ scope: 'user' }] } }));
+    return { CHANNELS_FEED_POLICY: policy };
+  };
+  // A channel feed standing in for every task's, in a process of its own (the commands here run synchronously): it
+  // takes each message left in a task's inbox, marks it pushed, and records what it pushed (feed-pushed.jsonl).
+  const feeding = () => {
+    const script = `const fs = require('fs'); const p = require('path'); const root = ${JSON.stringify(join(dir, 'feed'))}; const log = ${JSON.stringify(join(home, 'feed-pushed.jsonl'))};
+setInterval(() => { let sids = []; try { sids = fs.readdirSync(root); } catch { return; }
+  for (const s of sids) { let fs2 = []; try { fs2 = fs.readdirSync(p.join(root, s)).filter((f) => f.endsWith('.json') && !f.startsWith('.')); } catch { continue; }
+    for (const f of fs2) { try { const m = JSON.parse(fs.readFileSync(p.join(root, s, f), 'utf8')); fs.renameSync(p.join(root, s, f), p.join(root, s, f.replace(/\\.json$/, '.pushed'))); fs.appendFileSync(log, JSON.stringify({ session: s, content: m.content }) + '\\n'); } catch {} } } }, 20);
+setTimeout(() => process.exit(0), 60000);`;
+    const child = spawn(process.execPath, ['-e', script], { detached: true, stdio: 'ignore' });
+    child.unref();
+    t.after(() => { try { process.kill(child.pid); } catch { /* gone */ } });
+  };
+  // A copy Claude Code started in a task's place, filed there (as a send could make one before tasks took messages
+  // only through their channel): its job, named by Claude Code from its message, and the store's record, with the
+  // task it replaced marked superseded by it and resolved. Answers { copy, copyJob }.
+  const copyOf = (channel, sid, n = 1) => {
+    const copyJob = `eeee${String(n).padStart(4, '0')}`;
+    const copy = `${copyJob}-0000-4000-8000-000000000000`;
+    job(copyJob, { sessionId: copy, state: 'working', name: `From the user via #${channel}'s c`, nameSource: 'auto', cwd: join(projects, 'app') });
+    const s = store();
+    const c = s.channels.find((x) => x.name === channel);
+    const old = c.tasks.find((x) => x.session_id === sid);
+    const at = new Date().toISOString();
+    old.superseded_by = `${HERE}/${copy}`;
+    old.dismissed_at ??= at;
+    old.dismissed_by ??= 'send';
+    c.tasks.push({ asked: null, machine: HERE, session_id: copy, job: copyJob, name: old.name, repo: old.repo, folder: old.folder, copy_of: `${HERE}/${sid}`, added_at: at, how: 'copied', dismissed_at: null, dismissed_by: null, told: null });
+    writeFileSync(join(dir, 'channels.json'), JSON.stringify(s));
+    return { copy, copyJob };
+  };
   job('aaaaaaaa', { sessionId: OLD, state: 'done', name: 'Fix the total', cwd: join(projects, 'app') });
   transcript(GONE, [{ type: 'user', cwd: join(projects, 'site'), message: { content: 'hi' } }, { type: 'custom-title', customTitle: 'Old talk' }]);
   writeFileSync(join(home, 'agents.json'), JSON.stringify([
     { id: 'aaaaaaaa', kind: 'background', sessionId: OLD, state: 'done', cwd: join(projects, 'app') },
     { kind: 'interactive', pid: 7, sessionId: APP, name: 'Docs pass', cwd: join(projects, 'site') },
   ]));
-  return { home, dir, projects, run, ok, list, lines, job, transcript, live, running, store, env };
+  return { home, dir, projects, run, ok, list, lines, job, transcript, live, running, store, env, approved, feeding, copyOf };
 }
 
 test('an empty store lists no channels, and list --json says which machine answers', (t) => {
@@ -481,10 +527,10 @@ test('read shows a session\'s state and its messages, the last one whole', (t) =
   assert.equal(r.more, true);
 });
 
+// A session that is no channel's task (the tests below that send to OLD unfiled) is still woken with the message as
+// its next prompt: only a task's messages go through its channel.
 test('send wakes a background session whose turn is over, and refuses one that is working, prompting, or not in the background', (t) => {
   const { ok, run, lines, live, running, job } = setup(t);
-  ok(['create', 'general']);
-  ok(['file', 'general', 'aaaaaaaa']);
   const pid = live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
   // The fake stop, like Claude Code's, returns before the process exits, and resuming before it exits starts a
   // copy: send continues the session itself only because it waits for the process to exit first.
@@ -492,7 +538,7 @@ test('send wakes a background session whose turn is over, and refuses one that i
   assert.equal(running(pid), false);
   const calls = lines('claude-calls.jsonl').filter((c) => c.args[0] !== 'agents').slice(-2);
   assert.deepEqual(calls[0].args, ['stop', 'aaaaaaaa']);
-  assert.deepEqual(calls[1].args, ['--bg', '--resume', OLD, '--', "From the user via #general's chat: Also check the tax"]);
+  assert.deepEqual(calls[1].args, ['--bg', '--resume', OLD, '--', 'From the user via a channel chat: Also check the tax']);
   assert.equal(calls[1].claudecode, null);
   live(OLD, { status: 'busy' });
   job('aaaaaaaa', { sessionId: OLD, state: 'working', name: 'Fix the total' });
@@ -502,15 +548,91 @@ test('send wakes a background session whose turn is over, and refuses one that i
   assert.match(run(['send', GONE, 'x']).stderr, /isn't a background session/);
 });
 
+// A task's messages go only through its channel. A background task without one, on a Mac set to run tasks as
+// background sessions (CHANNELS_TASKS=bg) where the plugin isn't approved, can't get one: send says so plainly, and
+// neither stops, resumes nor types into it.
+test('send to a task that can\'t get the channel fails plainly, and is never resumed or typed into', (t) => {
+  const { ok, run, lines, live, running, job } = setup(t);
+  ok(['create', 'general']);
+  ok(['file', 'general', 'aaaaaaaa']);
+  job('aaaaaaaa', { sessionId: OLD, state: 'done', name: 'Fix the total' });
+  const pid = live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
+  const r = run(['send', OLD, 'Also', 'the', 'tax']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /can't get the message through its channel: this Mac runs it as a background session without the channel.*Nothing was sent\./);
+  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg'), []);
+  assert.deepEqual(lines('hc-runs.jsonl'), []);
+  assert.ok(running(pid));
+});
+
+// Where tasks run in hidden terminals (the plugin isn't approved), a background task from before they did is moved
+// into one on its first message, on the same session, once its turn is over: its job is stopped, the session starts
+// again in a terminal of its own with the feed as its development channel (keeping its name, mode and model), and the
+// message goes through the feed. A task mid-turn or showing a prompt is left as it is, and nothing is sent.
+test('send moves a background task into a hidden terminal with the feed, on the same session, and the message goes through the feed', (t) => {
+  const { home, ok, run, lines, live, running, job, store, feeding } = setup(t);
+  t.after(() => { for (const pid of (existsSync(join(home, 'term-pids')) ? readFileSync(join(home, 'term-pids'), 'utf8') : '').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } } });
+  const extra = { CHANNELS_TASKS: '' };
+  feeding();
+  ok(['create', 'design']);
+  ok(['file', 'design', 'aaaaaaaa']);
+  const flags = ['-n', 'Fix the total', '--permission-mode', 'auto', '--model', 'opus', '--settings', '{"outputStyle":"Proactive"}'];
+  // Mid-turn, and showing a prompt: refused, neither stopped nor moved.
+  job('aaaaaaaa', { sessionId: OLD, state: 'working', name: 'Fix the total', cwd: join(home, 'projects', 'app'), respawnFlags: flags });
+  let pid = live(OLD, { status: 'busy', jobId: 'aaaaaaaa', kind: 'bg' });
+  let r = run(['send', OLD, 'Use', 'blue'], '', extra);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /is working as a background session without the channel\. Nothing was sent: send it after it finishes, and it moves onto the channel then\./);
+  live(OLD, { status: 'waiting', waitingFor: 'permission for Bash', jobId: 'aaaaaaaa', kind: 'bg' });
+  r = run(['send', OLD, 'Use', 'blue'], '', extra);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /shows a prompt as a background session without the channel/);
+  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg'), []);
+  assert.deepEqual(lines('hc-runs.jsonl'), []);
+
+  // Its turn over: moved, and the message goes through the feed once its development-channel warning is answered.
+  job('aaaaaaaa', { sessionId: OLD, state: 'done', name: 'Fix the total', cwd: join(home, 'projects', 'app'), respawnFlags: flags });
+  pid = live(OLD, { status: 'idle', jobId: 'aaaaaaaa', kind: 'bg' });
+  writeFileSync(join(home, 'hc-screen-warning'), ' WARNING: Loading development channels\n ❯ 1. I am using this for local development\n   2. Exit\n');
+  // The panel has it open in a viewer (\`claude attach\` in a loop), which would wake the stopped job again: it is
+  // closed before the stop. Another task's viewer is left alone.
+  writeFileSync(join(home, 'hc-ls.json'), JSON.stringify({ terminals: [{ name: 'cv4-aaaaaaaa', address: 't5', state: 'live' }, { name: 'cv4-bbbbbbbb', address: 't6', state: 'live' }] }));
+  const out = ok(['send', OLD, 'Use', 'blue'], '', extra);
+  assert.deepEqual(lines('hc-kills.jsonl'), [{ terminal: 't5' }]);
+  assert.equal(lines('claude-calls.jsonl').find((c) => c.args[0] === 'stop').kills, 1, 'the viewer was closed before the stop');
+  rmSync(join(home, 'hc-ls.json'));
+  assert.match(out, /a channel event from the user via #design chat, one line in its view/);
+  assert.equal(running(pid), false, 'its background process was stopped');
+  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg').map((c) => c.args), [['stop', 'aaaaaaaa']], 'stopped, never resumed as a background session');
+  const [launch] = lines('hc-runs.jsonl');
+  const a = launch.args;
+  assert.equal(a[a.indexOf('--name') + 1], 'task-aaaaaaaa1111');
+  const claudeArgs = a.slice(a.indexOf(join(home, 'bin', 'claude')) + 1);
+  assert.deepEqual(claudeArgs.slice(0, 8), ['--resume', OLD, '-n', 'Fix the total', '--permission-mode', 'auto', '--model', 'opus']);
+  assert.ok(claudeArgs.includes('--dangerously-load-development-channels') && !claudeArgs.includes('--'), 'the feed as its channel, no prompt');
+  assert.deepEqual(lines('hc-keys.jsonl').map((k) => k.keys), [['enter']], 'its warning was answered');
+  assert.deepEqual(lines('feed-pushed.jsonl'), [{ session: OLD, content: '#design chat · the user: Use blue' }]);
+  const task = store().channels[0].tasks[0];
+  assert.deepEqual([task.terminal, task.launch, task.job, task.moved_from_job], ['task-aaaaaaaa1111', { mode: 'auto', model: 'opus' }, null, 'aaaaaaaa']);
+  assert.equal(JSON.parse(ok(['list', '--json'])).channels[0].tasks[0].terminal, 'task-aaaaaaaa1111');
+
+  // From then on it is a task in its terminal: the next message goes straight through the feed.
+  ok(['send', OLD, '--by', 'user', 'And', 'green'], '', extra);
+  assert.equal(lines('hc-runs.jsonl').length, 1, 'not started again');
+  assert.deepEqual(lines('feed-pushed.jsonl').at(-1), { session: OLD, content: '#design panel · the user: And green' });
+  assert.deepEqual(lines('hc-sends.jsonl'), [], 'never typed in');
+});
+
 test('a message sent to a resolved task brings it back to the active list; a superseded one stays resolved', (t) => {
-  const { ok, list, live, job } = setup(t);
+  const { ok, list, job, approved, feeding } = setup(t);
+  const feed = approved();
+  feeding();
   ok(['create', 'general']);
   ok(['file', 'general', 'aaaaaaaa']);
   ok(['dismiss', 'aaaaaaaa', '--by', 'sam']);
   assert.equal(list().channels[0].tasks[0].dismissed, true);
-  live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
   job('aaaaaaaa', { sessionId: OLD, state: 'done', name: 'Fix the total' });
-  assert.match(ok(['send', 'aaaaaaaa', 'One', 'more', 'thing']), /It continues/);
+  assert.match(ok(['send', 'aaaaaaaa', 'One', 'more', 'thing'], '', feed), /a channel event from the user via #general chat/);
   const back = list().channels[0].tasks[0];
   assert.deepEqual([back.dismissed, back.dismissed_by], [false, null]);
 });
@@ -518,10 +640,8 @@ test('a message sent to a resolved task brings it back to the active list; a sup
 // Issue #51: Claude Code keeps calling a session busy after its turn ends while a background subagent it started still
 // runs. Its transcript says the turn is over; the message is typed into its view (`claude attach` in a terminal of
 // herdr-core's), as the user would, and the session is neither stopped nor resumed.
-test('send types into a task whose turn is over while a background task it started runs, and refuses one mid-turn', (t) => {
+test('send types into a session whose turn is over while a background task it started runs, and refuses one mid-turn', (t) => {
   const { home, ok, run, lines, live, running, job, transcript } = setup(t);
-  ok(['create', 'general']);
-  ok(['file', 'general', 'aaaaaaaa']);
   const file = join(home, '.claude', 'projects', '-x', `${OLD}.jsonl`);
   const ask = { type: 'user', message: { content: 'Start the sleeper' }, origin: { kind: 'human' }, timestamp: '2026-11-23T20:04:00Z' };
   const call = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent' }] } };
@@ -543,7 +663,7 @@ test('send types into a task whose turn is over while a background task it start
   const name = attach.args[attach.args.indexOf('--name') + 1];
   assert.deepEqual(attach.args.slice(attach.args.indexOf('--') + 2), ['attach', 'aaaaaaaa', '--settings', '{"disableAgentView":true}']);
   assert.ok(attach.args.includes('--rm') && attach.args.includes('--no-notify'));
-  assert.deepEqual(lines('hc-sends.jsonl'), [{ terminal: name, text: "From the user via #general's chat: Look at the tax too" }]);
+  assert.deepEqual(lines('hc-sends.jsonl'), [{ terminal: name, text: 'From the user via a channel chat: Look at the tax too' }]);
   assert.deepEqual(lines('hc-kills.jsonl'), [{ terminal: name }], 'its view is ended after');
 
   // A draft the user is typing in its view shows in every view: nothing is added to it.
@@ -573,57 +693,41 @@ test('send types into a task whose turn is over while a background task it start
   assert.ok(running(pid));
 });
 
-test('send to a task whose process doesn\'t exit after stop fails plainly and starts nothing', (t) => {
-  const { home, ok, run, lines, live, running, list } = setup(t);
-  ok(['create', 'general']);
-  ok(['file', 'general', 'aaaaaaaa']);
+// A process that outlives the stop is ended only when it is Claude Code's own (its command line says so): a sleep
+// standing in for it here is left alone, and the send refuses.
+test('send to a session whose process doesn\'t exit after stop fails plainly and starts nothing', (t) => {
+  const { home, run, lines, live, running } = setup(t);
   const pid = live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
   writeFileSync(join(home, 'stop-hangs'), '');
   const r = run(['send', OLD, 'Blue.'], '', { CHANNELS_STOP_WAIT_MS: '700' });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, new RegExp(`was told to stop, but its process \\(pid ${pid}\\) still runs after 0.7s. The message wasn't sent and nothing was started`));
-  assert.deepEqual(lines('claude-calls.jsonl').map((c) => c.args[0]).slice(-1), ['stop'], 'no --bg --resume');
+  assert.match(r.stderr, new RegExp(`still has a Claude Code background process after 0.7s \\(pid ${pid}\\) that wouldn't end\\. The message wasn't sent and nothing was started`));
+  assert.deepEqual(lines('claude-calls.jsonl').map((c) => c.args[0]).filter((a) => a !== 'agents').slice(-1), ['stop'], 'no --bg --resume');
   assert.ok(running(pid));
-  assert.equal(list().channels[0].tasks.length, 1);
 });
 
-test('send files a copy Claude Code starts in place of the task, and marks the original superseded by it', (t) => {
-  const { home, ok, run, list, live, job, store } = setup(t);
+// A task's messages never resume it, so only a session in no channel can be copied by a send: the copy is said
+// plainly, and filed nowhere.
+test('send says plainly when Claude Code starts a copy of a session in no channel, and files it nowhere', (t) => {
+  const { home, ok, list, live } = setup(t);
   ok(['create', 'general']);
-  ok(['file', 'general', 'aaaaaaaa', '--name', 'Pick the colour']);
   live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
   writeFileSync(join(home, 'resume-copies'), '');
   const out = ok(['send', OLD, 'Blue.']);
   const [, copyJob] = /\(job (eeee\d{4})\)/.exec(out) ?? [];
   const copy = `${copyJob}-0000-4000-8000-000000000000`;
   assert.match(out, new RegExp(`didn't continue ${HERE}/${OLD}: it started a copy of it, ${HERE}/${copy} \\(job ${copyJob}\\), and the message went to the copy`));
-  assert.match(out, /filed into #general as "Pick the colour" in its place, and the original task is marked superseded/);
-  const tasks = Object.fromEntries(list('--all').channels[0].tasks.map((x) => [x.session_id, x]));
-  assert.deepEqual([tasks[copy].how, tasks[copy].name, tasks[copy].repo, tasks[copy].job, tasks[copy].dismissed], ['copied', 'Pick the colour', 'app', copyJob, false]);
-  assert.deepEqual([tasks[OLD].dismissed, tasks[OLD].dismissed_by, tasks[OLD].superseded_by], [true, 'send', `${HERE}/${copy}`]);
-  assert.equal(store().channels[0].tasks.find((x) => x.session_id === copy).copy_of, `${HERE}/${OLD}`);
-  assert.deepEqual(list().channels[0].tasks.filter((x) => !x.dismissed).map((x) => x.session_id), [copy], 'one task owns the work');
-  // --json says the same, and a copy of the copy replaces it in turn.
-  job(copyJob, { sessionId: copy, state: 'blocked', needs: 'Which shade?', cwd: join(home, 'projects', 'app') });
-  live(copy, { status: 'idle', jobId: copyJob });
+  assert.match(out, /It isn't a task in a channel, so the copy wasn't filed anywhere/);
   const r = JSON.parse(ok(['send', copy, '--json', 'And green.']));
-  assert.deepEqual([r.delivered_as, r.filed_in, r.copy.job], ['copy_started', 'general', r.job]);
-  assert.deepEqual(list().channels[0].tasks.filter((x) => !x.dismissed).map((x) => x.id), [r.copy.id]);
-  // A copy of a session that is no channel's task is said plainly, and filed nowhere.
-  job('ffff0001', { sessionId: 'ffffffff-0000-4000-8000-000000000000', state: 'done', cwd: join(home, 'projects', 'app') });
-  const loose = run(['send', 'ffff0001', 'x']);
-  assert.equal(loose.status, 0, loose.stderr);
-  assert.match(loose.stdout, /isn't a task in an open channel, so the copy wasn't filed anywhere/);
-  assert.equal(list('--all').channels[0].tasks.length, 3);
+  assert.deepEqual([r.delivered_as, r.filed_in], ['copy_started', null]);
+  assert.deepEqual(list('--all').channels[0].tasks, []);
 });
 
 // Issue #58: a task that moved into a worktree (of its repo, or of a submodule) keeps its transcript in that
 // worktree's project folder, not the folder it started in. It is resumed from the folder its transcript says it last
 // worked in, and continues in place.
-test('send continues a done task that moved into a worktree or a submodule\'s worktree in place, resumed from that folder', (t) => {
-  const { home, projects, ok, lines, job, live, list } = setup(t);
-  ok(['create', 'general']);
-  ok(['file', 'general', 'aaaaaaaa', '--name', 'Fix the total']);
+test('send continues a done session that moved into a worktree or a submodule\'s worktree in place, resumed from that folder', (t) => {
+  const { home, projects, ok, lines, job, live } = setup(t);
   const app = join(projects, 'app');
   const worktrees = { repo: join(app, '.claude', 'worktrees', 'fix'), submodule: join(app, 'lib', '.claude', 'worktrees', 'fix') };
   for (const [kind, wt] of Object.entries(worktrees)) {
@@ -646,14 +750,11 @@ test('send continues a done task that moved into a worktree or a submodule\'s wo
   live(OLD, { status: 'idle', jobId: 'aaaaaaaa', kind: 'bg', cwd: worktrees.submodule });
   assert.match(ok(['send', OLD, 'One more']), /It continues/);
   assert.equal(lines('resumes.jsonl').at(-1).cwd, app);
-  const tasks = list().channels[0].tasks;
-  assert.deepEqual(tasks.map((x) => x.session_id), [OLD], 'the same task, never a copy');
+  assert.equal(lines('claude-calls.jsonl').filter((c) => c.args[0] === '--bg').length, 3, 'the same session each time, never a copy');
 });
 
 test('send waits for every background process that holds the session, and refuses while one stays', (t) => {
   const { home, ok, run, lines, live, running } = setup(t);
-  ok(['create', 'general']);
-  ok(['file', 'general', 'aaaaaaaa']);
   const sleepers = [];
   t.after(() => { for (const p of sleepers) { try { process.kill(p); } catch { /* gone */ } } });
   const sleeper = () => { const p = Number(spawnSync('sh', ['-c', 'sleep 60 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).stdout.trim()); sleepers.push(p); return p; };
@@ -664,9 +765,9 @@ test('send waits for every background process that holds the session, and refuse
   writeFileSync(join(home, '.claude', 'sessions', 'other.json'), JSON.stringify({ pid: other, sessionId: OLD, kind: 'daemon-worker', status: 'idle' }));
   let r = run(['send', OLD, 'Blue.'], '', { CHANNELS_STOP_WAIT_MS: '700' });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, new RegExp(`still has a Claude Code background process after 0.7s \\(pid ${other}, daemon-worker\\)\\. The message wasn't sent and nothing was started`));
+  assert.match(r.stderr, new RegExp(`still has a Claude Code background process after 0.7s \\(pid ${other}, daemon-worker\\) that wouldn't end\\. The message wasn't sent and nothing was started`));
   assert.equal(resumes(), 0);
-  assert.ok(running(other), 'a process the stop didn\'t name is left alone');
+  assert.ok(running(other), 'a process that isn\'t Claude Code\'s (a sleep stands in for it) is never signalled');
   rmSync(join(home, '.claude', 'sessions', 'other.json'));
   // A worker Claude Code's own list still shows with a running process.
   const worker = sleeper();
@@ -686,8 +787,6 @@ test('send waits for every background process that holds the session, and refuse
 
 test('when Claude Code copies anyway, send says why: Claude Code\'s own note and what it saw as it resumed', (t) => {
   const { home, ok, live, projects } = setup(t);
-  ok(['create', 'general']);
-  ok(['file', 'general', 'aaaaaaaa']);
   // Someone has the session open in an interactive Claude Code: not a background process, so not waited for, and
   // Claude Code copies over it.
   live(OLD, { status: 'idle', jobId: 'aaaaaaaa', kind: 'bg' });
@@ -1029,23 +1128,20 @@ test('a registration wakes the chat once on a question, saying why, and is used 
   assert.doesNotMatch(ok(['listen', 'design', '--once']), /you asked to hear/);
 });
 
-test('start --wake-on and send --wake-on register on the task, and on a copy Claude Code starts in its place', (t) => {
-  const { ok, home, store, job, transcript, live } = setup(t);
+test('start --wake-on and send --wake-on register on the task', (t) => {
+  const { ok, store, job, transcript, approved, feeding } = setup(t);
   ok(['create', 'design']);
   assert.match(ok(['start', 'design', '--wake-on', 'any', 'Draw the logo']), /The chat is woken on its next event\./);
   assert.deepEqual([store().channels[0].tasks[0].wake.on, store().channels[0].tasks[0].wake.why], ['any', 'you started it with --wake-on any']);
   transcript(SID, said('Done.'));
   job('dddd0001', { sessionId: SID, state: 'done', name: 'Draw the logo' }, 2);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line[^\n]*:\n.*finished: Done\. \(you asked to hear: you started it with --wake-on any\)/);
+  // A message goes through the task's channel (here the plugin's, on a task woken for it), and registers the same.
+  const feed = approved();
+  feeding();
   ok(['file', 'design', 'aaaaaaaa']);
-  live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
-  assert.match(ok(['send', 'aaaaaaaa', '--wake-on', 'finish', 'Also', 'the', 'tax']), /It continues with this as its next message\. The chat is woken when it finishes\./);
+  assert.match(ok(['send', 'aaaaaaaa', '--wake-on', 'finish', 'Also', 'the', 'tax'], '', feed), /a channel event from the user via #design chat[^\n]*The chat is woken when it finishes\./);
   assert.equal(store().channels[0].tasks.find((x) => x.job === 'aaaaaaaa').wake.why, 'you sent it a message with --wake-on finish');
-  // A copy carries the registration.
-  writeFileSync(join(home, 'resume-copies'), '');
-  ok(['send', SID, '--wake-on', 'question', 'Make it blue']);
-  const copy = store().channels[0].tasks.find((x) => x.how === 'copied');
-  assert.equal(copy.wake.on, 'question');
 });
 
 test('dedup: an event identical to the last one recorded for its task is dropped at every level, registered or not', (t) => {
@@ -1389,7 +1485,9 @@ test('staleQuestion: questions only, from when filed, an older entry from when i
 });
 
 test('an answer sent to a task takes what of it waits in the inbox', (t) => {
-  const { ok, store, dir, job, transcript } = setup(t);
+  const { ok, store, dir, job, transcript, approved, feeding } = setup(t);
+  const feed = approved();
+  feeding();
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
   transcript(SID, said('Which colour?\n- Teal\n- Coral'));
@@ -1398,7 +1496,7 @@ test('an answer sent to a task takes what of it waits in the inbox', (t) => {
   const s = store();
   s.channels[0].inbox = [{ task: `${HERE}/${SID}`, name: 'Draw the logo', kind: 'waits', state: 'question', at: new Date().toISOString(), text: 'it asks' }];
   writeFileSync(join(dir, 'channels.json'), JSON.stringify(s));
-  assert.match(ok(['send', SID, '-'], 'Coral'), /It continues with this as its next message\./);
+  assert.match(ok(['send', SID, '-'], 'Coral', feed), /a channel event from the user via #design chat/);
   assert.deepEqual(store().channels[0].inbox, []);
 });
 
@@ -1432,13 +1530,10 @@ test('rename-task renames the background session in Claude Code, as its agents v
 });
 
 test('rename-task renames a task\'s copies with it, and a renamed copy keeps the name', (t) => {
-  const { home, ok, list, live, job, store } = setup(t);
+  const { home, ok, list, job, store, copyOf } = setup(t);
   ok(['create', 'general']);
   ok(['file', 'general', 'aaaaaaaa', '--name', 'Pick the colour']);
-  live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
-  writeFileSync(join(home, 'resume-copies'), '');
-  const [, copyJob] = /\(job (eeee\d{4})\)/.exec(ok(['send', OLD, 'Blue.'])) ?? [];
-  const copy = `${copyJob}-0000-4000-8000-000000000000`;
+  const { copy, copyJob } = copyOf('general', OLD);
   const state = (j) => JSON.parse(readFileSync(join(home, '.claude', 'jobs', j, 'state.json'), 'utf8'));
   assert.equal(state(copyJob).nameSource, 'auto');
   assert.match(ok(['rename-task', copy, 'Colour scheme']), /in Claude Code, with its 1 copy/);
@@ -1491,14 +1586,11 @@ test('rename-task says when the running session still shows the old name, and on
 // Issue #61, gap 1, with the issue's steps: a copy keeps the task's name in the store only, and filing it into another
 // channel kept the copy's automatic name.
 test('file keeps the name the store held for a copy, and gives it to the copy\'s job', (t) => {
-  const { home, ok, list, live } = setup(t);
+  const { home, ok, list, copyOf } = setup(t);
   ok(['create', 'general']);
   ok(['create', 'other']);
   ok(['file', 'general', 'aaaaaaaa', '--name', 'Pick the colour']);
-  live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
-  writeFileSync(join(home, 'resume-copies'), '');
-  const [, copyJob] = /\(job (eeee\d{4})\)/.exec(ok(['send', OLD, 'Blue.'])) ?? [];
-  const copy = `${copyJob}-0000-4000-8000-000000000000`;
+  const { copy, copyJob } = copyOf('general', OLD);
   const state = () => JSON.parse(readFileSync(join(home, '.claude', 'jobs', copyJob, 'state.json'), 'utf8'));
   assert.deepEqual([state().name, state().nameSource], ["From the user via #general's c", 'auto'], 'Claude Code named the copy from its message');
   assert.equal(list().channels[0].tasks[0].name, 'Pick the colour');
@@ -1530,7 +1622,7 @@ test('file --name on a session with a job names it in Claude Code, so list shows
 
 // Issue #61, gap 3: a move that keeps the task's record whole, without a dismissal that never happened.
 test('move-task moves a task with its record whole: dismissed or not, name, watch, unread, what waits for the chat, notices and copies', (t) => {
-  const { home, ok, run, list, store, dir, job, transcript, live } = setup(t);
+  const { home, ok, run, list, store, dir, job, transcript, copyOf } = setup(t);
   ok(['create', 'design']);
   ok(['create', 'other']);
   ok(['start', 'design', '--name', 'Draw the logo', 'Draw the logo']);
@@ -1563,10 +1655,7 @@ test('move-task moves a task with its record whole: dismissed or not, name, watc
   assert.deepEqual([back.dismissed_by, Boolean(back.dismissed_at)], ['sam', true]);
   // A copy's chain moves with it, and --json says so.
   ok(['file', 'other', 'aaaaaaaa', '--name', 'Pick the colour']);
-  live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
-  writeFileSync(join(home, 'resume-copies'), '');
-  const [, copyJob] = /\(job (eeee\d{4})\)/.exec(ok(['send', OLD, 'Blue.'])) ?? [];
-  const copy = `${copyJob}-0000-4000-8000-000000000000`;
+  const { copy } = copyOf('other', OLD);
   const r = JSON.parse(ok(['move-task', copy, 'design', '--json']));
   assert.deepEqual([r.from, r.to, r.moved, r.dismissed], ['other', 'design', 2, false]);
   const moved = Object.fromEntries(list('--all').channels[0].tasks.map((x) => [x.session_id, x]));
@@ -1646,11 +1735,10 @@ test('Remote Control on: start passes --remote-control with the task\'s name; se
   assert.equal(list().remote_control, false);
   assert.equal(JSON.parse(ok(['list', '--json'], '', RC)).remote_control, true);
   // send: Claude Code resumes a background session with the options it started with, so no flag is passed (a flag
-  // on a resume would start a copy).
-  ok(['file', 'design', 'aaaaaaaa']);
+  // on a resume would start a copy). A session in no channel is resumed with the message.
   live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
   ok(['send', 'aaaaaaaa', 'Blue.'], '', RC);
-  assert.deepEqual(lines('claude-calls.jsonl').at(-1).args, ['--bg', '--resume', OLD, '--', "From the user via #design's chat: Blue."]);
+  assert.deepEqual(lines('claude-calls.jsonl').at(-1).args, ['--bg', '--resume', OLD, '--', 'From the user via a channel chat: Blue.']);
   // A copy Claude Code starts in its place doesn't get the flag: send says so when Remote Control is on.
   rewriteJob(home, 'aaaaaaaa', { sessionId: OLD, state: 'done', name: 'Fix the total' });
   live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
@@ -1757,7 +1845,9 @@ test('the gate: a finish the judge skips never reaches the chat, now or with the
 });
 
 test('the gate: a turn the user typed in the task, one sent from the panel, and one the user watched never wake the chat, and ask no judge', (t) => {
-  const { ok, dir, store, job, transcript, live, lines } = setup(t);
+  const { ok, dir, store, job, transcript, lines, approved, feeding } = setup(t);
+  const feed = approved();
+  feeding();
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
   finish(job, transcript, 'Logo drawn.', 2);
@@ -1766,14 +1856,13 @@ test('the gate: a turn the user typed in the task, one sent from the panel, and 
   // Typed in the task's view: no ask before its end.
   finish(job, transcript, 'Rephrased: logo done.', 3);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat nothing \(you started that turn in the task\): the panel shows it\./);
-  // Sent from the panel.
-  live(SID, { status: 'idle', jobId: 'dddd0001' });
-  assert.match(ok(['send', SID, '--by', 'user', 'Bigger']), /It continues/);
+  // Sent from the panel (through the task's channel, as every message is).
+  assert.match(ok(['send', SID, '--by', 'user', 'Bigger'], '', feed), /a channel event from the user via #design panel/);
   assert.equal(store().channels[0].tasks[0].asked.via, 'panel');
   finish(job, transcript, 'Bigger now.', 5);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat nothing \(you sent it from the panel\)/);
   // The chat's turn, ended while the panel had the task open: the user saw it.
-  ok(['send', SID, 'Make it blue']);
+  ok(['send', SID, 'Make it blue'], '', feed);
   ok(['viewing', SID]);
   assert.equal(JSON.parse(readFileSync(join(dir, 'viewing.json'), 'utf8')).task, `${HERE}/${SID}`);
   finish(job, transcript, 'Blue now.', 7);
@@ -1785,22 +1874,23 @@ test('the gate: a turn the user typed in the task, one sent from the panel, and 
 });
 
 test('the gate: a failure or a question in the chat\'s turn wakes the chat without the judge; rules can keep the rest out or tell all', (t) => {
-  const { ok, store, job, transcript, live, lines } = setup(t);
+  const { ok, store, job, transcript, lines, approved, feeding } = setup(t);
+  const feed = approved();
+  feeding();
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
   finish(job, transcript, 'The build broke.', 2, { state: 'failed' });
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line \(it failed\):\nTask "Draw the logo" \(testmac\/dddd0001\S*\) failed: The build broke\./);
   ok(['notify', 'design', '--set', 'only when blocked or failed']);
-  live(SID, { status: 'idle', jobId: 'dddd0001' });
-  ok(['send', SID, 'Try again']);
+  ok(['send', SID, 'Try again'], '', feed);
   finish(job, transcript, 'Built.', 4);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat nothing \(your rule: only when blocked or failed\)/);
-  ok(['send', SID, 'Which colour?']);
+  ok(['send', SID, 'Which colour?'], '', feed);
   transcript(SID, said('Blue or green?'));
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'blue or green?', name: 'Draw the logo', updatedAt: LATER }, 6);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and marks it waiting in the panel \(it needs the chat\)/);
   ok(['notify', 'design', '--set', 'all']);
-  ok(['send', SID, 'Blue']);
+  ok(['send', SID, 'Blue'], '', feed);
   finish(job, transcript, 'Blue it is.', 8);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line \(your rule: all\)/);
   assert.equal(lines('judge-calls.jsonl').length, 0);
@@ -1810,20 +1900,21 @@ test('the gate: a failure or a question in the chat\'s turn wakes the chat witho
 });
 
 test('the gate: a judge that can\'t answer leaves the finish out; three in a row and it rests, with no call', (t) => {
-  const { ok, home, store, job, transcript, live, lines } = setup(t);
+  const { ok, home, store, job, transcript, lines, approved, feeding } = setup(t);
+  const feed = approved();
+  feeding();
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
-  live(SID, { status: 'idle', jobId: 'dddd0001' });
   writeFileSync(join(home, 'judge-fails'), '');
   for (let i = 0; i < 3; i++) {
-    if (i) ok(['send', SID, `Again ${i}`]);
+    if (i) ok(['send', SID, `Again ${i}`], '', feed);
     finish(job, transcript, `Try ${i}.`, 2 + i * 2);
     assert.match(ok(['listen', 'design', '--once']), /^Tells the chat nothing \(the judge couldn't answer \(claude -p exited 1: judge down\)\)/);
   }
   const c = store().channels[0];
   assert.ok(Date.parse(c.judge.rest_until) > Date.now(), 'resting');
   assert.match(c.judge.last_error, /judge down/);
-  ok(['send', SID, 'Once more']);
+  ok(['send', SID, 'Once more'], '', feed);
   finish(job, transcript, 'Try 3.', 8);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat nothing \(the judge is resting\)/);
   assert.equal(lines('judge-calls.jsonl').length, 3);
