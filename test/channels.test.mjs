@@ -228,7 +228,7 @@ setTimeout(() => process.exit(0), 60000);`;
 
 test('an empty store lists no channels, and list --json says which machine answers', (t) => {
   const { ok, list } = setup(t);
-  assert.deepEqual(list(), { machine: HERE, features: ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal', 'refresh-tasks'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' }, asked: null, behind: { channels: 0, claude: 0, restart: 0, tasks: 0 }, chats: [], asked_tasks: null, tasks: [] } });
+  assert.deepEqual(list(), { machine: HERE, features: ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal', 'refresh-tasks', 'everything'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' }, asked: null, behind: { channels: 0, claude: 0, restart: 0, tasks: 0 }, chats: [], asked_tasks: null, tasks: [] } });
   assert.match(ok([]), /No channels yet/);
 });
 
@@ -867,6 +867,43 @@ test('the chat prompt carries the description and the commands, and nothing abou
   assert.match(p, /relay a task's result in a line or two\./);
   assert.match(p, /by whatever route works.*never which technical mechanism to use\. Briefs you write say the same/);
   assert.doesNotMatch(p, /machine registered|--machine|cost|\bPRs?\b|\bCI\b/i);
+});
+
+test('Everything is a built-in channel: made by its first chat, above the others, with a prompt that sees every channel', async (t) => {
+  const { ok, run, list, dir, projects } = setup(t);
+  ok(['create', 'design', '--description', '# Design\nThe look of the site.']);
+  ok(['create', 'ops']);
+  assert.match(run(['create', 'everything']).stderr, /built in/);
+  const r = JSON.parse(ok(['chat', 'everything', '--bg', '--json']));
+  assert.ok(r.address);
+  const all = list().channels;
+  const e = all.find((c) => c.name === 'everything');
+  assert.equal(e.everything, true);
+  assert.equal(e.position, null, 'no place among the channels');
+  assert.deepEqual(all.filter((c) => !c.everything).map((c) => [c.name, c.position]), [['design', 1], ['ops', 2]]);
+  for (const args of [['rename', 'everything', 'all'], ['archive', 'everything'], ['move', 'everything', '1'], ['icon', 'everything', 'x']]) assert.match(run(args).stderr, /built in/, args.join(' '));
+  assert.match(run(['rename', 'ops', 'everything']).stderr, /built in/);
+  ok(['move', 'ops', '1']);
+  assert.deepEqual(list().channels.filter((c) => !c.everything).map((c) => [c.name, c.position]), [['ops', 1], ['design', 2]]);
+  process.env.CHANNELS_MACHINE = HERE;
+  const { chatPrompt } = await import('../bin/channels.mjs');
+  const p = chatPrompt(dir, 'everything', { projects });
+  assert.match(p, /You are Everything: the user's one chat across all their channels/);
+  assert.match(p, /- #ops\n- #design: The look of the site\.\n/, 'in their order');
+  assert.match(p, /`channels list` shows every channel/);
+  assert.match(p, /channels start everything/);
+  assert.doesNotMatch(p, /<channel-description>/);
+});
+
+test('saidOf gives a task one plain line: what it asks, its prompt, or how its turn ended', async () => {
+  const { saidOf } = await import('../bin/channels.mjs');
+  assert.deepEqual(saidOf({ kind: 'done', last: '**Logo drawn.** It is in `logo.svg`, and the old one is gone.' }), { kind: 'done', text: 'Logo drawn.' });
+  assert.deepEqual(saidOf({ kind: 'done', last: 'Short. Then more.' }), { kind: 'done', text: 'Short. Then more.' });
+  assert.deepEqual(saidOf({ kind: 'done', last: 'The build broke on the CSS step.', failed: true }), { kind: 'failed', text: 'The build broke on the CSS step.' });
+  assert.deepEqual(saidOf({ kind: 'needs', last: 'Two drafts are ready. Which headline should the page use? I would pick the second.' }), { kind: 'question', text: 'Which headline should the page use?' });
+  assert.deepEqual(saidOf({ kind: 'needs', needs: 'Pick A or B' }), { kind: 'question', text: 'Pick A or B' });
+  assert.deepEqual(saidOf({ kind: 'needs', prompt: true, waiting: 'approve Bash: npm run deploy' }), { kind: 'prompt', text: 'approve Bash: npm run deploy' });
+  assert.equal(saidOf({ kind: 'done' }).text, null);
 });
 
 test('the chat prompt has the chat act instead of offer: three limits, no other "when the user asks" gates', async (t) => {
@@ -1947,6 +1984,8 @@ test('the gate: a turn the user typed in the task, one sent from the panel, and 
   assert.equal(JSON.parse(readFileSync(join(dir, 'viewing.json'), 'utf8')), null);
   assert.equal(lines('judge-calls.jsonl').length, 1, 'no judge for any of them');
   assert.equal((store().channels[0].notices ?? []).length, 1, 'only the first finish');
+  // Kept from the chat or not, each turn's end gives the task its one line for the panel.
+  assert.deepEqual({ ...store().channels[0].tasks[0].said, at: 'x' }, { kind: 'done', text: 'Blue now.', at: 'x' });
 });
 
 test('the gate: a failure or a question in the chat\'s turn wakes the chat without the judge; rules can keep the rest out or tell all', (t) => {

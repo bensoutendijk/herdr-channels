@@ -447,6 +447,27 @@ function showTask(scans, t, cache = null) {
   return { ...row, harness: h.id, ...where, codex: t.codex ?? null, caps: capsOf(t) };
 }
 
+// A task's one line for the panel's rows (`said` in list --json): what it asks (a question, or a permission prompt in
+// words), or how its turn ended (the start of its last message), plain text, short enough for two lines.
+const plainText = (s) => oneLine(`${s ?? ''}`.replace(/\*\*|__|`/g, '').replace(/^\s*(?:#{1,6}|>|[-*]|\d+\.)\s+/gm, ''));
+const firstSentence = (s) => { const m = s.match(/^(.{8,}?[.!?])(?:\s|$)/); return m ? m[1] : s; };
+const lastQuestion = (s) => { const qs = s.match(/[^.!?]*\?/g); return qs?.length ? qs.at(-1).trim() : cutHead(s, 200); };
+export function saidOf({ kind, prompt = false, waiting = null, needs = null, last = null, result = null, failed = false }) {
+  if (kind === 'needs') {
+    if (prompt) { const w = plainText(waiting); return { kind: 'prompt', text: w ? cut(w, 200) : null }; }
+    const ask = plainText(needs) || lastQuestion(plainText(last || result));
+    return { kind: 'question', text: ask ? cut(ask, 200) : null };
+  }
+  const said = plainText(last || result);
+  return { kind: failed ? 'failed' : 'done', text: said ? cut(firstSentence(said), 200) : null };
+}
+function recordSaid(dir, channelId, t, said) {
+  updateStore(dir, (s) => {
+    const task = s.channels.find((x) => x.id === channelId)?.tasks.find((x) => sameSession(x, t.machine, t.session_id ?? t.job));
+    if (task) task.said = said;
+  });
+}
+
 function taskRow(t, sessionId, name, remote = null) {
   return {
     id: `${t.machine}/${sessionId ?? `job:${t.job}`}`, machine: t.machine, session_id: sessionId, job: t.job ?? null,
@@ -454,6 +475,8 @@ function taskRow(t, sessionId, name, remote = null) {
     dismissed: Boolean(t.dismissed_at), dismissed_at: t.dismissed_at ?? null, dismissed_by: t.dismissed_by ?? null,
     superseded_by: t.superseded_by ?? null, copy_of: t.copy_of ?? null, named: t.named ?? null, unread: t.unread ?? null, asking: t.asking ?? null, wake: t.wake ?? null,
     gate: t.gate ?? null,
+    // Its one line for the panel's rows: what it asks, or how its last turn ended, and when (saidOf).
+    ...(t.said ? { said: t.said } : {}),
     // A Claude Code task that runs in a hidden terminal of its own: that terminal's name (`channels terminal` starts it
     // again when it has stopped). The panel shows that terminal.
     terminal: t.terminal ?? null,
@@ -463,7 +486,7 @@ function taskRow(t, sessionId, name, remote = null) {
 
 // Channels in the user's order. A channel's position (1 is the top) counts the channels that aren't archived; an
 // archived channel has none. The herdr mod moves a channel with that number.
-export const FEATURES = ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal', 'refresh-tasks'];
+export const FEATURES = ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal', 'refresh-tasks', 'everything'];
 
 // The harnesses this command can run tasks on, for the mod and the chat: each one's id, label, whether it is on here,
 // its version when installed, and what it offers (caps). Claude Code first.
@@ -499,7 +522,7 @@ export function listChannels({ dir, home = homedir(), all = false, only = null, 
   const scans = new Map(given ?? []);
   scans.set(claude.id, claude.scan({ deps: { home } }));
   const cache = readCloudCache(dir);
-  const position = new Map(store.channels.filter((c) => !c.archived_at).map((c, i) => [c, i + 1]));
+  const position = new Map(store.channels.filter((c) => !c.archived_at && !c.everything).map((c, i) => [c, i + 1]));
   return {
     machine: LOCAL,
     // What this command can do beyond the commands every channels store has: the herdr mod hides what a store lacks
@@ -514,6 +537,8 @@ export function listChannels({ dir, home = homedir(), all = false, only = null, 
     ...(harnesses ? { harnesses } : {}),
     channels: store.channels.filter((c) => (only ? c.name === only : all || !c.archived_at)).map((c) => ({
       id: c.id, name: c.name, position: position.get(c) ?? null, icon: c.icon ?? null, created_at: c.created_at, archived_at: c.archived_at ?? null,
+      // Everything (ensureEverything): the built-in chat across all channels, which the mod shows above the channels.
+      ...(c.everything ? { everything: true } : {}),
       description_path: descriptionPath(dir, c.name), chat: c.chat ?? null, chat_terminal: chatRunning(dir, c.id)?.terminal ?? null,
       routines: c.routines.map((r) => showRoutine(r, Date.now(), { ...WORDS, runs: c.runs })), queued: c.queue.length,
       harness: { tasks: channelHarness(c), chat: c.harness?.chat || DEFAULT_HARNESS },
@@ -534,6 +559,7 @@ export function channelIcon(raw) {
 }
 
 function create({ dir, name, description = '', icon = null }) {
+  if (name === EVERYTHING) fail(`#${EVERYTHING} is built in: it is Everything, the chat across all your channels.`);
   return updateStore(dir, (store) => {
     const was = store.channels.find((c) => c.name === name);
     if (was) fail(was.archived_at ? `#${name} exists and is archived.` : `#${name} already exists.`);
@@ -543,6 +569,25 @@ function create({ dir, name, description = '', icon = null }) {
     return file;
   });
 }
+
+// Everything: a built-in channel, like Duet's Everything. Its chat is the user's one chat across all their channels: it
+// sees every channel and its tasks, starts work in the channel it belongs to, and keeps tasks of its own for work that
+// belongs to none. The mod shows it above the channels; it has no position, and can't be renamed, moved or archived.
+// It is made the first time its chat is opened.
+export const EVERYTHING = 'everything';
+export function ensureEverything(dir) {
+  return updateStore(dir, (store) => {
+    const was = store.channels.find((c) => c.name === EVERYTHING);
+    if (was) {
+      if (!was.everything) fail(`A channel of yours is called #${EVERYTHING}; rename it to use Everything.`);
+      return was;
+    }
+    const c = { id: 'ch_everything', name: EVERYTHING, everything: true, icon: null, created_at: new Date().toISOString(), archived_at: null, chat: null, tasks: [] };
+    store.channels.push(c);
+    return c;
+  });
+}
+const builtIn = (name) => { if (name === EVERYTHING) fail(`Everything is built in: it can't be renamed, moved, archived or given an icon.`); };
 
 function rename({ dir, name, to }) {
   return updateStore(dir, (store) => {
@@ -580,7 +625,7 @@ function move({ dir, name, position }) {
   return updateStore(dir, (store) => {
     const c = channelOf(store, name);
     const rest = store.channels.filter((x) => x !== c);
-    const open = rest.filter((x) => !x.archived_at);
+    const open = rest.filter((x) => !x.archived_at && !x.everything);
     const at = position <= open.length ? rest.indexOf(open[position - 1]) : open.length ? rest.indexOf(open.at(-1)) + 1 : store.channels.indexOf(c);
     rest.splice(at, 0, c);
     store.channels = rest;
@@ -1656,17 +1701,39 @@ function codexPromptLine(dir, name) {
 // has no notices server (docs/harnesses.md §4): its notices are messages opening with "[task notice]". A Claude Code
 // chat runs the built-in Concise output style (chatSettings), which already says to lead with the outcome, report
 // only what the user must act on and keep answers short, so only a Codex chat's prompt says that.
+// What Everything's chat knows of the other channels when it launches, and how it works across them.
+function everythingIntro(dir) {
+  const others = readStore(dir).channels.filter((c) => !c.archived_at && !c.everything);
+  const line = (c) => {
+    const path = descriptionPath(dir, c.name);
+    const all = existsSync(path) ? readFileSync(path, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean) : [];
+    const first = (all.find((l) => !l.startsWith('#')) ?? all[0] ?? '').replace(/^#+\s*/, '');
+    return `- #${c.name}${first ? `: ${cut(oneLine(first), 140)}` : ''}`;
+  };
+  return [
+    'You see every channel. Their channels when this chat launched (each has its own chat, which plans its own work):',
+    others.length ? others.map(line).join('\n') : '- none yet',
+    '`channels list` shows every channel and its tasks now; `channels read <session>` reads any task, in any channel. When the user asks how something is going, look it up and answer from what you find, in a sentence or two.',
+    `When work becomes real, start it here (\`channels start ${EVERYTHING} …\`): your own tasks report back to you. Start it in another channel (\`channels start <channel> …\`) only when the user wants it there; that channel's chat then gets its reports, so say so.`,
+  ].join('\n');
+}
+
 export function chatPrompt(dir, name, { projects = projectsDir(), harness = DEFAULT_HARNESS } = {}) {
   const path = descriptionPath(dir, name);
   const description = existsSync(path) ? readFileSync(path, 'utf8').trim() : '';
   const cx = harness === 'codex';
   const label = HARNESSES[harness]?.label ?? 'Claude Code';
+  const everything = name === EVERYTHING;
   return [
-    `You are the standing chat of the channel #${name}, the user's place to think and plan this workstream: one long-lived ${label} session on this Mac, started in ${projects}; read any project there that helps.`,
+    everything
+      ? `You are Everything: the user's one chat across all their channels, the first place they come to talk, plan and check on things. One long-lived ${label} session on this Mac, started in ${projects}; read any project there that helps.`
+      : `You are the standing chat of the channel #${name}, the user's place to think and plan this workstream: one long-lived ${label} session on this Mac, started in ${projects}; read any project there that helps.`,
     '',
-    description
-      ? `The channel's description, as it read when this chat launched. It is to the channel what a CLAUDE.md is to a repo:\n<channel-description>\n${description}\n</channel-description>`
-      : `#${name} has no description yet.`,
+    everything
+      ? everythingIntro(dir)
+      : description
+        ? `The channel's description, as it read when this chat launched. It is to the channel what a CLAUDE.md is to a repo:\n<channel-description>\n${description}\n</channel-description>`
+        : `#${name} has no description yet.`,
     '',
     `Act, don't offer: when a command below serves what the user is doing, run it and say what you did. Ask only what you can't go on without: one question at a time, with your own pick and why.${cx ? ' Keep answers short.' : ''}`,
     '',
@@ -1872,6 +1939,11 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     // A turn end answers the ask it ended after (`used`); a live prompt is mid-turn, so the ask waits for the turn's end.
     const d = repeat ? { do: 'repeat', who: whoseTurn(t, at) } : gate({ t, ref, name, kind: now.kind === 'needs' && prompt ? 'prompt' : now.kind, failed, endedAt: at, reg, late });
     const used = d.who !== 'user' && (now.kind === 'done' || !prompt);
+    // Its one line for the panel, whether or not the chat is told: what it asks, or how its turn ended.
+    if (!repeat) {
+      const held = now.kind !== 'done' && prompt && !now.approval ? P.promptOf(dir, now.sid) : null;
+      recordSaid(dir, channelId, t, { ...saidOf({ kind: now.kind, prompt, waiting: held ? P.promptLine(held) : waiting, needs: now.needs, last: now.last, result: now.result, failed }), at });
+    }
     if (now.kind === 'done') {
       const text = repeat ? null : noticeText({ ...facts, why: reg?.why, failed });
       const said = now.last || now.result;
@@ -3458,6 +3530,7 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
     if (sub === 'move') {
       if (pos.length !== 2) fail('channels move <channel> <position>   (1 is the top)');
       const name = channelName(pos[0]);
+      builtIn(name);
       const position = /^\d+$/.test(pos[1]) ? Number(pos[1]) : NaN;
       if (!Number.isSafeInteger(position) || position < 1) fail(`A position is a whole number from 1, the top (got "${pos[1]}").`);
       console.log(`Moved #${name} to position ${move({ dir, name, position })}.`);
@@ -3467,6 +3540,8 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       if (pos.length !== 2) fail('channels rename <channel> <new-name>');
       const name = channelName(pos[0]);
       const to = channelName(pos[1]);
+      builtIn(name);
+      if (to === EVERYTHING) fail(`#${EVERYTHING} is built in: pick another name.`);
       const c = rename({ dir, name, to });
       console.log(to === name ? `#${name} already has that name.` : `Renamed #${name} to #${to} (${c.id}). Its tasks and chat stay with it.`);
       return 0;
@@ -3474,12 +3549,14 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
     if (sub === 'icon') {
       if (pos.length !== 2) fail('channels icon <channel> <text>   (an empty text clears it)');
       const name = channelName(pos[0]);
+      builtIn(name);
       const icon = setIcon({ dir, name, icon: channelIcon(pos[1]) });
       console.log(icon ? `#${name}'s icon is ${icon}.` : `Cleared #${name}'s icon.`);
       return 0;
     }
     if (sub === 'chat') {
       if (pos.length !== 1) fail('channels chat <channel> [--bg [--json]]');
+      if (channelName(pos[0]) === EVERYTHING) ensureEverything(dir);
       if (opts.bg) {
         const r = await ensureChat({ dir, deps, channel: channelName(pos[0]) });
         console.log(opts.json ? JSON.stringify(r) : `#${pos[0]}'s chat ${r.started ? 'started' : 'is running'} in terminal ${r.address}.`);
@@ -3660,6 +3737,7 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
     if (sub === 'archive') {
       if (pos.length !== 1) fail('channels archive <name>');
       const name = channelName(pos[0]);
+      builtIn(name);
       console.log(archive({ dir, name }) ? `Archived #${name}. Its sessions are untouched.` : `#${name} was already archived.`);
       return 0;
     }
