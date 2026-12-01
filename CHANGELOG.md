@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.8.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.7.1...v2.8.0) (2026-12-01)
+
+### Features
+
+* channels start passes environment variables, settings and any claude flags to a task, kept whenever it starts again ([#84](https://github.com/bensoutendijk/herdr-channels/issues/84)) ([b4abd6f](https://github.com/bensoutendijk/herdr-channels/commit/b4abd6f9d9f8b518022f50625182e579a2c5c1d2))
+
 ## [2.7.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.7.0...v2.7.1) (2026-12-01)
 
 ### Bug Fixes
