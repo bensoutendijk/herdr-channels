@@ -308,6 +308,12 @@ test('a refresh asked for waits out another one (a listener\'s own) instead of a
   const started = Date.now();
   assert.equal((await refreshChats({ dir, deps, waitMs: 200 })).busy, true, 'past its wait it still answers busy');
   assert.ok(Date.now() - started >= 200);
+  assert.ok(!existsSync(join(dir, 'refresh.json')), 'a refresh nobody asked for records nothing');
+  // A Refresh that meets a long one still counts: what it asks for is kept, for the listeners and the tick to finish.
+  assert.equal((await refreshChats({ dir, deps, claude: true, all: true, waitMs: 100 })).busy, true);
+  const asked = JSON.parse(readFileSync(join(dir, 'refresh.json'), 'utf8'));
+  assert.ok(asked.tasks, 'the tasks are asked for too');
+  assert.ok(existsSync(join(dir, 'refresh-all.json')), 'and Refresh all');
 });
 
 test('refresh --all restarts every chat, behind or not: an idle one now, one mid-turn after its turn (by its own listener)', async (t) => {
@@ -380,5 +386,5 @@ test('a refresh says what it did in one line', () => {
   assert.equal(r([{ channel: 'a', behind: ['channels'], did: 'restarted' }]), 'Restarted #a.');
   assert.equal(r([{ channel: 'a', behind: ['channels'], did: 'waits', draft: true }]), '#a restarts once its prompt is empty.');
   assert.equal(r([{ channel: 'a', behind: ['channels'], did: 'failed', why: 'it runs outside herdr' }]), "#a couldn't restart: it runs outside herdr.");
-  assert.equal(refreshSummary({ busy: true, chats: [] }), 'Another refresh is running.');
+  assert.equal(refreshSummary({ busy: true, chats: [] }), 'A restart is already under way: whatever is behind restarts after it, each once it is free.');
 });

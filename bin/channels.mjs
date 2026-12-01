@@ -3270,6 +3270,16 @@ async function restartChat({ dir, deps, chat: x, ensure, self = false }) {
 // time: another one running answers { busy: true }, unless `waitMs` lets it wait that long for the other to finish.
 // A refresh someone asked for (the Refresh button, the installer) waits: each chat's listener runs a short refresh of
 // its own every LISTEN.refreshMs, and meeting one of those must not read as "Another refresh is running".
+// What a Refresh asks for, kept until it is done: the Claude Code (and Codex) to restart on, the tasks too, and, for
+// Refresh all, when it was asked.
+function recordAsk(dir, status, { claude, all }) {
+  if (!claude && !all) return;
+  const at = new Date().toISOString();
+  const was = readJson(askedFile(dir)) ?? {};
+  const versions = claude ? { claude: status.claude ?? undefined, codex: status.harnesses.codex ?? undefined } : {};
+  writeAtomic(askedFile(dir), `${JSON.stringify({ ...was, ...versions, tasks: at, at })}\n`);
+  if (all) writeAtomic(allFile(dir), `${JSON.stringify({ at })}\n`);
+}
 export async function refreshChats({ dir, deps, claude = false, all = false, ensure = ensureChat, only = null, self = false, waitMs = 0 }) {
   mkdirSync(dir, { recursive: true });
   const lock = join(dir, 'refresh.lock');
@@ -3279,21 +3289,20 @@ export async function refreshChats({ dir, deps, claude = false, all = false, ens
     let stale = false;
     try { stale = Date.now() - statSync(lock).mtimeMs > 10 * 60_000; } catch { stale = true; }
     if (stale) { rmSync(lock, { force: true }); continue; }
-    if (Date.now() >= until) return { busy: true, chats: [] };
+    if (Date.now() >= until) {
+      // Still busy (a long restart of many chats, say): what this one asks for is recorded all the same, and the
+      // listeners and the tick carry it out once each chat and task is free, so asking is never lost.
+      if (claude || all) { const status = await updateStatus({ dir, deps }); recordAsk(dir, status, { claude, all }); }
+      return { busy: true, chats: [] };
+    }
     await deps.sleep(100);
   }
   try {
     let status = await updateStatus({ dir, deps });
     // A Refresh (or Refresh all) asks for the tasks too: those behind restart now or, once idle, after.
-    if (claude || all) {
-      const at = new Date().toISOString();
-      const was = readJson(askedFile(dir)) ?? {};
-      const versions = claude ? { claude: status.claude ?? undefined, codex: status.harnesses.codex ?? undefined } : {};
-      writeAtomic(askedFile(dir), `${JSON.stringify({ ...was, ...versions, tasks: at, at })}\n`);
-      if (claude) status = { ...status, asked: status.claude, asked_codex: status.harnesses.codex ?? null };
-    }
+    recordAsk(dir, status, { claude, all });
+    if (claude) status = { ...status, asked: status.claude, asked_codex: status.harnesses.codex ?? null };
     if (all) {
-      writeAtomic(allFile(dir), `${JSON.stringify({ at: new Date().toISOString() })}\n`);
       status = await updateStatus({ dir, deps });
     }
     const out = [];
@@ -3343,7 +3352,7 @@ export async function refreshChats({ dir, deps, claude = false, all = false, ens
 
 // What a refresh did, in a sentence or two: for the command line, the installer and the mod.
 export function refreshSummary(r) {
-  if (r.busy) return 'Another refresh is running.';
+  if (r.busy) return 'A restart is already under way: whatever is behind restarts after it, each once it is free.';
   const list = (xs) => { const names = xs.map((x) => `#${x.channel}`); return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`; };
   const done = r.chats.filter((x) => x.did === 'restarted');
   const waits = r.chats.filter((x) => x.did === 'waits' && !x.draft);

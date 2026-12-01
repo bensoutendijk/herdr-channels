@@ -30,7 +30,7 @@ import { EMOJI, GROUPS } from "./emoji.js";
 import CONFIG from "./config.js";
 import { chatAlive, afterEnd, lastLine, QUICK_MS } from "./chats.js";
 import { remember, restore, keyOf } from "./panels.js";
-import { updateToast, versionLabel } from "./updates.js";
+import { restartWanted, STICKY, updateToast, versionLabel } from "./updates.js";
 import { follow } from "./spaces.js";
 import * as B from "./backend.js";
 import { exec, hc, readTextFile, appHome, spaces, panes, terminals, layout, theme, run, nextCommand, home, props, shared, setShared, openOverlay, closeOverlay, notify, window, machines } from "herdr";
@@ -256,10 +256,34 @@ async function refreshNow(all = false) {
   changed();
 }
 
-// Update: a newer herdr-channels release, installed when asked (a click on the updates toast). The backend's
-// `channels update --bg` does it in its own process, which outlives this mod (the install copies a new one in), and
-// `channels list` says how it goes (`updates.release.update`).
-const UPDATING = K("updating"); // when Update was clicked, until the list says the update runs
+// The same Refresh, asked for on its own whenever chats or tasks are behind and nobody has asked yet (updates.js,
+// restartWanted): a Claude Code that updated itself, a new build. Each one restarts once it is free, on the same
+// conversation, so there is nothing to click and nothing to say. Once per thing behind (its key), and again after
+// RESTART_AGAIN_MS should it still be behind; only a failure shows (in the toast).
+const AUTO_RESTART = K("autorestart"); // { key, at, running }
+const RESTART_AGAIN_MS = 10 * 60_000;
+async function restartBehind() {
+  if (!has("refresh")) return;
+  const want = restartWanted(shared(DATA)?.updates ?? null);
+  if (!want) return;
+  const was = shared(AUTO_RESTART);
+  if (was?.running && Date.now() - was.at < 600000) return;
+  if (was?.key === want.key && Date.now() - was.at < RESTART_AGAIN_MS) return;
+  if (shared(REFRESHING) && Date.now() - shared(REFRESHING) < 600000) return;
+  setShared(AUTO_RESTART, { key: want.key, at: Date.now(), running: true });
+  try {
+    await store("channels refresh --json", [], 600000);
+  } catch (err) {
+    setShared(REFRESHED, { message: `Couldn't restart them: ${String(err?.message ?? err)}`, at: Date.now(), failed: true });
+  }
+  setShared(AUTO_RESTART, { key: want.key, at: Date.now(), running: false });
+  changed();
+}
+
+// Update: a newer herdr-channels release, installed as soon as it is seen (updateBySelf), or again with a click on
+// the toast after one failed. The backend's `channels update --bg` does it in its own process, which outlives this
+// mod (the install copies a new one in), and `channels list` says how it goes (`updates.release.update`).
+const UPDATING = K("updating"); // when an update was started, until the list says the update runs
 // With a store on another machine, the release is this computer's install's: this clone's `channels update --status`,
 // in the install's own folder, asked every RELEASE_MS (it asks GitHub at most once a minute, and an unchanged answer
 // costs nothing), and every few seconds while an update runs.
@@ -281,6 +305,21 @@ const pendingClick = () => {
   const at = shared(UPDATING);
   return Boolean(at) && Date.now() - at < 30000 && !(Date.parse(releaseNow()?.update?.at ?? "") >= at - 2000);
 };
+// A new release is installed as soon as it is seen: once per version (again after AUTO_AGAIN_MS, should the start
+// have been lost). One that failed waits for a click on the toast that says why.
+const AUTO_UPDATE = K("autoupdate"); // { version, at }
+const AUTO_AGAIN_MS = 15 * 60_000;
+function updateBySelf() {
+  if (!has("update")) return;
+  const r = releaseNow();
+  if (!r?.available || !r.latest || r.update?.state === "running" || pendingClick()) return;
+  const u = r.update;
+  if (u?.state === "failed" && (u.to === r.latest || (!u.to && Date.now() - Date.parse(u.at ?? "") < 3600_000))) return;
+  const was = shared(AUTO_UPDATE);
+  if (was?.version === r.latest && Date.now() - was.at < AUTO_AGAIN_MS) return;
+  setShared(AUTO_UPDATE, { version: r.latest, at: Date.now() });
+  updateNow();
+}
 async function updateNow() {
   if (pendingClick()) return;
   setShared(UPDATING, Date.now());
@@ -300,7 +339,7 @@ async function updateNow() {
 // (globalThis outlives a mod reload, not the app): the install reloads this mod mid-update, and the reloaded copy
 // still takes back the "Updating…" toast; after a relaunch that toast is gone, and one that waits for a click is
 // posted again.
-const TOAST = K("toast"); // { key, id, launch }
+const TOAST = K("toast"); // { key, id, launch, sticky }
 const LAUNCH = (globalThis.__herdrChannelsLaunch ??= `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 function syncToast() {
   if (!has("update") && !has("refresh")) return;
@@ -315,13 +354,14 @@ function syncToast() {
   const was = shared(TOAST);
   const here = was?.launch === LAUNCH;
   if (here && (want?.key ?? null) === (was?.key ?? null)) return;
-  if (!want) { if (here && was?.id) { try { closeOverlay(was.id); } catch { /* closed already */ } } if (was) setShared(TOAST, null); return; }
-  // From an earlier launch: the same news isn't told twice; an offer that waits for a click is.
-  if (!here && was?.key === want.key && !want.action) { setShared(TOAST, { ...was, id: null, launch: LAUNCH }); return; }
+  // Nothing to say any more: a toast that stays is taken back; one that only told what happened closes in its own time.
+  if (!want) { if (here && was?.id && was.sticky !== false) { try { closeOverlay(was.id); } catch { /* closed already */ } } if (was) setShared(TOAST, null); return; }
+  // From an earlier launch: the same news isn't told twice; a toast that stays ("Updating…", a failure) is.
+  if (!here && was?.key === want.key && want.timeout !== STICKY) { setShared(TOAST, { ...was, id: null, launch: LAUNCH }); return; }
   if (here && was?.id) { try { closeOverlay(was.id); } catch { /* closed already */ } }
   let id = null;
   try { id = notify({ title: want.title, body: want.body, level: want.level, timeout: want.timeout, ...(want.action ? { action: want.action } : {}) }); } catch { /* no toast */ }
-  setShared(TOAST, { key: want.key, id, launch: LAUNCH });
+  setShared(TOAST, { key: want.key, id, launch: LAUNCH, sticky: want.timeout === STICKY });
 }
 
 // The channels in the user's order: the store's own (`position`) once it keeps one, else the order
@@ -1004,6 +1044,8 @@ export default class Channels extends View {
     cx.timer.every(1000, (cx) => {
       const now = shared(TICK) ?? 0;
       if (now !== this.tick) { this.tick = now; this.refresh(cx); }
+      updateBySelf();
+      restartBehind();
       syncToast();
       // The task open in the panel, said to the store so the gate keeps its events from the chat (you were there):
       // on opening, every minute while it stays open, and once when none is.
