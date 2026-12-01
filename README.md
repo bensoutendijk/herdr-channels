@@ -627,7 +627,8 @@ it, and `channels seen <session>` clears a task's dot.
 ### Messages into a task
 
 `channels send` (the chat, or the tasks panel) hands a Claude Code task its message as one line in
-the task's view, `← channel: #design chat · the user: …`, the way task notices reach the chat. It
+the task's view, `← channel: #design chat — …` with the user's words as they said them, the way
+task notices reach the chat. It
 arrives whether the task is idle or in the middle of a turn, and the task isn't stopped; a task that
 has stopped is started again for it (with no prompt), and the line is its first input. A task gets
 messages only this way, never as text typed into it; if the line doesn't get through, `send` says
@@ -675,7 +676,7 @@ Anthropic's default one, so keep the entries it has). If they set `strictKnownMa
 also let in the local `herdr-channels` marketplace that install.mjs registers. Without that, tasks
 run in their own hidden terminals, as above.
 
-![A task opened in the tasks panel: its own Claude Code session, showing messages from the channel's chat and panel as "← channel:" lines, idle and mid-turn](docs/task-terminal.png)
+![A task opened in the tasks panel: its own Claude Code session, showing messages from the channel's chat and panel as plain "← channel: #reviews chat — …" lines, each answered in turn](docs/task-terminal.png)
 
 ## Remote Control
 

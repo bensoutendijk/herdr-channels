@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { FEED_ID, feedApproved, feedFlags, feedInstalled, feedServer, inboxDir, jobHasFeed, sendToFeed } from '../bin/feed.mjs';
+import { plainWords, relayLine } from '../bin/channels.mjs';
 
 const temp = (t) => { const d = mkdtempSync(join(tmpdir(), 'feed-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
 
@@ -55,12 +56,21 @@ test('a message left for a task is pushed by its feed server as one channel even
   assert.deepEqual(lines[0].result.capabilities.experimental, { 'claude/channel': {} });
   assert.match(lines[0].result.instructions, /the user's own words/);
   input.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-  const ok = await sendToFeed({ store: home, sessionId: SID, content: '#design chat · the user: Use blue.', meta: { from: 'user', via: '#design chat' }, wait: { pushMs: 2000, pollMs: 20 } });
+  const ok = await sendToFeed({ store: home, sessionId: SID, content: '#design chat — Use blue.', meta: { from: 'user', via: '#design chat' }, wait: { pushMs: 2000, pollMs: 20 } });
   assert.equal(ok, true);
   const events = lines.filter((l) => l.method === 'notifications/claude/channel');
-  assert.deepEqual(events.map((e) => e.params), [{ content: '#design chat · the user: Use blue.', meta: { from: 'user', via: '#design chat' } }]);
+  assert.deepEqual(events.map((e) => e.params), [{ content: '#design chat — Use blue.', meta: { from: 'user', via: '#design chat' } }]);
   assert.deepEqual(readdirSync(inboxDir(home, SID)), [], 'nothing left behind');
   // No feed for a session: the message is taken back, and the caller sends it another way.
   assert.equal(await sendToFeed({ store: home, sessionId: 'bbbbbbbb-2222-4222-8222-222222222222', content: 'x', wait: { pushMs: 60, pollMs: 20 } }), false);
   assert.deepEqual(readdirSync(inboxDir(home, 'bbbbbbbb-2222-4222-8222-222222222222')), []);
+});
+
+test('a message reaches its task as one plain line: where it came from, then the words, with no speaker label', () => {
+  const names = ['the user', 'user', 'me', 'Sam'];
+  for (const said of ['Sam: check the footer', 'the user: check the footer', 'From Sam — check the footer', 'User said: check the footer', 'check the footer']) {
+    assert.equal(relayLine('#reviews chat', plainWords(said, names)), '#reviews chat — check the footer', said);
+  }
+  // Only a label before the words goes: words that merely open with a word and a colon stay as they are.
+  for (const said of ['Note: keep it', 'Sam:', 'Samuel: hi', 'ask Sam: why']) assert.equal(plainWords(said, names), said);
 });
