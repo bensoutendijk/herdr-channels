@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.8.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.8.0...v2.8.1) (2026-12-01)
+
+### Bug Fixes
+
+* A store with other machines' tasks can dismiss, mark seen and move them ([#85](https://github.com/bensoutendijk/herdr-channels/issues/85)) ([250fa12](https://github.com/bensoutendijk/herdr-channels/commit/250fa12c7ec60590a1c7977ad5a1c8e89e991873))
+
 ## [2.8.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.7.1...v2.8.0) (2026-12-01)
 
 ### Features
