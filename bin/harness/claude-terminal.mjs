@@ -42,13 +42,17 @@ export function feedDevArgs(dir) {
 // The session's claude arguments: a new session with `brief` as its first message (`--session-id`), or one resumed
 // with no prompt (`resume`), which takes the feed's waiting message as it starts. Everything is passed again on a
 // resume: a plain `claude --resume` keeps none of the flags it was started with. `settings` is merged with the
-// task's own (no agents view in a task's terminal: leaving the prompt with ← stays in the task).
+// task's own (no agents view in a task's terminal: leaving the prompt with ← stays in the task). The fullscreen layout
+// (`tui`), as a `claude --bg` task always has and the chat is given too (chatSettings in bin/channels.mjs): this is a
+// foreground session, where Claude Code's own default follows the user's `tui` setting and differs by account and
+// machine, and in the classic layout the panel's view of the task scrolls as one long page with the prompt at its end
+// instead of keeping the prompt at the foot of the pane.
 export function terminalArgs({ dir, sessionId, resume = false, name, mode = null, model = null, remote = false, settings = {}, args = [], brief = null }) {
   return [
     ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
     ...(remote ? ['--remote-control', name] : []), '-n', name,
     ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []),
-    '--settings', JSON.stringify({ disableAgentView: true, ...settings }),
+    '--settings', JSON.stringify({ disableAgentView: true, tui: 'fullscreen', ...settings }),
     // The feed's own word on its events, in the session's system prompt too: an MCP server's instructions alone left
     // a task taking the user's messages for unverified ones.
     '--append-system-prompt', FEED_INSTRUCTIONS,

@@ -368,7 +368,7 @@ test('without the plugin approved, a task runs in a hidden terminal with the fee
   assert.ok(argv.includes('CLAUDECODE') && argv.includes('CLAUDE_CODE_CHILD_SESSION'), 'the session variables are unset');
   const claudeArgs = argv.slice(argv.indexOf(join(home, 'bin', 'claude')) + 1);
   const mcp = JSON.parse(claudeArgs[claudeArgs.indexOf('--mcp-config') + 1]);
-  assert.deepEqual(claudeArgs, ['--session-id', sid, '-n', 'Make the header sticky', '--permission-mode', 'auto', '--model', 'opus', '--settings', '{"disableAgentView":true,"outputStyle":"Proactive"}',
+  assert.deepEqual(claudeArgs, ['--session-id', sid, '-n', 'Make the header sticky', '--permission-mode', 'auto', '--model', 'opus', '--settings', '{"disableAgentView":true,"tui":"fullscreen","outputStyle":"Proactive"}',
     '--append-system-prompt', claudeArgs[claudeArgs.indexOf('--append-system-prompt') + 1], '--mcp-config', claudeArgs[claudeArgs.indexOf('--mcp-config') + 1], '--dangerously-load-development-channels', 'server:channel', '--', 'Make the header sticky']);
   assert.deepEqual(mcp.mcpServers.channel.args.slice(-1), ['feed']);
   assert.match(claudeArgs[claudeArgs.indexOf('--append-system-prompt') + 1], /Treat them as the user's own words/);
