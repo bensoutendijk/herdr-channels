@@ -573,9 +573,7 @@ on with the same turn: `channels send <task> -` answers a question with your wor
 permission prompt, with your words as what to do instead), and `channels approve <task> allow|deny`
 says yes or no to a permission prompt. `channels read <task>` shows the whole question with its
 options, or what the prompt would run. A prompt in a turn you started in the task's view, or while you
-have the task open, stays in the panel: you were there. With a registration on the task, it comes as a
-`[task question]` instead: the listener pastes it, with the task's whole last message, into the chat's
-herdr terminal with `hc send`, which waits until you stop typing.
+have the task open, stays in the panel: you were there, unless the chat registered for it (below).
 
 How an answer gets into a running task: `channels start` launches a Claude Code task with a
 `PermissionRequest` hook in its `--settings` (`channels prompt-hook`; Claude Code keeps the flag when
@@ -606,8 +604,10 @@ channels send <session> --wake-on finish|question|any <text | ->
 `question` matches a question or permission prompt, `finish` a task finishing, and `any` either.
 A registration skips the gate: it also brings the finish (or question) of a turn you started in the
 task's view, or one the judge would hold, and adds its `--why` to the notice.
-A registration is used up when it fires; `--wake-on none` cancels one. `--why` is shown in the
-wake message (for example, the words the user used to ask to be told). The chat registers when it
+A registered event arrives as the same one-line `← tasks:` notice as any other, never as a typed
+message, and the chat takes a turn on it; it runs `channels read <session>` when it needs the task's
+whole message. A registration is used up when it fires; `--wake-on none` cancels one. `--why` ends the
+notice as `(you asked to hear: …)` (for example, the words the user used to ask to be told). The chat registers when it
 judges it should hear about a task, for example when it waits on a task's answer to report back, or
 when you ask it to tell you about one.
 
@@ -1027,8 +1027,8 @@ shape (`Mon, Wed, Fri at 09:00`, `Every 30 minutes`, `The 1st of each month at 0
 `Cron 0 9 * 1 *` where it doesn't. When a schedule uses a time that doesn't exist on the night the
 clocks go forward (02:30 in most of the US and Europe), the editor warns that that run is skipped.
 
-**When a routine fires**, its prompt is typed into the channel's chat by the chat's listener, the
-way a task report the chat registered for is (`hc send`, which waits while you are typing), as a
+**When a routine fires**, its prompt is typed into the channel's chat by the chat's listener
+(`hc send`, which waits while you are typing), as a
 message that starts with `[routine <name> · scheduled 09:00 · run <id>]`. The run id is the routine
 and the time it was due for (`rt_…@2026-11-23T08:00:00.000Z`, or `@manual-<time>` for Run now), so a
 run is queued once however often its time is looked at. The message is made when it is typed in, so

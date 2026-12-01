@@ -210,8 +210,8 @@ Herdr's status and the session file.
   command that only touches it: create, rename, move, icon, describe, archive, dismiss, seen, watch, file,
   open.
 - **The listener's loop** (`listenTick`): for each open task it asks the task's harness for a `Snap`, then does
-  what it does now. A finish becomes a notice; a question becomes a card and rides along, or wakes the chat
-  when the chat registered for it. Dedupe and the unread dot work the same. The cloud loop becomes the Claude
+  what it does now. Every event that reaches the chat, a finish or a question, registered or
+  not, becomes a one-line notice; a prompt the gate keeps from the chat rides along. Dedupe and the unread dot work the same. The cloud loop becomes the Claude
   harness's cloud placement and keeps its own poll.
 - **Notices** as data: `queueNotice`, `takeNotices`, `noticeText`. Only *delivering* one is the chat harness's
   (`chat.notify`).
@@ -354,7 +354,7 @@ doesn't use the shared daemon but runs a server of its own, so the chat's server
 | --- | --- | --- |
 | A task finished (notice) | Pushed through the notices channel: one faded `← tasks: …` line, then a short turn once idle | `turn/start` with a one-line `[task notice] …` when the chat is idle; `thread/queue/add` while a turn runs, which runs after it. The RPC's answer confirms delivery, so there is no transcript matching and no typed fallback |
 | Ride-along news | The `UserPromptSubmit` hook (`pending --hook`) | The same hook and command, in Codex's hook format (its output is the same JSON shape), trusted once (below). Fallback until it's trusted: `thread/inject_items` as each event arrives |
-| A wake (a registered question) | Typed into the terminal with `hc send` | `turn/start` or `thread/queue/add`, as a notice |
+| A wake (a registered finish or question) | A notice like any other, through the notices channel | A notice like any other: `turn/start` or `thread/queue/add` |
 | A routine | Typed in with `hc send` | `thread/queue/add`: it waits for any turn in progress and never lands in a half-typed draft |
 | Idle? (refresh, notices) | `~/.claude/sessions` status and the terminal's status | The thread's status from the chat's server, and the terminal's status |
 | A draft on screen? | The `❯` line | The `›` line: empty when it shows Codex's placeholder ("Ask Codex to do anything") |

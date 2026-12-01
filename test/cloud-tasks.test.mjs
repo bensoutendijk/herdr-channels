@@ -159,18 +159,18 @@ test('the listener: working → asks you → done, each once: a question as a no
   assert.deepEqual(await tick(), []);
 });
 
-test('the listener wakes the chat on a cloud task when registered, with a cloud question\'s own words; registration is used up', async (t) => {
+test('a registered cloud question reaches the chat as the one-line notice, saying why; nothing is typed in; registration is used up', async (t) => {
   const { ok, fake, store, session, tick } = setup(t);
   await ok(['create', 'design']);
   await ok(['start', 'design', '--cloud', '--repo', 'site', '--wake-on', 'question', 'Fix the footer links']);
   fake.sessions = [session({ worker_status: 'requires_action', last_event_at: '2099-11-19T20:01:00Z', needs: 'Which page?' })];
   const did = await tick();
-  assert.equal(did[0].level, 'wake');
-  assert.match(did[0].text, /^\[task question\] #design · task "Fix the footer" \(cloud\/session_/);
-  assert.match(did[0].text, /this cloud task \(a Claude Code session at claude\.ai\/code\) of #design stopped to ask something/);
-  assert.match(did[0].text, /They answer it on claude\.ai: Open on claude\.ai in its menu in the tasks panel, or `channels link cloud\/session_\S+ --open`\. Text sent with `channels send` doesn't answer it/);
-  assert.equal(store().channels[0].tasks[0].wake, null);
-  assert.equal(store().channels[0].inbox.length, 0, 'a wake takes the event');
+  assert.equal(did[0].level, 'asks');
+  assert.match(did[0].text, /^Cloud task "Fix the footer" \(cloud\/session_\S+\) needs you: Which page\? \(you asked to hear: you started it with --wake-on question\)$/);
+  const c = store().channels[0];
+  assert.deepEqual(c.notices.map((n) => n.text), [did[0].text]);
+  assert.equal(c.tasks[0].wake, null);
+  assert.equal(c.inbox.length, 0);
 });
 
 test('only while a channel has an open cloud task, and only with cloud tasks on, is the list called; a failure is "state unknown"', async (t) => {
