@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.10.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.10.0...v2.10.1) (2026-12-01)
+
+### Bug Fixes
+
+* A wake the chat asked for arrives as the one-line tasks notice, never typed in ([#96](https://github.com/bensoutendijk/herdr-channels/issues/96)) ([547c9a3](https://github.com/bensoutendijk/herdr-channels/commit/547c9a3ed5b36e2d83fb745a6014a3aa6c3bc668)), closes [#93](https://github.com/bensoutendijk/herdr-channels/issues/93)
+
 ## [2.10.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.9.1...v2.10.0) (2026-12-01)
 
 ### Features
