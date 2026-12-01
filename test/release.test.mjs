@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkRelease, cloneVersion, compareVersions, fastForward, fetchLatest, parseFeed, parseLatest, readRelease, readUpdate, releaseStatus, update, UpdateRefused, versionOf } from '../bin/release.mjs';
-import { DONE, NEWS_MS, restartWanted, SHORT, STICKY, updateToast, versionLabel, WAIT_MS } from '../mods/channels/updates.js';
+import { BRIEF, DONE, FAILED, NEWS_MS, restartWanted, SHORT, STICKY, updateToast, versionLabel, WAIT_MS } from '../mods/channels/updates.js';
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), 'release-')));
 const NOTES = (v) => `https://github.com/bensoutendijk/herdr-channels/releases/tag/v${v}`;
@@ -202,14 +202,14 @@ test('the updates toast: one message at a time, never a question unless somethin
   const chat = (channel, behind, state = 'idle') => ({ channel, behind, state, claude: '2.1.4' });
   const updates = (...chats) => ({ build: { id: 'b', label: 'abc1234' }, claude: '2.1.5', asked: null, chats });
   // A release out: the mod installs it at once, so the toast says it is being installed, with nothing to click.
-  const updating = { key: 'updating:1.0.1', title: 'Updating herdr-channels to 1.0.1…', body: "Nothing to do. This says when it's done.", level: 'info', timeout: STICKY, action: null };
+  const updating = { key: 'updating:1.0.1', title: 'Updating herdr-channels to 1.0.1…', body: "Nothing to do. You'll get a note when it's done.", level: 'info', timeout: BRIEF, action: null };
   assert.deepEqual(updateToast({ release, now }), updating);
   assert.deepEqual(updateToast({ release, clicked: true, now }), updating);
   assert.deepEqual(updateToast({ release: { ...release, update: { state: 'running', to: '1.0.1', at } }, updates: updates(chat('general', ['channels'])), now }), updating);
   assert.deepEqual(updateToast({ release: { ...release, update: { state: 'running', to: '1.0.0', at } }, now }), updating, 'the record names the release before until the update has looked');
   // Failed: why, and a click tries again. A failure for an older release is stale: the new one is installed.
   assert.deepEqual(updateToast({ release: { ...release, update: { state: 'failed', to: '1.0.1', message: 'The clone has changes not committed. Commit or drop them, then update again.', at } }, now }),
-    { key: `failed:${at}`, title: 'Update to 1.0.1 failed', body: 'The clone has changes not committed. Commit or drop them, then update again. Click to try again.', level: 'error', timeout: STICKY, action: upd });
+    { key: `failed:${at}`, title: 'Update to 1.0.1 failed', body: 'The clone has changes not committed. Commit or drop them, then update again. Click to try again.', level: 'error', timeout: FAILED, action: upd });
   assert.equal(updateToast({ release: { ...release, update: { state: 'failed', to: '1.0.0', message: 'old', at } }, now }).key, 'updating:1.0.1');
   // Installed, a chat still to restart on it (mid-turn): the same "Updating…" toast stays, so nothing changes on screen.
   const done = { ...release, current: '1.0.1', available: false, update: { state: 'done', to: '1.0.1', message: 'Updated to 1.0.1. #design restarts when its turn ends.', at } };
@@ -226,12 +226,16 @@ test('the updates toast: one message at a time, never a question unless somethin
   assert.equal(updateToast({ updates: updates(chat('general', ['channels'])), now }), null);
   assert.equal(updateToast({ release, updates: updates(chat('general', ['claude'])), now }).key, 'updating:1.0.1');
   // Restarting (Refresh all), then what it did.
-  assert.deepEqual(updateToast({ release, refreshing: true, now }), { key: 'refreshing', title: 'Restarting chats…', body: 'Each one restarts once its turn ends. Nothing to do.', level: 'info', timeout: STICKY, action: null });
+  assert.deepEqual(updateToast({ release, refreshing: true, now }), { key: 'refreshing', title: 'Restarting chats…', body: 'Each one restarts once its turn ends. Nothing to do.', level: 'info', timeout: BRIEF, action: null });
   assert.deepEqual(updateToast({ refreshed: { message: 'Restarted #general.', at: now - 1000 }, now }), { key: `refreshed:${now - 1000}`, title: 'Chats restarted', body: 'Restarted #general.', level: 'success', timeout: SHORT, action: null });
   assert.equal(updateToast({ refreshed: { message: 'x', at: now - 1000, failed: true }, now }).level, 'error');
   // A mod-only install (a store on another machine): an update reloads the mod and restarts no chat, so it is done.
   assert.equal(updateToast({ release: done, updates: updates(chat('general', ['channels'], 'busy')), remote: true, now }).body, 'Nothing else to do.');
   assert.equal(updateToast({}), null);
+  // None stays on screen: each goes by itself within seconds (and a click closes any of them).
+  const all = [updateToast({ release, now }), updateToast({ release, refreshing: true, now }), updateToast({ release: done, updates: updates(), now }),
+    updateToast({ release: { ...release, update: { state: 'failed', to: '1.0.1', message: 'x', at } }, now }), updateToast({ refreshed: { message: 'x', at: now - 1000 }, now })];
+  for (const t of all) assert.ok(t.timeout <= 20000 && t.timeout !== STICKY, `${t.key} goes by itself`);
   assert.equal(versionLabel('1.0.1'), 'v1.0.1');
   assert.equal(versionLabel(null), null);
 });
