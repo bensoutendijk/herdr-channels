@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -227,6 +227,33 @@ test('a newer Claude Code is offered, not forced: Refresh restarts the idle chat
   await until(() => JSON.parse(ok(['list', '--json'])).updates.chats[0]?.claude === '2.1.330');
   assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.behind, { channels: 0, claude: 0, restart: 0, tasks: 0 });
   assert.deepEqual(lines('chat-launches.jsonl').map((x) => x.version), ['2.1.329', '2.1.330']);
+});
+
+test('a chat still behind after its restart is restarted once for it, then reported failed, never restarted in a loop', async (t) => {
+  const { home, dir, ok, lines, set, chatFile, runTerminal, until } = setup(t);
+  set('installed', '2.1.329');
+  ok(['create', 'general']);
+  const id = JSON.parse(ok(['list', '--json'])).channels[0].id;
+  const { address } = JSON.parse(ok(['chat', 'general', '--bg', '--json']));
+  set('lifetime', '60000');
+  runTerminal(lines('hc-runs.jsonl')[0].argv, address);
+  const first = await until(() => chatFile(id));
+  await until(() => JSON.parse(ok(['list', '--json'])).updates.chats[0]?.state === 'idle');
+  // Claude Code says 2.1.330 is installed, but the claude a chat starts is still 2.1.329: a restart can't catch it up.
+  const target = realpathSync(join(home, 'bin', 'claude'));
+  const st = statSync(target);
+  writeFileSync(join(dir, 'claude-version.json'), JSON.stringify({ key: `${target}:${st.size}:${st.mtimeMs}`, version: '2.1.330' }));
+  const r = JSON.parse(ok(['refresh', '--json']));
+  assert.deepEqual(r.chats.map((x) => [x.did, x.behind]), [['restarted', ['claude']]]);
+  const second = await until(() => { const c = chatFile(id); return c && c.pid !== first.pid ? c : null; });
+  await until(() => JSON.parse(ok(['list', '--json'])).updates.chats[0]?.state === 'idle');
+  for (let i = 0; i < 2; i++) {
+    const again = JSON.parse(ok(['refresh', '--json']));
+    assert.deepEqual(again.chats.map((x) => [x.did, x.why]), [['failed', 'it was restarted for this and is still behind on claude']]);
+    assert.match(again.summary, /#general couldn't restart: it was restarted for this/);
+  }
+  assert.equal(lines('stops.jsonl').length, 1, 'stopped once, never again for the same thing');
+  assert.equal(chatFile(id).pid, second.pid);
 });
 
 test('a chat started before the restart loop ends when its claude is stopped, and is started again in the loop; its prompt suggestion is told from a draft', async (t) => {

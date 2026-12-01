@@ -2419,7 +2419,7 @@ export function startListener({ dir, deps, channelId, terminal, codex = null }) 
         if (Date.now() - lastRefresh >= LISTEN.refreshMs) {
           lastRefresh = Date.now();
           const r = await refreshChats({ dir, deps, only: channelId, self: true });
-          for (const x of r.chats) if (x.did !== 'waits') log(x.did === 'restarted' ? `restarting on what is installed now (${x.behind.join(', ')})` : `couldn't restart: ${x.why}`);
+          for (const x of r.chats) if (x.did !== 'waits' && !x.again) log(x.did === 'restarted' ? `restarting on what is installed now (${x.behind.join(', ')})` : `couldn't restart: ${x.why}`);
         }
       }
     } catch (err) { log(`look failed: ${err.message}`); }
@@ -2608,7 +2608,7 @@ export async function tick({ dir, deps, now = Date.now(), ensure = ensureChat })
     // Chats left behind by an install or a Refresh while they were mid-turn: restarted now if their turn is over.
     let refreshed = [];
     try {
-      refreshed = (await refreshChats({ dir, deps, ensure })).chats.filter((x) => x.did !== 'waits');
+      refreshed = (await refreshChats({ dir, deps, ensure })).chats.filter((x) => x.did !== 'waits' && !x.again);
       for (const x of refreshed) tickLog(dir, x.did === 'restarted' ? `restarted #${x.channel}'s chat on what is installed now (${x.behind.join(', ')})` : `couldn't restart #${x.channel}'s chat: ${x.why}`);
     } catch (err) { tickLog(dir, `refresh failed: ${err.message}`); }
     // A newer herdr-channels release: looked up now and then (bin/release.mjs), never installed from here.
@@ -2903,6 +2903,7 @@ export function writeBuild(dir, build) {
 const restartFile = (dir, channelId) => join(dir, `restart-${channelId}.json`);
 const askedFile = (dir) => join(dir, 'refresh.json'); // { claude: version, at }: a Claude Code refresh asked for
 const allFile = (dir) => join(dir, 'refresh-all.json'); // { at }: a restart of every chat asked for
+const chatsMemoFile = (dir) => join(dir, 'refresh-chats.json'); // the loop guard: what each chat was last restarted for
 
 // Version strings compared part by part (2.1.330 > 2.1.329); null when either isn't one.
 export function compareVersions(a, b) {
@@ -3180,15 +3181,32 @@ export async function refreshChats({ dir, deps, claude = false, all = false, ens
     }
     const out = [];
     const restarted = new Set();
+    // The loop guard: a chat is restarted at most once for one thing (what it was behind on, and the build, Claude
+    // Code, Codex, harness or Refresh all it should come back on). Still behind on exactly that afterwards, it is
+    // reported failed and never restarted for it again (its listener looks every LISTEN.refreshMs, so without this a
+    // chat that can't catch up would restart each time it went idle); only something new restarts it again.
+    const memo = readJson(chatsMemoFile(dir)) ?? {};
+    const allAt = readJson(allFile(dir))?.at ?? '';
     for (const x of status.chats) {
       if (only && x.id !== only) continue;
       const why = x.behind.filter((b) => b === 'channels' || b === 'restart' || b === 'harness' || (b === 'claude' && status.asked) || (b === 'codex' && status.asked_codex));
-      if (!why.length) continue;
+      if (!why.length) { delete memo[x.id]; continue; } // caught up: a later change may restart it again
+      const key = [why.join(','), status.build?.id ?? '', why.includes('claude') ? status.claude : '', why.includes('codex') ? status.harnesses.codex : '', why.includes('restart') ? allAt : '', x.harness ?? DEFAULT_HARNESS].join('|');
+      const tried = memo[x.id];
+      if (tried?.key === key) {
+        const again = tried.did === 'failed'; // said once already: the listener and the tick log it only the first time
+        if (!again) Object.assign(tried, { did: 'failed', why: `it was restarted for this and is still behind on ${why.join(' and ')}`, at: new Date().toISOString() });
+        out.push({ channel: x.channel, behind: why, did: 'failed', why: tried.why, again });
+        continue;
+      }
       if (x.state !== 'idle') { out.push({ channel: x.channel, behind: why, did: 'waits', why: x.state ? `its ${x.harness === 'codex' ? 'Codex thread' : 'claude'} is ${x.state}` : 'it is starting' }); continue; }
       const r = { channel: x.channel, behind: why, ...(await restartChat({ dir, deps, chat: x, ensure, self })) };
-      if (r.did === 'restarted') restarted.add(x.id);
+      if (r.did === 'restarted') { restarted.add(x.id); memo[x.id] = { key, did: 'restarted', why: null, at: new Date().toISOString() }; }
       out.push(r);
     }
+    for (const [k, v] of Object.entries(memo)) if (!(Date.now() - Date.parse(v?.at) < 30 * 86_400_000)) delete memo[k];
+    if (Object.keys(memo).length) writeAtomic(chatsMemoFile(dir), `${JSON.stringify(memo)}\n`);
+    else rmSync(chatsMemoFile(dir), { force: true });
     // The tasks, when a Refresh asked for them and until none waits.
     const tasks = readJson(askedFile(dir))?.tasks ? await refreshTasks({ dir, deps, version: status.claude, only }) : [];
     if (!only && !tasks.some((r) => r.did === 'waits')) dropAsked(dir, ['tasks']);
