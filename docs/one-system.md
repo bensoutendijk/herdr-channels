@@ -141,9 +141,16 @@ the home server are never refreshed for a test: a throwaway channel is used (`--
    `capabilities` adds its features, and `test/backends.test.mjs` proves the seam with a fake adapter. Without an
    adapter nothing changes: the work laptop and the `--on <hub>` panel behave exactly as before. A command on a bare
    id or this machine's tasks never loads an adapter, so a broken one can't stop local work.
-2. **Core: store compatibility (herdr-channels).** Read and write the hub's store as is: `v` key, `machine` field on tasks
-   and chat, `codex`, `revived_at`, `judge`, `queue`, `notices`. The core is pointed at a copy of the home server's store in a
-   sandbox and `list --json` must match `hub channels list --json`, apart from the new fields.
+2. **Core: store compatibility (herdr-channels). Done.** Checked on a sandbox copy of the home server's real store
+   (22 channels, 105 tasks on three machines): `list --json` matches `hub channels list --json` field for field,
+   apart from what is live (states, a job's current title), the description paths, and the routine health fields
+   that only the core has (`fail_after`, `grace_min`). Writes keep every key, including the hub's `judge`, `notices`
+   and `v: 2`. The core only adds an empty `runs` to each channel. The one gap found was fixed: commands that only
+   touch the record (dismiss, seen, viewing, why, move-task) now take a task filed under another machine, and
+   `watch` refuses one, since the listener can't see it yet. `test/hub-store.test.mjs` pins all of this. Found for
+   later steps: the hub's live states say `waiting_on_ben` where the core says `waiting_on_user`, so the adapter's
+   `look` maps them (step 3). The timer's hint names launchd, and the tick moves to systemd on the home server
+   (step 5).
 3. **Hub: the adapter, behind a flag (hub).** `channels-adapter.mjs` implements Backend over the hub and
    clients, tested against the core's fake-backend contract tests. Nothing uses it yet.
 4. **home server: one throwaway channel on the core (core and hub).** Install herdr-channels headless on the home server. `hub channels`
