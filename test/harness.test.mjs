@@ -292,7 +292,7 @@ test('a task\'s own settings merge under channels\' own, and its flags go before
     ['--settings', JSON.stringify({ enabledPlugins: { other: true, feed: true }, env: { A: '1' }, outputStyle: 'Proactive' }), '--channels', 'plugin:feed', '--']);
   assert.deepEqual(withSettings([], { outputStyle: 'Proactive' }), ['--settings', '{"outputStyle":"Proactive"}', '--'], 'unchanged without the user\'s');
   const a = terminalArgs({ dir: '/s', sessionId: 'sid', name: 'T', settings: { env: { A: '1' } }, args: ['--effort', 'high'], brief: 'Go' });
-  assert.deepEqual(JSON.parse(a[a.indexOf('--settings') + 1]), { disableAgentView: true, env: { A: '1' } });
+  assert.deepEqual(JSON.parse(a[a.indexOf('--settings') + 1]), { disableAgentView: true, tui: 'fullscreen', env: { A: '1' } });
   assert.deepEqual(a.slice(-4), ['--effort', 'high', '--', 'Go']);
   const r = terminalArgs({ dir: '/s', sessionId: 'sid', resume: true, name: 'T', args: ['--effort', 'high'] });
   assert.deepEqual(r.slice(-2), ['--effort', 'high'], 'kept on a resume, which passes everything again');
