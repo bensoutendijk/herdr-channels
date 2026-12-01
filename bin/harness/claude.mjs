@@ -613,7 +613,7 @@ export function look(sc, t) {
   const { home, jobs, live } = sc;
   const sid = sessionIdOf(home, t);
   const l = sid ? live.get(sid) ?? null : null;
-  const job = sid ? jobs.get(sid) ?? (t.terminal ? terminalJob(home, sid, l) : null) : null;
+  const job = sid ? (t.terminal ? terminalJob(home, sid, l) : jobs.get(sid) ?? null) : null;
   const st = sessionState(home, sid, { live: l, job });
   const kind = st.state === 'done' || st.state === 'failed' ? 'done' : st.state === 'waiting_on_user' || st.state === 'blocked' ? 'needs' : null;
   let work = job?.work ?? 0;
@@ -663,7 +663,7 @@ function standingRow(sc, t, sid, local) {
   const none = { standing: null, state: null, doing: null, ended_at: null, background: null, stale: false, since: null };
   if (t.machine !== local || t.dismissed_at || !sid) return none;
   const l = sc.live.get(sid) ?? null;
-  const job = sc.jobs.get(sid) ?? (t.terminal ? terminalJob(sc.home, sid, l) : null);
+  const job = t.terminal ? terminalJob(sc.home, sid, l) : sc.jobs.get(sid) ?? null;
   if (!job && !l) return none; // not a background session, or its records are gone: the store's word stands
   const st = sessionState(sc.home, sid, { live: l, job });
   return { standing: standingOf(st), state: st.state, doing: st.doing ?? null, ended_at: st.ended_at ?? null, background: st.background ?? null, stale: Boolean(st.stale), since: st.since ?? null };
@@ -717,7 +717,7 @@ export async function find({ deps, id, machine }) {
 export async function facts({ deps, id, machine, terminal = false }) {
   const s = await find({ deps, id, machine });
   const l = readLive(deps.home).get(s.session_id) ?? null;
-  const job = readJobs(deps.home).get(s.session_id) ?? (terminal ? terminalJob(deps.home, s.session_id, l) : null);
+  const job = terminal ? terminalJob(deps.home, s.session_id, l) : readJobs(deps.home).get(s.session_id) ?? null;
   return { s, job, live: l, st: sessionState(deps.home, s.session_id, { live: l, job }) };
 }
 
@@ -850,19 +850,14 @@ export async function send({ deps, facts: { s, job, live, st }, body, machine, s
   const secs = `${Math.round(stopWaitMs / 100) / 10}s`;
   // The job's own process, to stop: not someone's interactive Claude Code that has the session open.
   const own = live?.kind === 'interactive' ? null : live;
-  if (own) {
-    const stop = await deps.run(deps.claude, ['stop', jobId], { cwd: deps.home, env: cleanEnv(), timeout: 60_000 });
-    if (stop.code !== 0) fail(`Couldn't stop ${jobId} to wake it: ${cut(oneLine(stop.err || stop.out || 'no output'), 240)}`);
-    if (!(await exited(deps, own.pid, stopWaitMs))) {
-      fail(`${ref} was told to stop, but its process (pid ${own.pid}) still runs after ${secs}. The message wasn't sent and nothing was started, since resuming it now would start a copy. Send it again in a moment.`);
-    }
-  }
-  // Claude Code starts a copy when any background process of its own still holds the session, not only the one
-  // stopped above (issue #58): another record of the session, or a worker its daemon still lists. Those are waited
-  // for too, as long as the stop was.
-  const left = await released(deps, s.session_id, stopWaitMs);
+  // Claude Code starts a copy when any background process of its own still holds the session, not only the job's
+  // (issue #58): another record of the session, or a worker its daemon still lists. The job is stopped, and a
+  // background process of the session that outlives that is ended (stopOwn).
+  const left = await stopOwn({ deps, sid: s.session_id, job: own ? jobId : null, ms: stopWaitMs });
   if (left.length) {
-    fail(`${ref} still has a Claude Code background process after ${secs} (${left.map(holderLine).join('; ')}). The message wasn't sent and nothing was started, since resuming it now would start a copy. Send it again in a moment.`);
+    fail(left.some((h) => h.status === 'busy')
+      ? `${ref} started a turn as it was being stopped to take the message (${left.map(holderLine).join('; ')}). Nothing was sent; send it again once that turn is over.`
+      : `${ref} still has a Claude Code background process after ${secs} (${left.map(holderLine).join('; ')}) that wouldn't end. The message wasn't sent and nothing was started, since resuming it now would start a copy.`);
   }
   // Resumed from the folder the session last worked in, as its transcript says (a worktree it moved into, say),
   // which is where Claude Code keeps its transcript; the folder it started in when that one is gone.
@@ -923,7 +918,7 @@ export function holders(home, sid) {
   for (const r of liveRecords(home)) {
     if (r.sessionId !== sid) continue;
     if (r.kind === 'interactive' && r.parkedJobId) continue;
-    out.push({ pid: r.pid, kind: r.kind ?? null, cwd: r.cwd ?? null });
+    out.push({ pid: r.pid, kind: r.kind ?? null, cwd: r.cwd ?? null, status: r.status ?? null });
   }
   return out;
 }
@@ -939,11 +934,103 @@ async function released(deps, sid, ms) {
     if (!left.length) {
       const a = (await listAgents(deps)).find((x) => x?.sessionId === sid && x.kind !== 'interactive' && Number.isInteger(x.pid) && alive(x.pid));
       if (!a) return [];
-      left.push({ pid: a.pid, kind: a.kind ?? null, via: 'listed by claude agents' });
+      left.push({ pid: a.pid, kind: a.kind ?? null, status: a.status ?? null, via: 'listed by claude agents' });
     }
     if (Date.now() > until) return left;
     await deps.sleep(200);
   }
+}
+
+// Whether a process is a Claude Code one (its command line runs claude or one of its installed versions): a pid
+// taken from a record is checked before it is signalled.
+function isClaudeProcess(pid) {
+  const r = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+  const cmd = `${r.stdout ?? ''}`.trim();
+  return Boolean(cmd) && /(^|\/|\s)claude(\s|$)|\/claude\/versions\/|(^|\s)claude bg-/.test(cmd);
+}
+
+// The panel shows a background task through a viewer (mods/channels/viewer.py: `claude attach <job>` in a loop, in a
+// herdr-core terminal named "<prefix>-<job or session id's first part>"), and an attach wakes a stopped job again
+// within a second, in a worker of its own: a stop followed by a resume then finds the session running (a resume
+// starts a copy, and a send that waits for it waits forever). So before a task's job is stopped, its viewers are
+// closed. They are only views of it: the session goes on, and the panel opens it again when asked.
+export const VIEWER_PREFIXES = ['cv4', 'cv3', 'ch'];
+export async function closeViewers(deps, { sid, job }) {
+  if (!deps.hc) return [];
+  const ids = [...new Set([job, `${sid ?? ''}`.split('-')[0]].filter(Boolean))];
+  const names = new Set(VIEWER_PREFIXES.flatMap((p) => ids.map((x) => `${p}-${x}`.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32))));
+  const r = await deps.run(deps.hc, ['ls', '--json'], { timeout: 15_000 });
+  let terms = [];
+  try { terms = JSON.parse(r.out)?.terminals ?? []; } catch { terms = []; }
+  const hits = terms.filter((t) => t?.state === 'live' && names.has(t.name));
+  for (const t of hits) await deps.run(deps.hc, ['kill', t.address], { timeout: 15_000 });
+  return hits.map((t) => t.name);
+}
+
+// Stops a background task's own Claude Code process so the session is free for something else to continue it: its
+// job is stopped (`claude stop`), and a background process of the same session that still runs after that (a
+// worker whose daemon has lost track of it, which `claude stop` doesn't reach, and which Claude Code counts as the
+// session running, so a resume would start a copy) is ended with SIGTERM, then SIGKILL. Only background processes
+// of this very session are signalled, never an interactive Claude Code (someone's own, open on it), and never one
+// mid-turn. Answers what still holds the session ([] when nothing does).
+export async function stopOwn({ deps, sid, job, ms = 30_000 }) {
+  await closeViewers(deps, { sid, job });
+  const stopJob = () => (job ? deps.run(deps.claude, ['stop', job], { cwd: deps.home, env: cleanEnv(), timeout: 60_000 }) : null);
+  await stopJob();
+  let left = await released(deps, sid, ms);
+  for (let round = 0; left.length && round < 2; round++) {
+    if (left.some((h) => h.status === 'busy')) return left;
+    const ours = left.filter((h) => isClaudeProcess(h.pid));
+    if (!ours.length) return left;
+    for (const h of ours) { try { process.kill(h.pid, 'SIGTERM'); } catch { /* gone */ } }
+    for (const h of ours) if (!(await exited(deps, h.pid, 5_000)) && isClaudeProcess(h.pid)) { try { process.kill(h.pid, 'SIGKILL'); } catch { /* gone */ } }
+    // Its daemon may start the job again when its process ends: the job is stopped once more.
+    await stopJob();
+    left = await released(deps, sid, 5_000);
+  }
+  return left;
+}
+
+// Where Claude Code tasks run on this Mac: in hidden terminals with the feed as a development channel, unless its
+// managed settings approve the channel-messages plugin (then as background sessions with it). CHANNELS_TASKS
+// (deps.taskMode) can say which. Needs herdr-core (hc).
+export function tasksInTerminal(deps) {
+  if (!deps.hc || deps.taskMode === 'bg') return false;
+  if (deps.taskMode === 'terminal') return true;
+  return !feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {}).length;
+}
+
+// The value a command line gives an option, or null.
+const optionOf = (argv, name) => {
+  const a = Array.isArray(argv) ? argv : [];
+  for (let i = 0; i < a.length && a[i] !== '--'; i++) if (a[i] === name && a[i + 1] != null) return `${a[i + 1]}`;
+  return null;
+};
+
+// Moves a background task (`claude --bg`, from before tasks ran in hidden terminals, or started where the plugin
+// was approved) into a hidden terminal of its own with the feed as its development channel, on the same session:
+// its own background process is stopped (stopOwn), and the session starts again in the terminal (`claude --resume`),
+// keeping its name, permission mode and model. Nothing of the conversation is lost and it takes no turn for it; its
+// stopped job stays in Claude Code's list. Its turn must be over: the caller checks. Answers { terminal, launch,
+// from_job } for the store. Throws a HarnessError the user can read.
+export async function moveToTerminal({ deps, dir, task, job = null, live = null, stopWaitMs = 30_000 }) {
+  const sid = task.session_id;
+  const ref = `${task.machine}/${sid}`;
+  if (!deps.hc) fail(`${ref} runs as a background session without the channel, and herdr-core (hc) isn't here to move it into a terminal with it. Nothing was sent.`);
+  if (live?.kind === 'interactive') fail(`${ref} is open in a Claude Code of its own (pid ${live.pid}), not as the task's background session, so it can't be moved onto the channel. Close it there, then send again. Nothing was sent.`);
+  const j = jobState(deps.home, job);
+  const flags = Array.isArray(j?.respawnFlags) ? j.respawnFlags : [];
+  const launch = { mode: optionOf(flags, '--permission-mode') ?? task.launch?.mode ?? null, model: optionOf(flags, '--model') ?? task.launch?.model ?? null };
+  const left = await stopOwn({ deps, sid, job, ms: stopWaitMs });
+  if (left.length) {
+    const busy = left.some((h) => h.status === 'busy');
+    fail(busy
+      ? `${ref} started a turn as it was being moved onto the channel (${left.map(holderLine).join('; ')}). Nothing was sent; send it again once that turn is over.`
+      : `${ref}'s background process wouldn't end (${left.map(holderLine).join('; ')}), so it couldn't be moved onto the channel without starting a copy. Nothing was sent.`);
+  }
+  const name = task.name || j?.name || transcriptTitle(deps.home, sid) || 'Task';
+  const t = await wakeTerminal({ deps, dir, task: { ...task, name, launch }, cwd: transcriptCwd(j?.linkScanPath && existsSync(j.linkScanPath) ? j.linkScanPath : findTranscript(deps.home, sid)) });
+  return { terminal: t.terminal, launch, from_job: job };
 }
 
 // Why a resume started a copy, for the user: Claude Code's own note on it (it prints one, naming the reason), and
@@ -1094,6 +1181,8 @@ export async function launchOf({ deps, dir, task, live }) {
   const job = jobState(deps.home, live?.job ?? task.job);
   if (!Array.isArray(job?.respawnFlags)) return null;
   const now = launchKey(job.respawnFlags);
+  // A background task where tasks run in hidden terminals is behind on where it runs: it moves into one.
+  if (tasksInTerminal(deps)) return { now, want: 'terminal', behind: true };
   const want = launchKey(bgOptions(deps));
   return { now, want, behind: now !== want };
 }
@@ -1117,6 +1206,9 @@ export async function freshFlags(deps, job) {
   }
   return launchKey(readJson(file)?.respawnFlags) === want;
 }
+
+// How long a restart watches for the task's own job to be woken again by something else after its stop.
+const WOKEN_MS = Number(process.env.CHANNELS_WOKEN_MS ?? 6_000);
 
 // Restarts a running task whose turn is over on what is installed now (see above). `live` is its process's record as
 // the refresh saw it idle. Answers { did: 'restarted' | 'waits' | 'failed', why }.
@@ -1146,11 +1238,23 @@ export async function restartTask({ deps, dir, task, live }) {
   if (!job) return { did: 'failed', why: 'it isn\'t a background session' };
   const busy = still();
   if (busy) return { did: 'waits', why: busy };
+  // Where tasks run in hidden terminals, a background task moves into one, onto the channel.
+  if (tasksInTerminal(deps) && dir) {
+    try { return { did: 'restarted', moved: await moveToTerminal({ deps, dir, task, job, live }) }; } catch (err) { return { did: 'failed', why: err.message }; }
+  }
+  // Today's options go in before the stop as well as after it (the same as the hub's own restart): whatever wakes the job again
+  // (an attach someone has open on it) starts it on them, and its own job running again is the restart.
+  await freshFlags(deps, job);
+  await closeViewers(deps, { sid, job });
   const stop = await deps.run(deps.claude, ['stop', job], { cwd: deps.home, env: cleanEnv(), timeout: 60_000 });
   if (stop.code !== 0) return { did: 'failed', why: `couldn't stop it: ${cut(oneLine(stop.err || stop.out || 'no output'), 200)}` };
   if (!(await exited(deps, live.pid, 30_000))) return { did: 'failed', why: `its claude still runs 30s after it was stopped (pid ${live.pid}); it resumes with the next message` };
+  for (const until = Date.now() + WOKEN_MS; Date.now() < until; await deps.sleep(250)) {
+    const again = readLive(deps.home).get(sid);
+    if (again && again.pid !== live.pid && again.job === job) return { did: 'restarted', woken: true };
+  }
   const left = await released(deps, sid, 30_000);
-  if (left.length) return { did: 'failed', why: `it stopped, but another Claude Code process still holds it (${left.map(holderLine).join('; ')}); it resumes with the next message` };
+  if (left.length) return { did: 'failed', why: `it was stopped, but a Claude Code background process still holds it (${left.map(holderLine).join('; ')}); it resumes with the next message` };
   if (!(await freshFlags(deps, job))) return { did: 'failed', why: 'it stopped, but its job\'s options couldn\'t be set; it resumes with the next message' };
   return wakeJob({ deps, sid, job, cwd: live.cwd });
 }

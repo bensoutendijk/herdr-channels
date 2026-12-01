@@ -13,16 +13,17 @@ import { launchKey, respawnWith } from '../bin/harness/claude.mjs';
 
 const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
 
-// A running session: writes its record (version and status from files the test sets) until it is stopped.
+// A running session: writes its record (version and status from files the test sets) until it is stopped. A session
+// in a terminal of its own (kind "interactive") has no job.
 const SESSION = `
 const fs = require('fs'); const path = require('path');
-const [home, sid, job, version] = process.argv.slice(2);
+const [home, sid, job, version, kind = 'bg'] = process.argv.slice(2);
 const at = (f) => path.join(home, f);
 const read = (f, d) => (fs.existsSync(at(f)) ? fs.readFileSync(at(f), 'utf8').trim() : d);
 const dir = path.join(home, '.claude', 'sessions');
 fs.mkdirSync(dir, { recursive: true });
 const record = path.join(dir, process.pid + '.json');
-const write = () => { fs.writeFileSync(record + '.tmp', JSON.stringify({ pid: process.pid, sessionId: sid, jobId: job, kind: 'bg', version, status: read('status-' + job, 'idle'), startedAt: Date.now() })); fs.renameSync(record + '.tmp', record); };
+const write = () => { fs.writeFileSync(record + '.tmp', JSON.stringify({ pid: process.pid, sessionId: sid, ...(job ? { jobId: job } : {}), kind, version, status: read('status-' + job, 'idle'), startedAt: Date.now() })); fs.renameSync(record + '.tmp', record); };
 write();
 setInterval(write, 50);
 process.on('SIGTERM', () => { fs.rmSync(record, { force: true }); process.exit(0); });
@@ -62,7 +63,36 @@ if (args[0] === '--bg' && args[1] === '--resume') {
 process.exit(2);
 `;
 
-function setup(t) {
+// hc: a task's hidden terminal (\`run --name task-…\`) starts its claude (a session in a terminal, on the session
+// \`--resume\` names), shows Claude Code's development-channel warning until a key answers it, and is live by name.
+const FAKE_HC = (home) => `#!/usr/bin/env node
+const fs = require('fs'); const path = require('path'); const { spawn } = require('child_process');
+const home = ${JSON.stringify(home)};
+const args = process.argv.slice(2);
+const at = (f) => path.join(home, f);
+const term = (name) => at('hc-term-' + name);
+if (args[0] === 'run') {
+  fs.appendFileSync(at('hc-runs.jsonl'), JSON.stringify({ args: args.slice(1) }) + '\\n');
+  const name = args[args.indexOf('--name') + 1];
+  const sid = args[args.indexOf('--resume') + 1];
+  const version = fs.existsSync(at('installed')) ? fs.readFileSync(at('installed'), 'utf8').trim() : '2.1.330';
+  const p = spawn(process.execPath, [at('session.js'), home, sid, '', version, 'interactive'], { detached: true, stdio: 'ignore' });
+  p.unref();
+  fs.appendFileSync(at('pids'), p.pid + '\\n');
+  fs.writeFileSync(term(name), 'tt1');
+  process.stdout.write(JSON.stringify({ address: 'tt1', name, state: 'live' })); process.exit(0);
+}
+if (args[0] === 'get') {
+  if (fs.existsSync(term(args[1]))) { process.stdout.write(JSON.stringify({ address: 'tt1', name: args[1], state: 'live', status: 'idle' })); process.exit(0); }
+  process.exit(1);
+}
+if (args[0] === 'read') { process.stdout.write(fs.existsSync(at('hc-screen-warning')) ? fs.readFileSync(at('hc-screen-warning'), 'utf8') : ''); process.exit(0); }
+if (args[0] === 'keys') { fs.appendFileSync(at('hc-keys.jsonl'), JSON.stringify({ keys: args.slice(2) }) + '\\n'); fs.rmSync(at('hc-screen-warning'), { force: true }); process.exit(0); }
+process.exit(0);
+`;
+
+// \`terminals\`: this Mac runs tasks in hidden terminals (the plugin isn't approved), with herdr-core's hc standing in.
+function setup(t, { terminals = false } = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'refresh-tasks-')));
   t.after(() => {
     const pids = existsSync(join(home, 'pids')) ? readFileSync(join(home, 'pids'), 'utf8').split('\n').filter(Boolean) : [];
@@ -73,8 +103,10 @@ function setup(t) {
   writeFileSync(join(home, 'session.js'), SESSION);
   writeFileSync(join(home, 'bin', 'claude'), FAKE_CLAUDE(home));
   chmodSync(join(home, 'bin', 'claude'), 0o755);
+  writeFileSync(join(home, 'bin', 'hc'), FAKE_HC(home));
+  chmodSync(join(home, 'bin', 'hc'), 0o755);
   const dir = join(home, 'store');
-  const env = { ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: join(home, 'projects'), CHANNELS_MACHINE: 'testmac', CHANNELS_CLAUDE: join(home, 'bin', 'claude'), CHANNELS_HC: join(home, 'bin', 'nohc'), HC_TERMINAL_ID: '', CHANNELS_BIN: '', CHANNELS_REMOTE_CONTROL: '', CHANNELS_STOP_WAIT_MS: '3000' };
+  const env = { ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: join(home, 'projects'), CHANNELS_MACHINE: 'testmac', CHANNELS_CLAUDE: join(home, 'bin', 'claude'), CHANNELS_HC: join(home, 'bin', 'nohc'), HC_TERMINAL_ID: '', CHANNELS_BIN: '', CHANNELS_REMOTE_CONTROL: '', CHANNELS_STOP_WAIT_MS: '3000', CHANNELS_WOKEN_MS: '200', CHANNELS_TASKS: 'bg', CHANNELS_FEED_POLICY: join(home, 'no-policy'), ...(terminals ? { CHANNELS_TASKS: '', CHANNELS_HC: join(home, 'bin', 'hc') } : {}) };
   const ok = (args) => { const r = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env, timeout: 90000 }); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}${r.stdout}`); return r.stdout; };
   const lines = (f) => (existsSync(join(home, f)) ? readFileSync(join(home, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const set = (f, v) => writeFileSync(join(home, f), v);
@@ -171,6 +203,32 @@ test('a task mid-turn waits, and restarts once its turn is over; one on an older
   assert.match(after.summary, /on Claude Code 2\.1\.331/);
   assert.equal(lines('resumes.jsonl')[0].version, '2.1.331');
   assert.equal(existsSync(join(dir, 'refresh.json')), false);
+});
+
+// Where tasks run in hidden terminals, a background task from before they did is behind on where it runs: Refresh
+// moves it into a terminal of its own with the feed as its development channel, on the same session, once its turn is
+// over. It is stopped, never resumed as a background session, and the store keeps its terminal.
+test('where tasks run in hidden terminals, Refresh moves an idle background task into one, on the same session', async (t) => {
+  const { home, dir, ok, lines, task, sessionsUp, until } = setup(t, { terminals: true });
+  ok(['create', 'web']);
+  const a = task(1, { flags: TODAY });
+  await sessionsUp(1);
+  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.tasks.map((x) => [x.ref, x.behind]), [[`testmac/${a.sid}`, ['settings']]]);
+  writeFileSync(join(home, 'hc-screen-warning'), ' WARNING: Loading development channels\n ❯ 1. I am using this for local development\n   2. Exit\n');
+  const r = JSON.parse(ok(['refresh', '--json']));
+  assert.deepEqual(r.tasks.map((x) => [x.ref, x.did]), [[`testmac/${a.sid}`, 'restarted']]);
+  assert.deepEqual(lines('stops.jsonl'), [{ job: a.job }]);
+  assert.deepEqual(lines('resumes.jsonl'), [], 'never resumed as a background session');
+  const [run] = lines('hc-runs.jsonl');
+  assert.equal(run.args[run.args.indexOf('--name') + 1], 'task-100000000000');
+  const claudeArgs = run.args.slice(run.args.indexOf(join(home, 'bin', 'claude')) + 1);
+  assert.deepEqual(claudeArgs.slice(0, 6), ['--resume', a.sid, '-n', 'Task 1', '--permission-mode', 'auto']);
+  assert.ok(claudeArgs.includes('--dangerously-load-development-channels'), 'the feed as its development channel');
+  assert.deepEqual(lines('hc-keys.jsonl').map((k) => k.keys), [['enter']], 'its warning answered');
+  const t0 = JSON.parse(readFileSync(join(dir, 'channels.json'), 'utf8')).channels[0].tasks[0];
+  assert.deepEqual([t0.terminal, t0.launch, t0.job, t0.moved_from_job], ['task-100000000000', { mode: 'auto', model: null }, null, a.job]);
+  await until(() => JSON.parse(ok(['list', '--json'])).updates.tasks.length === 0);
+  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.tasks, [], 'no longer behind');
 });
 
 test('a refresh\'s summary names the tasks it restarted, left waiting or couldn\'t restart', () => {
