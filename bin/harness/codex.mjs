@@ -177,10 +177,11 @@ export async function installed({ dir, deps }) {
 // developer instructions and CLAUDE.md as the fallback for AGENTS.md, then its name and its first turn, the brief.
 // When the daemon can't be reached, or won't take the thread, the task runs in a terminal instead (terminal mode).
 // Answers { session_id, job: null, codex: { mode, sandbox, approval, model, terminal?, why? } }.
-export async function start({ deps, cwd, brief, name, model = null, mode = null }) {
+export async function start({ deps, cwd, brief, name, model = null, mode = null, launch = null }) {
   checkStart({ mode });
   const m = modeOf(mode);
-  const kept = { sandbox: m.sandbox, approval: m.approval, model: model ?? null };
+  const env = envOf(launch);
+  const kept = { sandbox: m.sandbox, approval: m.approval, model: model ?? null, ...(env ? { env } : {}) };
   let why = null;
   if (deps.codexMode !== 'terminal') {
     let c = null;
@@ -191,7 +192,7 @@ export async function start({ deps, cwd, brief, name, model = null, mode = null 
         try {
           thread = await rpc.startThread(c, {
             cwd, sandbox: m.sandbox, approvalPolicy: m.approval, ...(m.reviewer ? { approvalsReviewer: m.reviewer } : {}), ...(model ? { model } : {}),
-            developerInstructions: QUESTION_RULE, config: { project_doc_fallback_filenames: ['CLAUDE.md'] },
+            developerInstructions: QUESTION_RULE, config: { project_doc_fallback_filenames: ['CLAUDE.md'], ...envConfig(env) },
           });
         } catch (err) { why = `Codex's service didn't take the task (${cut(oneLine(err.message), 160)})`; }
         if (thread?.id) {
@@ -208,11 +209,16 @@ export async function start({ deps, cwd, brief, name, model = null, mode = null 
 }
 
 const toml = (s) => JSON.stringify(s); // a TOML basic string is a JSON string
+// A task's --env (channels start): set for the commands Codex runs for it (shell_environment_policy.set), the one place
+// a Codex thread takes an environment of its own. Given at start and again at each resume.
+const envOf = (launch) => (launch?.env && Object.keys(launch.env).length ? launch.env : null);
+const envConfig = (env) => (env ? Object.fromEntries(Object.entries(env).map(([k, v]) => [`shell_environment_policy.set.${k}`, `${v}`])) : {});
+export const envArgs = (env) => (env ? Object.entries(env).flatMap(([k, v]) => ['-c', `shell_environment_policy.set.${k}=${toml(`${v}`)}`]) : []);
 async function startInTerminal({ deps, cwd, brief, name, m, kept, why }) {
   const codex = onPath(deps.codex) ?? deps.codex;
   const term = `codex-${Math.random().toString(16).slice(2, 10)}`;
   const since = Date.now() - 2000;
-  const args = [codex, '-s', m.sandbox, '-a', m.approval, '-c', `developer_instructions=${toml(QUESTION_RULE)}`, '-c', 'project_doc_fallback_filenames=["CLAUDE.md"]', ...(kept.model ? ['-m', kept.model] : []), brief];
+  const args = [codex, '-s', m.sandbox, '-a', m.approval, '-c', `developer_instructions=${toml(QUESTION_RULE)}`, '-c', 'project_doc_fallback_filenames=["CLAUDE.md"]', ...envArgs(kept.env), ...(kept.model ? ['-m', kept.model] : []), brief];
   const r = await deps.run(deps.hc, ['run', '--bg', '--json', '--no-parent', '--name', term, '--cwd', cwd, '--', ...args], { timeout: 30_000 });
   let address = null;
   try { address = JSON.parse(r.out).address ?? null; } catch { /* below */ }
@@ -254,17 +260,18 @@ function firstLine(file) {
 
 // An empty task (the panel's New Codex session): the thread with its settings and name, and no turn; you type its first
 // message in its view in the panel (`codex resume`). Only over the service: a terminal would need a first message.
-export async function startEmpty({ deps, cwd, name, model = null, mode = null }) {
+export async function startEmpty({ deps, cwd, name, model = null, mode = null, launch = null }) {
   checkStart({ mode });
   const m = modeOf(mode);
+  const env = envOf(launch);
   const c = await service(deps).catch((err) => fail(`Codex's service can't be reached (${cut(oneLine(err.message), 160)}): start a Codex session in a terminal instead.`));
   try {
     const thread = await rpc.startThread(c, {
       cwd, sandbox: m.sandbox, approvalPolicy: m.approval, ...(m.reviewer ? { approvalsReviewer: m.reviewer } : {}), ...(model ? { model } : {}),
-      developerInstructions: QUESTION_RULE, config: { project_doc_fallback_filenames: ['CLAUDE.md'] },
+      developerInstructions: QUESTION_RULE, config: { project_doc_fallback_filenames: ['CLAUDE.md'], ...envConfig(env) },
     });
     await rpc.setThreadName(c, thread.id, name);
-    return { session_id: thread.id, job: null, codex: { mode: 'service', sandbox: m.sandbox, approval: m.approval, model: model ?? null } };
+    return { session_id: thread.id, job: null, codex: { mode: 'service', sandbox: m.sandbox, approval: m.approval, model: model ?? null, ...(env ? { env } : {}) } };
   } finally { c.close(); }
 }
 
@@ -498,7 +505,7 @@ export async function send({ deps, task, body, machine }) {
     let th = await rpc.readThread(c, task.session_id).catch((err) => fail(`Codex doesn't know ${ref}: ${err.message}`));
     const flags = th.status?.activeFlags ?? [];
     if (th.status?.type === 'active' && flags.includes('waitingOnApproval')) fail(`${ref} is waiting on an approval: answer it first (in its view in the panel, or \`channels approve ${ref} allow|deny\`).`);
-    if (th.status?.type === 'notLoaded') th = await rpc.resumeThread(c, task.session_id);
+    if (th.status?.type === 'notLoaded') th = await rpc.resumeThread(c, task.session_id, task.codex?.env ? { config: envConfig(task.codex.env) } : {});
     if (th.status?.type === 'active') {
       await rpc.queueMessage(c, task.session_id, body);
       return { delivered_as: 'queued' };
@@ -535,7 +542,7 @@ export async function rename({ deps, task, name }) {
 
 // What shows a task live in a terminal: `codex resume <id>`, which attaches to the daemon's thread (mid-turn too); a
 // task in terminal mode is shown in its own terminal (`terminal`).
-export const openArgv = (t) => (t.codex?.mode === 'terminal' ? { terminal: t.codex.terminal } : { argv: ['codex', 'resume', t.session_id] });
+export const openArgv = (t) => (t.codex?.mode === 'terminal' ? { terminal: t.codex.terminal } : { argv: ['codex', ...envArgs(t.codex?.env), 'resume', t.session_id] });
 
 // ---------- a channel's chat on Codex (docs/harnesses.md §4) ----------
 //

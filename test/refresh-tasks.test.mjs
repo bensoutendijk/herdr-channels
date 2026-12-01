@@ -111,7 +111,7 @@ function setup(t, { terminals = false } = {}) {
   const lines = (f) => (existsSync(join(home, f)) ? readFileSync(join(home, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const set = (f, v) => writeFileSync(join(home, f), v);
   // A background task as an older install started it: its job keeps `flags`, its process runs `version`.
-  const task = (n, { flags, version = '2.1.330', dismissed = false } = {}) => {
+  const task = (n, { flags, version = '2.1.330', dismissed = false, launch: given = null } = {}) => {
     const sid = `${n}0000000-0000-4000-8000-000000000000`;
     const job = `job${n}`;
     mkdirSync(join(home, '.claude', 'jobs', job), { recursive: true });
@@ -121,7 +121,7 @@ function setup(t, { terminals = false } = {}) {
     const launch = `const p = require('child_process').spawn(process.execPath, ${JSON.stringify([join(home, 'session.js'), home, sid, job, version])}, { detached: true, stdio: 'ignore' }); p.unref(); require('fs').appendFileSync(${JSON.stringify(join(home, 'pids'))}, p.pid + '\\n');`;
     spawnSync(process.execPath, ['-e', launch]);
     const store = JSON.parse(readFileSync(join(dir, 'channels.json'), 'utf8'));
-    store.channels[0].tasks.push({ machine: 'testmac', session_id: sid, job, name: `Task ${n}`, repo: 'web', folder: join(home, 'projects', 'web'), ...(dismissed ? { dismissed_at: new Date().toISOString() } : {}) });
+    store.channels[0].tasks.push({ machine: 'testmac', session_id: sid, job, name: `Task ${n}`, repo: 'web', folder: join(home, 'projects', 'web'), ...(dismissed ? { dismissed_at: new Date().toISOString() } : {}), ...(given ? { launch: given } : {}) });
     writeFileSync(join(dir, 'channels.json'), JSON.stringify(store));
     return { sid, job };
   };
@@ -175,6 +175,25 @@ test('Refresh restarts an idle task behind on its options into the same session 
   assert.deepEqual(resume.flags, TODAY, 'on today\'s options, its own kept');
   assert.equal(existsSync(join(dir, 'refresh.json')), false, 'nothing left waiting');
   await sessionsUp(3);
+  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.tasks, []);
+});
+
+// Issue #82: a task started with --env, --settings or other claude flags keeps them through a Refresh.
+test('a task started with its own env, settings and flags isn\'t behind for them, and a Refresh keeps them', async (t) => {
+  const { ok, lines, task, sessionsUp } = setup(t);
+  ok(['create', 'web']);
+  const launch = { mode: 'auto', model: null, env: { MY_FLAG: '1' }, settings: { includeCoAuthoredBy: false }, args: ['--effort', 'high'] };
+  const mine = (style) => ['-n', 'Task', '--permission-mode', 'auto', '--effort', 'high', '--settings', JSON.stringify({ includeCoAuthoredBy: false, env: { MY_FLAG: '1' }, outputStyle: style })];
+  task(1, { flags: mine('Proactive'), launch });
+  const b = task(2, { flags: mine('Explanatory'), launch });
+  await sessionsUp(2);
+  assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.tasks.map((x) => x.ref), [`testmac/${b.sid}`], 'its own settings don\'t make it behind; an old output style does');
+  const r = JSON.parse(ok(['refresh', '--json']));
+  assert.deepEqual(r.tasks.map((x) => x.did), ['restarted']);
+  const [resume] = lines('resumes.jsonl');
+  assert.deepEqual(resume.flags.slice(0, 6), ['-n', 'Task', '--permission-mode', 'auto', '--effort', 'high'], 'its own flags kept');
+  assert.deepEqual(JSON.parse(resume.flags[resume.flags.indexOf('--settings') + 1]), { includeCoAuthoredBy: false, env: { MY_FLAG: '1' }, outputStyle: 'Proactive' }, 'its env and settings under today\'s own');
+  await sessionsUp(2);
   assert.deepEqual(JSON.parse(ok(['list', '--json'])).updates.tasks, []);
 });
 

@@ -43,7 +43,7 @@ export function feedDevArgs(dir) {
 // with no prompt (`resume`), which takes the feed's waiting message as it starts. Everything is passed again on a
 // resume: a plain `claude --resume` keeps none of the flags it was started with. `settings` is merged with the
 // task's own (no agents view in a task's terminal: leaving the prompt with ← stays in the task).
-export function terminalArgs({ dir, sessionId, resume = false, name, mode = null, model = null, remote = false, settings = {}, brief = null }) {
+export function terminalArgs({ dir, sessionId, resume = false, name, mode = null, model = null, remote = false, settings = {}, args = [], brief = null }) {
   return [
     ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
     ...(remote ? ['--remote-control', name] : []), '-n', name,
@@ -53,6 +53,8 @@ export function terminalArgs({ dir, sessionId, resume = false, name, mode = null
     // a task taking the user's messages for unverified ones.
     '--append-system-prompt', FEED_INSTRUCTIONS,
     ...feedDevArgs(dir),
+    // The task's own other claude flags (`channels start --claude-arg`), on every start.
+    ...args,
     // The brief goes after `--`, so one that starts with "-" isn't read as options.
     ...(brief != null && !resume ? ['--', brief] : []),
   ];
@@ -76,7 +78,7 @@ export function startupPrompt(screen) {
 // Starts (or, with `resume`, starts again) a task's session in its hidden terminal, answers its startup prompts, and
 // waits for its process's record. `claudeBin` is the claude to run (a full path: the terminal's PATH is
 // herdr-core's). Answers { terminal: its name, address }. Throws an Error with a message for the user.
-export async function launch({ deps, dir, cwd, sessionId, claudeBin, resume = false, name, mode, model, remote, settings, brief, readLive }) {
+export async function launch({ deps, dir, cwd, sessionId, claudeBin, resume = false, name, mode, model, remote, settings, args = [], brief, readLive }) {
   const term = termName(sessionId);
   // A terminal under its name that still runs is the task: a second claude on the same session would be a copy.
   const there = await getTerm(deps, term);
@@ -88,7 +90,7 @@ export async function launch({ deps, dir, cwd, sessionId, claudeBin, resume = fa
       return { terminal: term, address: there.address, already: true };
     } catch { await deps.run(deps.hc, ['kill', there.address], { timeout: 15_000 }); }
   }
-  const argv = ['/usr/bin/env', ...UNSET.flatMap((k) => ['-u', k]), claudeBin, ...terminalArgs({ dir, sessionId, resume, name, mode, model, remote, settings, brief })];
+  const argv = ['/usr/bin/env', ...UNSET.flatMap((k) => ['-u', k]), claudeBin, ...terminalArgs({ dir, sessionId, resume, name, mode, model, remote, settings, args, brief })];
   const r = await deps.run(deps.hc, ['run', '--bg', '--json', '--no-parent', '--no-notify', '--name', term, '--label', `channels.task=${sessionId}`, '--cwd', cwd, '--', ...argv], { timeout: 30_000 });
   let address = null;
   try { address = JSON.parse(r.out).address ?? null; } catch { /* below */ }

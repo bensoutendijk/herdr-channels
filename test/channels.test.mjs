@@ -472,6 +472,37 @@ test('start runs `claude --bg` in the projects folder or a project, without the 
   assert.equal(lines('claude-calls.jsonl').length, 2, 'a refused start runs nothing');
 });
 
+// Issue #82: what a task is started with beyond its brief (--env, --settings, --claude-arg) reaches its session, and is
+// kept on the task, so every resume, copy and restart starts it the same way.
+test('start passes --env, --settings and other claude flags to the task\'s session, keeps them on the task, and read shows them', (t) => {
+  const { home, ok, run, lines, store } = setup(t);
+  ok(['create', 'design']);
+  writeFileSync(join(home, 'mine.json'), JSON.stringify({ env: { FROM_FILE: 'yes', MY_FLAG: 'old' }, outputStyle: 'Explanatory', includeCoAuthoredBy: false }));
+  ok(['start', 'design', '--env', 'MY_FLAG=1', '--env=OTHER=a=b', '--settings', join(home, 'mine.json'), '--claude-arg', '--effort', '--claude-arg', 'high', '--claude-arg=--add-dir=/tmp', 'Do', 'it']);
+  const [call] = lines('claude-calls.jsonl');
+  const at = call.args.indexOf('--settings');
+  assert.deepEqual(JSON.parse(call.args[at + 1]), { env: { FROM_FILE: 'yes', MY_FLAG: '1', OTHER: 'a=b' }, outputStyle: 'Proactive', includeCoAuthoredBy: false }, 'the user\'s settings, with --env over its env, and channels\' own keys winning');
+  assert.deepEqual(call.args.slice(0, at), ['--bg', '-n', 'Do it', '--permission-mode', 'auto', '--effort', 'high', '--add-dir=/tmp']);
+  assert.deepEqual(call.args.slice(at + 2), ['--', 'Do it']);
+  const task = store().channels[0].tasks[0];
+  assert.deepEqual(task.launch, { mode: 'auto', model: null, env: { MY_FLAG: '1', OTHER: 'a=b' }, settings: { env: { FROM_FILE: 'yes', MY_FLAG: 'old' }, outputStyle: 'Explanatory', includeCoAuthoredBy: false }, args: ['--effort', 'high', '--add-dir=/tmp'] });
+  const out = ok(['read', task.session_id]);
+  assert.match(out, /Started with env MY_FLAG=1 OTHER=a=b; settings \{.*"includeCoAuthoredBy":false\}; claude flags --effort high --add-dir=\/tmp; every resume and restart keeps them\./);
+  assert.deepEqual(JSON.parse(ok(['read', task.session_id, '--json'])).summary.launch.args, ['--effort', 'high', '--add-dir=/tmp']);
+  // A plain start stores its mode and model only, and read says nothing more.
+  ok(['start', 'design', 'Plain']);
+  assert.deepEqual(store().channels[0].tasks[1].launch, { mode: 'auto', model: null });
+  assert.doesNotMatch(ok(['read', store().channels[0].tasks[1].session_id]), /Started with/);
+  assert.match(run(['start', 'design', '--env', 'BAD KEY=1', 'x']).stderr, /--env takes KEY=VALUE/);
+  assert.match(run(['start', 'design', '--env', 'NOVALUE', 'x']).stderr, /--env takes KEY=VALUE/);
+  assert.match(run(['start', 'design', '--settings', '[1]', 'x']).stderr, /settings file or JSON|JSON object/);
+  assert.match(run(['start', 'design', '--settings', '{"a":', 'x']).stderr, /isn't valid JSON/);
+  assert.match(run(['start', 'design', '--claude-arg', '--model', 'x']).stderr, /channels sets --model itself \(use --model\)/);
+  assert.match(run(['start', 'design', '--claude-arg=--resume=abc', 'x']).stderr, /channels sets --resume itself/);
+  assert.match(run(['start', 'design', '--harness', 'codex', '--claude-arg', '--effort', 'x']).stderr, /takes --env only|Codex/);
+  assert.equal(lines('claude-calls.jsonl').filter((c) => c.args[0] === '--bg').length, 2, 'nothing refused was started');
+});
+
 test('file takes a session by id, the start of one, a job or a transcript; another machine is refused', (t) => {
   const { ok, run, list } = setup(t);
   ok(['create', 'general']);
@@ -570,13 +601,17 @@ test('send to a task that can\'t get the channel fails plainly, and is never res
 // again in a terminal of its own with the feed as its development channel (keeping its name, mode and model), and the
 // message goes through the feed. A task mid-turn or showing a prompt is left as it is, and nothing is sent.
 test('send moves a background task into a hidden terminal with the feed, on the same session, and the message goes through the feed', (t) => {
-  const { home, ok, run, lines, live, running, job, store, feeding } = setup(t);
+  const { home, dir, ok, run, lines, live, running, job, store, feeding } = setup(t);
   t.after(() => { for (const pid of (existsSync(join(home, 'term-pids')) ? readFileSync(join(home, 'term-pids'), 'utf8') : '').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } } });
   const extra = { CHANNELS_TASKS: '' };
   feeding();
   ok(['create', 'design']);
   ok(['file', 'design', 'aaaaaaaa']);
-  const flags = ['-n', 'Fix the total', '--permission-mode', 'auto', '--model', 'opus', '--settings', '{"outputStyle":"Proactive"}'];
+  // Started with its own env and flags (issue #82): they move with it.
+  const saved = store();
+  saved.channels[0].tasks[0].launch = { mode: 'auto', model: 'opus', env: { MY_FLAG: '1' }, args: ['--effort', 'high'] };
+  writeFileSync(join(dir, 'channels.json'), JSON.stringify(saved));
+  const flags = ['-n', 'Fix the total', '--permission-mode', 'auto', '--model', 'opus', '--effort', 'high', '--settings', '{"env":{"MY_FLAG":"1"},"outputStyle":"Proactive"}'];
   // Mid-turn, and showing a prompt: refused, neither stopped nor moved.
   job('aaaaaaaa', { sessionId: OLD, state: 'working', name: 'Fix the total', cwd: join(home, 'projects', 'app'), respawnFlags: flags });
   let pid = live(OLD, { status: 'busy', jobId: 'aaaaaaaa', kind: 'bg' });
@@ -613,7 +648,9 @@ test('send moves a background task into a hidden terminal with the feed, on the 
   assert.deepEqual(lines('hc-keys.jsonl').map((k) => k.keys), [['enter']], 'its warning was answered');
   assert.deepEqual(lines('feed-pushed.jsonl'), [{ session: OLD, content: '#design chat · the user: Use blue' }]);
   const task = store().channels[0].tasks[0];
-  assert.deepEqual([task.terminal, task.launch, task.job, task.moved_from_job], ['task-aaaaaaaa1111', { mode: 'auto', model: 'opus' }, null, 'aaaaaaaa']);
+  assert.deepEqual([task.terminal, task.launch, task.job, task.moved_from_job], ['task-aaaaaaaa1111', { mode: 'auto', model: 'opus', env: { MY_FLAG: '1' }, args: ['--effort', 'high'] }, null, 'aaaaaaaa']);
+  assert.deepEqual(claudeArgs.slice(-2), ['--effort', 'high'], 'its own flags');
+  assert.deepEqual(JSON.parse(claudeArgs[claudeArgs.indexOf('--settings') + 1]).env, { MY_FLAG: '1' }, 'its own env');
   assert.equal(JSON.parse(ok(['list', '--json'])).channels[0].tasks[0].terminal, 'task-aaaaaaaa1111');
 
   // From then on it is a task in its terminal: the next message goes straight through the feed.

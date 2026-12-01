@@ -8,7 +8,7 @@
 //   channels icon <channel> <text>            usually one emoji; an empty text clears it
 //   channels describe <name> [--set <text> | --set -]
 //   channels chat <channel>                   become the channel's chat: one long-lived interactive session
-//   channels start <channel> [--harness claude|codex] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--wake-on <on>] <brief | ->
+//   channels start <channel> [--harness claude|codex] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--wake-on <on>] <brief | ->
 //   channels harness <channel> [--tasks claude|codex] [--chat claude|codex]   what the channel's tasks start on when
 //                                                   start doesn't say, and what its chat runs on
 //   channels approve <session> allow|deny     answer the approval a Codex task waits on
@@ -632,16 +632,62 @@ function projectNames(projects) {
   try { return readdirSync(projects, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name).sort(); } catch { return []; }
 }
 
+// What `channels start` passes to the task's session beyond its brief and model: --env KEY=VALUE (repeated) into its
+// settings' env, --settings (a file, or JSON) merged with channels' own, and --claude-arg (repeated, one word each:
+// `--claude-arg --effort --claude-arg high`, or `--claude-arg=--effort=high`) on its command line. null when none.
+export function launchExtras(opts) {
+  const env = {};
+  for (const e of opts.env ?? []) {
+    const at = `${e}`.indexOf('=');
+    const k = at > 0 ? e.slice(0, at) : '';
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) fail(`--env takes KEY=VALUE, such as --env MY_FLAG=1 (got "${e}").`);
+    env[k] = e.slice(at + 1);
+  }
+  let settings = null;
+  if (opts.settings != null) {
+    const given = `${opts.settings}`;
+    let raw = given;
+    if (!given.trim().startsWith('{')) {
+      try { raw = readFileSync(resolve(given), 'utf8'); } catch (err) { fail(`--settings is a settings file or JSON: can't read ${given} (${err.code ?? err.message}).`); }
+    }
+    try { settings = JSON.parse(raw); } catch (err) { fail(`--settings isn't valid JSON: ${err.message}`); }
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail('--settings is a JSON object, as in a Claude Code settings file.');
+    if (settings.env != null && (typeof settings.env !== 'object' || Array.isArray(settings.env))) fail('--settings: its "env" is an object of names and values.');
+  }
+  const args = (opts.claudeArg ?? []).map(String);
+  const out = { ...(Object.keys(env).length ? { env } : {}), ...(settings && Object.keys(settings).length ? { settings } : {}), ...(args.length ? { args } : {}) };
+  return Object.keys(out).length ? out : null;
+}
+const hasExtras = (x) => Boolean(x && (x.env || x.settings || x.args?.length));
+
+// What a filed task was started with beyond its brief, model and mode: { env?, settings?, args? }, or null.
+function launchGiven(t) {
+  const l = t?.launch ?? (t?.codex?.env ? { env: t.codex.env } : null);
+  if (!l) return null;
+  const out = { ...(l.env ? { env: l.env } : {}), ...(l.settings ? { settings: l.settings } : {}), ...(l.args?.length ? { args: l.args } : {}) };
+  return Object.keys(out).length ? out : null;
+}
+// The same in words, for `channels read`.
+export function launchWords(g) {
+  const parts = [];
+  if (g.env) parts.push(`env ${Object.entries(g.env).map(([k, v]) => `${k}=${v}`).join(' ')}`);
+  if (g.settings) parts.push(`settings ${JSON.stringify(g.settings)}`);
+  if (g.args?.length) parts.push(`claude flags ${g.args.join(' ')}`);
+  return parts.join('; ');
+}
+
 // A background session for a task: `claude --bg` in the projects folder, or in one project under it. The brief is
 // its first message, and all it gets.
-async function start({ dir, deps, name, repo, title, model, mode = null, brief, wake = null, cloud = false, harness = null, empty = false }) {
+async function start({ dir, deps, name, repo, title, model, mode = null, brief, wake = null, cloud = false, harness = null, empty = false, extras = null }) {
   const ch = channelOf(readStore(dir), name);
   if (!brief.trim() && !empty) fail('A task needs a brief: what the session should do.');
   if (empty && brief.trim()) fail('--empty starts a session with no brief: leave the brief out.');
   // The harness: the one asked for, else the channel's default for tasks, else Claude Code.
   const h = harnessNamed(harness ?? (cloud ? DEFAULT_HARNESS : channelHarness(ch)));
   if (cloud && !h.caps.cloud) fail(`${h.label} has no cloud tasks: --cloud starts a Claude Code cloud session. Leave out --harness ${h.id}, or --cloud.`);
+  if (cloud && hasExtras(extras)) fail('--env, --settings and --claude-arg are for a task on this Mac: a cloud task runs in its cloud environment.');
   if (cloud) return startCloud({ dir, deps, name, repo, title, model, brief, wake });
+  if (h.id !== DEFAULT_HARNESS && (extras?.settings || extras?.args?.length)) fail(`--settings and --claude-arg are Claude Code's: a ${h.label} task takes --env only.`);
   // An empty session (the panel's New session) is one you type the first message into, in the panel.
   if (empty && !h.startEmpty) fail(`${h.label} sessions with no brief start from the tasks panel (+), not here.`);
   // Claude Code tasks start in the permission mode the install gives (CHANNELS_PERMISSION_MODE, else auto); a task on
@@ -651,16 +697,18 @@ async function start({ dir, deps, name, repo, title, model, mode = null, brief, 
     fail(`--repo is a folder in ${deps.projects}: ${projectNames(deps.projects).join(', ') || 'none there yet'}.`);
   }
   if (model != null && !/^[a-z0-9][a-z0-9.\[\]-]{0,60}$/i.test(model)) fail('--model is a model name such as "opus" or "sonnet".');
-  h.checkStart?.({ mode });
+  h.checkStart?.({ mode, launch: extras });
   const cwd = repo ? join(deps.projects, repo) : deps.projects;
   if (!existsSync(cwd)) fail(`The projects folder ${cwd} doesn't exist. Make it, or set CHANNELS_PROJECTS.`);
   const label = cut(oneLine(title || brief || 'New session'), 60);
-  const made = empty ? await h.startEmpty({ deps, dir, cwd, name: label, model, mode }) : await h.start({ deps, dir, cwd, brief, name: label, model, mode });
+  const made = empty ? await h.startEmpty({ deps, dir, cwd, name: label, model, mode, launch: extras }) : await h.start({ deps, dir, cwd, brief, name: label, model, mode, launch: extras });
   const task = {
     machine: LOCAL, session_id: made.session_id, job: made.job, ...(h.id === DEFAULT_HARNESS ? {} : { harness: h.id, [h.id]: made[h.id] ?? null }),
-    // A Claude Code task in a hidden terminal of its own (bin/harness/claude-terminal.mjs): the terminal's name, and
-    // how it was started, so a stopped one starts again the same way.
-    ...(made.terminal ? { terminal: made.terminal, launch: made.launch ?? null } : {}),
+    // A Claude Code task in a hidden terminal of its own (bin/harness/claude-terminal.mjs): the terminal's name.
+    ...(made.terminal ? { terminal: made.terminal } : {}),
+    // How it was started (permission mode, model, and any --env, --settings and --claude-arg), so every resume, copy
+    // and refresh starts it the same way.
+    ...(made.launch ? { launch: made.launch } : {}),
     name: label, repo: repo ?? null, folder: cwd,
     added_at: new Date().toISOString(), how: 'started', dismissed_at: null, dismissed_by: null, told: null, asked: empty ? null : chatAsked('start', brief),
     ...(wake ? { wake: registration(wake, 'you started it with --wake-on') } : {}),
@@ -1198,6 +1246,10 @@ async function read({ dir, deps, ref, limit }) {
   const other = otherHarness(dir, ref);
   const out = other ? await other.h.read({ deps, task: other.task, machine: LOCAL, limit }) : await claude.read({ deps, id: terminalTaskOf(dir, r.id)?.task.session_id ?? r.id, machine: LOCAL, limit, terminal: Boolean(terminalTaskOf(dir, r.id)) });
   out.summary.project = projectOf(deps.projects, out.summary.folder);
+  // What it was started with beyond its brief (channels start --env, --settings, --claude-arg).
+  const filedAs = filedTask(dir, ref)?.task ?? null;
+  const given = launchGiven(filedAs);
+  if (given) out.summary.launch = given;
   // The prompt its hook holds, which the chat can answer (bin/prompts.mjs).
   if (!other && out.summary.state === 'waiting_on_user') {
     const open = P.promptOf(dir, out.summary.id);
@@ -1244,6 +1296,7 @@ function printSession({ summary: s, messages, more }) {
   if (note) console.log(note);
   if (s.remote_url) console.log(`On claude.ai: ${s.remote_url}`);
   if (s.harness && s.harness !== DEFAULT_HARNESS) console.log(`Runs on ${HARNESSES[s.harness]?.label ?? s.harness}.`);
+  if (s.launch) console.log(`Started with ${launchWords(s.launch)}; every resume and restart keeps them.`);
   if (s.waiting_on) console.log(`Waiting on you: ${s.waiting_on}`);
   const ref = `${s.machine}/${s.id}`;
   if (s.prompt) {
@@ -1380,7 +1433,7 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
       fail(`${ref0} runs without the channel (it started before tasks had it), and it moves onto it only once ${channelBusy(f.st, ref0) ? 'its turn is over' : 'it is idle'}. Nothing was sent; send it again then.`);
     }
     const wakeTask = f.live ? null : async () => {
-      await claude.freshFlags(deps, job.job);
+      await claude.freshFlags(deps, job.job, filed?.task?.launch ?? null);
       const r = await claude.wakeJob({ deps, sid: s.session_id, job: job.job, cwd: s.cwd });
       if (r.did !== 'restarted') fail(`${LOCAL}/${s.session_id} didn't wake to take the message: ${r.why}. Nothing was sent.`);
     };
@@ -3203,7 +3256,8 @@ function listenLine(e, judged = () => null) {
   }
 }
 
-const VALUED = new Set(['--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run']);
+const REPEATED = new Set(['--env', '--claude-arg']);
+const VALUED = new Set(['--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run']);
 export function parseArgs(args) {
   const opts = {};
   const pos = [];
@@ -3211,9 +3265,14 @@ export function parseArgs(args) {
     const a = args[i];
     if (a === '--json' || a === '--all' || a === '--once' || a === '--hook' || a === '--bg' || a === '--off' || a === '--on' || a === '--take' || a === '--open' || a === '--cloud' || a === '--auto' || a === '--check' || a === '--status' || a === '--empty' || a === '--none') opts[a.slice(2)] = true;
     else if (a === '--dry-run') opts.dryRun = true;
-    else if (VALUED.has(a)) {
-      if (i + 1 >= args.length) fail(`${a} needs a value.`);
-      opts[a.slice(2).replace(/-(.)/g, (_, x) => x.toUpperCase())] = args[++i];
+    else if (VALUED.has(a) || REPEATED.has(a) || (a.includes('=') && (VALUED.has(a.split('=')[0]) || REPEATED.has(a.split('=')[0])))) {
+      // --name value, or --name=value
+      const [flag, inline] = a.includes('=') && !VALUED.has(a) && !REPEATED.has(a) ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)] : [a, null];
+      if (inline == null && i + 1 >= args.length) fail(`${flag} needs a value.`);
+      const v = inline ?? args[++i];
+      const key = flag.slice(2).replace(/-(.)/g, (_, x) => x.toUpperCase());
+      if (REPEATED.has(flag)) (opts[key] ??= []).push(v);
+      else opts[key] = v;
     } else if (a.startsWith('--')) fail(`Unknown option ${a}.`);
     else pos.push(a);
   }
@@ -3222,7 +3281,7 @@ export function parseArgs(args) {
 
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
 
 async function routineCommand({ dir, deps, pos, opts }) {
@@ -3589,14 +3648,14 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       return 0;
     }
     if (sub === 'start') {
-      if (pos.length < (opts.empty ? 1 : 2)) fail('channels start <channel> [--harness claude|codex] [--empty] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--run <routine run id>] <brief | ->');
+      if (pos.length < (opts.empty ? 1 : 2)) fail('channels start <channel> [--harness claude|codex] [--empty] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--run <routine run id>] <brief | ->');
       const name = channelName(pos[0]);
       const brief = pos.length === 2 && pos[1] === '-' ? readStdin() : pos.slice(1).join(' ');
       const empty = Boolean(opts.empty);
       const wake = opts.wakeOn == null ? null : wakeOn(opts.wakeOn);
       // --run: the routine run this task is for. Checked before the session starts, tied to it once it has.
       if (opts.run != null) R.openRun(channelOf(readStore(dir), name), opts.run);
-      const t = await start({ dir, deps, name, repo: opts.repo, title: opts.name, model: opts.model, mode: opts.permissionMode ?? null, brief, wake: wake === 'none' ? null : wake, cloud: Boolean(opts.cloud), harness: opts.harness ?? null, empty });
+      const t = await start({ dir, deps, name, repo: opts.repo, title: opts.name, model: opts.model, mode: opts.permissionMode ?? null, brief, wake: wake === 'none' ? null : wake, cloud: Boolean(opts.cloud), harness: opts.harness ?? null, empty, extras: launchExtras(opts) });
       if (opts.run != null) {
         try { updateStore(dir, (store) => R.linkTask(channelOf(store, name), opts.run, t)); } catch (err) { console.error(`Started, but not tied to run ${opts.run}: ${err.message}`); }
       }
