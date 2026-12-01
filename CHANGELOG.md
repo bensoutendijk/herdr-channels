@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.9.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.8.4...v2.9.0) (2026-12-01)
+
+### Features
+
+* Everything, one chat and one task list across all channels, like Duet's ([#91](https://github.com/bensoutendijk/herdr-channels/issues/91)) ([6b0ee9f](https://github.com/bensoutendijk/herdr-channels/commit/6b0ee9f905ce5403560453b899a13552f2d0ea12))
+
 ## [2.8.4](https://github.com/bensoutendijk/herdr-channels/compare/v2.8.3...v2.8.4) (2026-12-01)
 
 ### Bug Fixes
