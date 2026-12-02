@@ -696,7 +696,7 @@ channels web --port 5000
 ```
 
 <img src="docs/web-chat.png" width="720" alt="The web app on #storefront. Left, the channel list with storefront selected and an orange 1 beside it. Middle, the chat as message bubbles: your message on the right asking for a task named pickup window, a folded line Ran a command, a label for the task pickup window marked Needs you in orange, the chat saying the pickup window task asks how long an order is held, with the task's name as a link and the two options listed, and two reply buttons, 3 days and 7 days, above the message box.">
-<img src="docs/web-task.png" width="720" alt="The same chat with the pickup window task open beside it: its name and Needs you at the top, its question under that, its brief in a dashed box, a folded line Ran a command, then the question as a form with the options 3 days and 7 days, each with a line of detail, a Send button, and a box to answer in your own words.">
+<img src="docs/web-task.png" width="720" alt="The #storefront chat with the pickup window task open beside it. In the chat, the task's label marked Needs you, and the chat passing the question on as a form above the message box. In the task: its name and Needs you at the top with buttons for more, resolve and close, its question under that, its brief in a dashed box, a folded line Ran a command, then the question as a form with the options 3 days and 7 days, each with a line of detail, a Send button, and a box to answer in your own words.">
 
 - **The chat is a conversation.** What you and the chat said shows as bubbles. The chat's work in
   between (commands, files read, edits) folds into one line, such as "Ran 2 commands, edited a file",
