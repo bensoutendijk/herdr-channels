@@ -2778,7 +2778,11 @@ const shq = (s) => `'${`${s}`.replace(/'/g, `'\\''`)}'`;
 // short, leading with the result, as its prompt asks too; tasks run with Proactive (bin/harness/claude.mjs, TASK_STYLE).
 export function chatSettings(dir, channelId, { remote = remoteOn() } = {}) {
   const command = `CHANNELS_DIR=${shq(dir)} ${shq(process.execPath)} ${shq(fileURLToPath(import.meta.url))} pending ${shq(channelId)} --hook`;
-  return { disableAgentView: true, promptSuggestionEnabled: false, tui: 'fullscreen', outputStyle: CHAT_STYLE, ...(remote ? { remoteControlAtStartup: true } : {}), hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command, timeout: 10 }] }] } };
+  // What the chat itself waits on (a permission prompt, a question it asks) is held the way a task's is
+  // (bin/prompts.mjs), so the web app can show and answer it. In a terminal the dialog shows as ever, and the first
+  // answer wins.
+  const hold = `CHANNELS_DIR=${shq(dir)} ${shq(process.execPath)} ${shq(fileURLToPath(import.meta.url))} prompt-hook`;
+  return { disableAgentView: true, promptSuggestionEnabled: false, tui: 'fullscreen', outputStyle: CHAT_STYLE, ...(remote ? { remoteControlAtStartup: true } : {}), hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command, timeout: 10 }] }], PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command: hold, timeout: P.HOOK_TIMEOUT_S }] }] } };
 }
 
 // The chat's claude arguments. With Remote Control on, its claude.ai name carries the machine (#general · studio);
@@ -3878,7 +3882,7 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       const self = process.env.CHANNELS_BIN ? [process.env.CHANNELS_BIN] : [process.execPath, fileURLToPath(import.meta.url)];
       const env = { ...process.env, CHANNELS_DIR: dir, CHANNELS_PROJECTS: deps.projects };
       try {
-        return await web({
+        return await web({ dir,
           home: deps.home, port, open: Boolean(opts.open),
           run: (args, o = {}) => deps.run(self[0], [...self.slice(1), ...args], { ...o, env }),
           hc: (args) => deps.run(deps.hc, args, { timeout: 50_000 }),

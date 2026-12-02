@@ -14,6 +14,7 @@ import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findTranscript } from './harness/claude.mjs';
 
+import * as P from './prompts.mjs';
 export const WEB = { port: 4780, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024 };
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json' };
@@ -97,6 +98,9 @@ export function parseThread(text, { keep = WEB.keep } = {}) {
     if (r.type === 'user') {
       const results = Array.isArray(content) ? content.filter((b) => b?.type === 'tool_result') : [];
       if (results.length) {
+        // What the person picked for a question the session put: their side of the conversation, as a message.
+        const picked = r.toolUseResult?.answers && Array.isArray(r.toolUseResult.questions) ? Object.values(r.toolUseResult.answers).filter((a) => typeof a === 'string' && a.trim()) : [];
+        if (picked.length) push({ t: 'me', id: `${id}-a`, at, text: picked.join('\n') });
         for (const b of results) {
           const said = textOf(b.content) || (typeof b.content === 'string' ? b.content : '');
           const m = STARTED.exec(said.trim());
@@ -179,7 +183,30 @@ function words(v, max = 100_000) { const t = `${v ?? ''}`.trim(); if (!t) throw 
 
 // The server. `run(args, { input })` runs the store's `channels` command and answers { code, out, err };
 // `hc(args)` runs herdr-core, which holds the chats' terminals.
-export function createApp({ run, hc, home, port = WEB.port, root = ROOT, log = () => {} }) {
+// A chat's held prompt as the page draws it: a question's options, or what a permission is for.
+export function promptView(p) {
+  return {
+    id: p.id, kind: p.kind, tool: p.tool, at: p.asked_at, lines: P.promptLines(p),
+    questions: p.kind === 'question' ? p.input.questions.map((q) => ({ question: `${q.question ?? ''}`, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: `${o.label ?? ''}`, description: `${o.description ?? ''}` })) })) : [],
+  };
+}
+
+// The page's answer to a chat's prompt, as the hook takes it: a question gets one answer for each of its questions
+// (picked, or typed words for all of them), a permission is allowed or declined, with the person's words if any.
+export function chatAnswer(record, data) {
+  const said = typeof data.said === 'string' ? data.said.trim().slice(0, 4000) : '';
+  if (record.kind === 'question') {
+    if (data.decision === 'deny') return { decision: 'deny', said: said || null };
+    const qs = record.input.questions.map((q) => q.question);
+    const given = Array.isArray(data.answers) ? data.answers : null;
+    if (given && given.length === qs.length && given.every((a) => typeof a === 'string' && a.trim())) return { decision: 'answer', answers: Object.fromEntries(qs.map((q, i) => [q, given[i].trim().slice(0, 4000)])) };
+    if (!said) throw new Error('Nothing to answer with.');
+    return { decision: 'answer', answers: P.answersFrom(record, said) };
+  }
+  return data.decision === 'allow' ? { decision: 'allow' } : { decision: 'deny', said: said || null };
+}
+
+export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {} }) {
   const clients = new Set(); // { res, threads: Map<session, { file, sig }> }
   let listText = null;
   let listTimer = null;
@@ -193,10 +220,20 @@ export function createApp({ run, hc, home, port = WEB.port, root = ROOT, log = (
   };
   const event = (res, name, data) => res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
 
+  // The store's list, and with it what each chat itself waits on (its prompt hook's record, bin/prompts.mjs): a
+  // permission prompt or a question of the chat's own, which the page answers in place of the terminal's dialog.
   async function list() {
     const r = await run(['list', '--all', '--json']);
     if (r.code !== 0) throw new Error(oneLine(r.err || r.out || 'channels list failed', 300));
-    return r.out.trim();
+    const text = r.out.trim();
+    if (!dir) return text;
+    let held = [];
+    try { held = P.pendingPrompts(dir); } catch { /* none readable: the list alone */ }
+    if (!held.length) return text;
+    const data = JSON.parse(text);
+    const chats = new Set((data.channels ?? []).map((c) => c.chat?.session_id).filter(Boolean));
+    data.chat_prompts = Object.fromEntries(held.filter((p) => chats.has(p.session_id)).map((p) => [p.session_id, promptView(p)]));
+    return JSON.stringify(data);
   }
   async function lookList() {
     if (looking || !clients.size) return;
@@ -294,6 +331,17 @@ export function createApp({ run, hc, home, port = WEB.port, root = ROOT, log = (
       lookList();
       return send(res, 200, { ok: true, started: Boolean(chat.started) });
     }
+    if (path === 'chat-answer') {
+      if (!dir) return send(res, 404, { error: 'Not something this page can do.' });
+      const record = P.pendingPrompts(dir).find((p) => p.id === data.id && SESSION.test(p.session_id));
+      if (!record) return send(res, 409, { error: 'That was already answered.' });
+      const answer = chatAnswer(record, data);
+      let result;
+      try { result = await P.deliverAnswer(dir, record, answer); } catch (err) { return send(res, 422, { error: oneLine(err.message, 300) }); }
+      listText = null;
+      lookList();
+      return result === 'applied' || result === 'answered_elsewhere' ? send(res, 200, { ok: true }) : send(res, 422, { error: 'The chat didn\'t take the answer. Try again.' });
+    }
     const action = ACTIONS[path];
     if (!action) return send(res, 404, { error: 'Not something this page can do.' });
     const { args, input } = action(data);
@@ -327,8 +375,8 @@ export function createApp({ run, hc, home, port = WEB.port, root = ROOT, log = (
 }
 
 // `channels web [--port <n>] [--open]`: serves until it is stopped.
-export async function web({ run, hc, home, port = WEB.port, open = false, opener = null }) {
-  const app = createApp({ run, hc, home, port, log: (m) => console.error(m) });
+export async function web({ dir = null, run, hc, home, port = WEB.port, open = false, opener = null }) {
+  const app = createApp({ dir, run, hc, home, port, log: (m) => console.error(m) });
   await new Promise((done, fail) => { app.once('error', fail); app.listen(port, '127.0.0.1', done); });
   const at = `http://localhost:${port}`;
   console.log(`Channels is at ${at}  (ctrl+c stops it)`);

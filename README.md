@@ -696,7 +696,7 @@ channels web --port 5000
 ```
 
 <img src="docs/web-chat.png" width="720" alt="The web app on #storefront. Left, the channel list with storefront selected and an orange 1 beside it. Middle, the chat as message bubbles: your message on the right asking for a task named pickup window, a folded line Ran a command, a label for the task pickup window marked Needs you in orange, the chat saying the pickup window task asks how long an order is held, with the task's name as a link and the two options listed, and two reply buttons, 3 days and 7 days, above the message box.">
-<img src="docs/web-task.png" width="720" alt="The same chat with the pickup window task open beside it: its name and Needs you at the top, its question under that, its brief in a dashed box, a folded line Ran a command, then the question as a form with the options 3 days and 7 days, each with a line of detail, a Send button, and a box to answer in your own words.">
+<img src="docs/web-task.png" width="720" alt="The #storefront chat with the pickup window task open beside it. In the chat, the task's label marked Needs you, and the chat passing the question on as a form above the message box. In the task: its name and Needs you at the top with buttons for more, resolve and close, its question under that, its brief in a dashed box, a folded line Ran a command, then the question as a form with the options 3 days and 7 days, each with a line of detail, a Send button, and a box to answer in your own words.">
 
 - **The chat is a conversation.** What you and the chat said shows as bubbles. The chat's work in
   between (commands, files read, edits) folds into one line, such as "Ran 2 commands, edited a file",
@@ -720,8 +720,18 @@ channels web --port 5000
 - **Answering a task.** When one task waits on a question with options, they appear as buttons under
   the chat's last message: a click sends that word to the chat, which passes it on. Or open the task
   and answer there: pick an option, allow or deny what it asks to do, or type.
+- **Answering the chat itself.** When the chat asks you a question with its question tool, or asks
+  leave to do something, that shows above the message box: the question as a form, one question at a
+  time (pick, or type an answer), or **Allow once** / **Deny** for a permission, where typed words
+  decline it and say what to do instead. A chat started before this version holds its prompts once it
+  has restarted.
+
+  <img src="docs/web-chat-question.png" width="720" alt="The #storefront chat in the web app with a form above the message box: How long should an order be held for pickup?, the options 3 days (Frees shelf space sooner.) and 7 days (Fewer missed pickups.), a Send button, and the message box saying Or answer in your own words.">
 - **The tasks panel.** Tasks grouped as Needs you, Working, Ready for review and Resolved (folded).
-  **Add a task…** at the bottom starts one from a line of text. In an open task, the tick resolves it.
+  **Add a task…** at the bottom starts one from a line of text. In an open task, the tick resolves it,
+  and **···** has **Rename** and **Move to** another channel (the address follows the task).
+
+  <img src="docs/web-task-menu.png" width="720" alt="A task named Say hello open beside the #ops chat in the web app, its ··· menu open with Rename, and under Move to, the storefront channel.">
 - **New channel** in the sidebar makes one; a channel's name at the top has **Copy link** and
   **Archive channel**.
 
@@ -732,8 +742,7 @@ conversation. A message to the chat is typed into the chat's terminal, which run
 (`channels chat <channel> --bg`), so the chat is the same session whether you look at it here or in
 Herdr. The page updates as things change, without a reload.
 
-Not in it yet: answering a permission prompt of the chat itself (a task's prompts are answered as
-above), routines, notification rules, renaming, harness and
+Not in it yet: routines, notification rules, renaming a channel, restoring an archived one, harness and
 update controls, and a store on another machine. Use the Herdr layout or the command for those.
 
 ## Remote Control

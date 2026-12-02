@@ -2,10 +2,11 @@
 // turns the page's requests into `channels` commands for this computer only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ACTIONS, allowed, createApp, parseThread, stepOf, stepsLine } from '../bin/web.mjs';
+import { ACTIONS, allowed, chatAnswer, createApp, parseThread, promptView, stepOf, stepsLine } from '../bin/web.mjs';
+import { chatSettings } from '../bin/channels.mjs';
 import { age, blockHtml, blocksOf, esc, inline, linker, promptOptions } from '../web/text.js';
 
 const SID = 'e350c233-7594-4135-b290-406b603cb84b';
@@ -65,6 +66,12 @@ test('a task transcript shows a relayed message with who passed it on, and a que
     said(use('q1', 'AskUserQuestion', { questions: [{ question: 'Which carrier?', options: [{ label: 'UPS', description: 'One account' }, { label: 'Both' }] }] })),
   ].join('\n'));
   assert.deepEqual(th.items.map((i) => i.t), ['me', 'relay', 'asked']);
+  // Once answered, what was picked shows as the person's own message.
+  const answered = parseThread([
+    said(use('q1', 'AskUserQuestion', { questions: [{ question: 'Which carrier?', options: [{ label: 'UPS' }] }] })),
+    line({ type: 'user', uuid: 'r1', timestamp: '2026-01-05T10:00:06.000Z', toolUseResult: { questions: [{ question: 'Which carrier?' }], answers: { 'Which carrier?': 'UPS' } }, message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'Your questions have been answered.' }] } }),
+  ].join('\n'));
+  assert.deepEqual(answered.items.map((i) => [i.t, i.text ?? null]), [['asked', null], ['me', 'UPS']]);
   assert.deepEqual({ via: th.items[1].via, text: th.items[1].text }, { via: '#storefront chat', text: 'Skip the step' });
   assert.deepEqual(th.items[2].questions[0].options.map((o) => o.label), ['UPS', 'Both']);
 });
@@ -195,4 +202,60 @@ test('a held question gives its options, and a time its age', () => {
   assert.equal(promptOptions(['1. First?', '   - a', '2. Second?', '   - b']).length, 2);
   const now = Date.parse('2026-01-05T12:00:00Z');
   assert.deepEqual(['2026-01-05T11:59:50Z', '2026-01-05T11:40:00Z', '2026-01-05T07:00:00Z', '2026-01-01T12:00:00Z'].map((t) => age(t, now)), ['now', '20m', '5h', '4d']);
+});
+
+const question = { v: 1, id: 'aaaaaaaaaaaa', session_id: SID, kind: 'question', tool: 'AskUserQuestion', digest: 'd', asked_at: '2026-01-05T10:00:00.000Z', pid: process.pid, input: { questions: [{ question: 'Which carrier?', options: [{ label: 'UPS', description: 'Cheaper' }, { label: 'Both' }] }, { question: 'Which days?', multiSelect: true, options: [{ label: 'Mon' }, { label: 'Tue' }] }] } };
+const permission = { v: 1, id: 'bbbbbbbbbbbb', session_id: SID, kind: 'permission', tool: 'Bash', digest: 'd', asked_at: '2026-01-05T10:00:00.000Z', pid: process.pid, input: { command: 'rm -rf build', description: 'Clear the build' } };
+
+test('a chat is started with the hook that holds its own prompts', () => {
+  const hooks = chatSettings('/tmp/store', 'ch_1', { remote: false }).hooks;
+  assert.match(hooks.PermissionRequest[0].hooks[0].command, /^CHANNELS_DIR='\/tmp\/store' .* prompt-hook$/);
+  assert.match(hooks.UserPromptSubmit[0].hooks[0].command, /pending 'ch_1' --hook$/);
+});
+
+test('a chat\'s held prompt is drawn from its record, and the page\'s answer becomes the hook\'s', () => {
+  const v = promptView(question);
+  assert.deepEqual(v.questions[1], { question: 'Which days?', multi: true, options: [{ label: 'Mon', description: '' }, { label: 'Tue', description: '' }] });
+  assert.equal(promptView(permission).lines[0], 'Permission to run: rm -rf build (Clear the build)');
+  assert.deepEqual(chatAnswer(question, { answers: ['UPS', 'Mon, Tue'] }), { decision: 'answer', answers: { 'Which carrier?': 'UPS', 'Which days?': 'Mon, Tue' } });
+  assert.deepEqual(chatAnswer(question, { said: '1. UPS 2. Mondays' }).answers, { 'Which carrier?': 'UPS', 'Which days?': 'Mondays' });
+  assert.throws(() => chatAnswer(question, { answers: ['UPS'] }), /Nothing to answer/);
+  assert.deepEqual(chatAnswer(permission, { decision: 'allow' }), { decision: 'allow' });
+  assert.deepEqual(chatAnswer(permission, { decision: 'deny', said: ' Use trash instead ' }), { decision: 'deny', said: 'Use trash instead' });
+  assert.deepEqual(chatAnswer(permission, { said: 'no' }), { decision: 'deny', said: 'no' }, 'words alone never allow');
+});
+
+test('the list carries what a chat waits on, and an answer reaches its hook', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'web-store-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'prompts'));
+  writeFileSync(join(dir, 'prompts', `${permission.id}.json`), JSON.stringify(permission));
+  const home = mkdtempSync(join(tmpdir(), 'web-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, 'web'));
+  const list = JSON.stringify({ machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat: { session_id: SID }, tasks: [] }] });
+  const probe = createApp({ dir, run: async () => ({ code: 0, out: list, err: '' }), hc: async () => ({ code: 0, out: '', err: '' }), home, root: join(home, 'web'), port: 0 });
+  await new Promise((done) => probe.listen(0, '127.0.0.1', done));
+  const { port } = probe.address();
+  probe.close();
+  const app = createApp({ dir, run: async () => ({ code: 0, out: list, err: '' }), hc: async () => ({ code: 0, out: '', err: '' }), home, root: join(home, 'web'), port });
+  await new Promise((done) => app.listen(port, '127.0.0.1', done));
+  t.after(() => { app.close(); app.closeAllConnections?.(); });
+  const at = `http://127.0.0.1:${port}`;
+  const state = await (await fetch(`${at}/api/state`)).json();
+  assert.equal(state.chat_prompts[SID].kind, 'permission');
+  // Stand in for the hook: take the answer file, say it was applied.
+  const answerFile = join(dir, 'prompts', `${permission.id}.answer.json`);
+  const hook = setInterval(() => {
+    if (!existsSync(answerFile)) return;
+    const a = JSON.parse(readFileSync(answerFile, 'utf8'));
+    writeFileSync(join(dir, 'prompts', `${permission.id}.result`), a.decision === 'allow' && a.digest === 'd' ? 'applied' : 'refused');
+    rmSync(answerFile);
+    rmSync(join(dir, 'prompts', `${permission.id}.json`));
+  }, 50);
+  t.after(() => clearInterval(hook));
+  const post = (body) => fetch(`${at}/api/chat-answer`, { method: 'POST', headers: { 'content-type': 'application/json', origin: at }, body: JSON.stringify(body) });
+  assert.equal((await post({ id: 'cccccccccccc', decision: 'allow' })).status, 409);
+  assert.equal((await post({ id: permission.id, decision: 'allow' })).status, 200);
+  assert.equal((await (await fetch(`${at}/api/state`)).json()).chat_prompts, undefined);
 });

@@ -38,7 +38,9 @@ const current = () => channelNamed(S.route.channel);
 const refOf = (t) => t.id ?? `${t.machine}/${t.session_id}`;
 const liveTasks = (c) => (c?.tasks ?? []).filter((t) => !t.dismissed && !t.superseded_by);
 const needs = (t) => t.standing === 'needs';
-const needCount = (c) => liveTasks(c).filter(needs).length;
+// What the channel's chat itself waits on: a question of its own, or a permission prompt (null when nothing).
+const chatPrompt = (c) => (c?.chat?.session_id ? S.data?.chat_prompts?.[c.chat.session_id] ?? null : null);
+const needCount = (c) => liveTasks(c).filter(needs).length + (chatPrompt(c) ? 1 : 0);
 const everyTask = () => allChannels().flatMap((c) => (c.tasks ?? []).map((t) => ({ ...t, channel: c.name })));
 const taskByRef = (ref) => everyTask().find((t) => refOf(t) === ref) ?? null;
 // The tasks a channel's chat can speak of: its own, and every channel's for Everything.
@@ -197,17 +199,19 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       const t = it.t === 'started' ? taskByRef(it.ref) : it.task ? taskByRef(it.task) : null;
       if (t) out.push(labelFor({ ...t, channel: t.channel }));
     } else if (it.t === 'asked') {
+      if (chat && chatPrompt(chat) && idx === items.length - 1) return; // it is the form above the message box
       for (const q of it.questions) out.push(`<div class="msg" ${mark}><div class="bub"><p>${esc(q.question)}</p>${q.options.length ? `<ul>${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? `: ${esc(o.description)}` : ''}</li>`).join('')}</ul>` : ''}</div></div>`);
     }
   });
   for (const p of pending) out.push(`<div class="msg me" style="opacity:.6"><div class="bub"><p>${esc(p.text).replace(/\n/g, '<br>')}</p></div></div>`);
   const last = items[items.length - 1];
   // A task that waits on you isn't working, though its turn hasn't ended: its question is what shows.
-  const working = (Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || pending.length > 0;
+  const asks = chat ? chatPrompt(chat) : null;
+  const working = !asks && ((Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || pending.length > 0);
   if (working) {
     const run = last?.t === 'steps' ? last.steps[last.steps.length - 1] : null;
     out.push(`<div class="live">${st.w}<span>${run ? `${esc(run.verb)} ${esc(run.what)}` : 'Working'}</span></div>`);
-  } else if (chat && last?.t === 'ai') {
+  } else if (chat && !asks && last?.t === 'ai') {
     // One question at a time: the task the chat just spoke of when it waits on you, else the one waiting longest.
     const waiting = liveTasks(chat.everything ? { tasks: everyTask() } : chat).filter(needs);
     const pick = waiting.find((t) => lastSeen.includes(refOf(t))) ?? waiting[0];
@@ -236,7 +240,7 @@ ${ev ? `<div class="nav">${row(ev)}</div>` : ''}
 <div class="sect">Channels</div>
 <div class="nav grow">${openChannels().map(row).join('')}
 <button class="row" data-act="new-channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button></div>
-<div class="side-foot"><div class="mach"><span class="led"></span>${ic('laptop', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>this computer</span></div>${v ? `<div class="mach" style="margin-top:4px"><span>v${esc(v)}</span></div>` : ''}</div>`;
+<div class="side-foot"><div class="mach"><span class="led"></span>${ic('laptop', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>this computer</span></div>${v ? `<div class="mach" style="margin-top:4px"><span>v${esc(`${v}`.split('+')[0])}</span></div>` : ''}</div>`;
 }
 
 function headHtml() {
@@ -304,6 +308,26 @@ function promptHtml(t, summary) {
 <div class="btns" style="justify-content:flex-end"><span class="help" style="flex:1">Or answer in your own words below.</span><button class="btn pri" data-act="answer" data-ref="${esc(ref)}" ${chosen ? '' : 'disabled'}>${step + 1 < qs.length ? 'Next' : 'Send'}</button></div></div>`;
 }
 
+// The chat's own prompt, docked above the message box: its question as a form, one question at a time, or what it
+// asks leave to do. Typing in the message box answers it too.
+function chatDockHtml(c) {
+  const p = chatPrompt(c);
+  if (!p) return '';
+  if (p.kind !== 'question') {
+    return `<div class="dock" role="group" aria-label="The chat asks to go ahead"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>The chat asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-act="chat-allow" data-id="${esc(p.id)}">Allow once</button><button class="btn" data-act="chat-deny" data-id="${esc(p.id)}">Deny</button><span class="help" style="flex:1;text-align:right">Or say what to do instead below.</span></div></div>`;
+  }
+  const key = `chat:${p.id}`;
+  const pick = S.picks.get(key) ?? { step: 0, answers: [] };
+  const step = Math.min(pick.step, p.questions.length - 1);
+  const q = p.questions[step];
+  const chosen = pick.answers[step] ?? (q.multi ? [] : null);
+  const on = (label) => (q.multi ? chosen.includes(label) : chosen === label);
+  const any = q.multi ? chosen.length > 0 : Boolean(chosen);
+  return `<div class="dock" role="group" aria-label="Question ${step + 1} of ${p.questions.length}"><div class="dock-hd"><span style="flex:1">${esc(q.question)}</span>${p.questions.length > 1 ? `<span class="help" style="font-weight:400">${step + 1} of ${p.questions.length}</span>` : ''}</div>
+<div>${q.options.map((o) => `<button class="qopt${on(o.label) ? ' on' : ''}" data-act="chat-choose" data-id="${esc(p.id)}" data-label="${esc(o.label)}"><span class="mark${q.multi ? ' box' : ''}"></span><span>${esc(o.label)}${o.description ? `<span class="d">${esc(o.description)}</span>` : ''}</span></button>`).join('')}</div>
+<div class="btns" style="justify-content:flex-end"><span class="help" style="flex:1">${q.multi ? 'Pick one or more. ' : ''}Or answer in your own words below.</span><button class="btn pri" data-act="chat-answer" data-id="${esc(p.id)}" ${any ? '' : 'disabled'}>${step + 1 < p.questions.length ? 'Next' : 'Send'}</button></div></div>`;
+}
+
 function taskHtml() {
   const t = taskByRef(S.route.task);
   if (!t) return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;color:inherit">${ic('left', 17)}</a><span class="ttl">Task</span></div><div class="pan-feed"><div class="col"><div class="notice">This task is gone. It may have been removed.</div></div></div>`;
@@ -313,14 +337,25 @@ function taskHtml() {
   const local = t.machine === S.data.machine;
   return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('left', 17)}</a>
 <div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
-<span class="sp"></span>${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
+<span class="sp"></span><button class="ib" data-act="task-menu" aria-label="More">${ic('more', 17)}</button>${S.overlay?.kind === 'task-menu' ? taskMenuHtml(t) : ''}${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
 ${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}
 <div class="pan-feed" id="tfeed"><div class="col">${local ? (th ? feedHtml(th, { task: t }) : '<div class="notice">Opening…</div>') : `<div class="notice">This task runs on ${esc(t.machine)}. Its conversation shows on that computer.</div>`}</div></div>
 ${promptHtml(t, summary)}`;
 }
 
+function taskMenuHtml(t) {
+  const ref = refOf(t);
+  const others = openChannels().filter((c) => c.name !== t.channel);
+  return `<div class="pop" style="right:14px;top:50px;width:240px;max-height:60vh;overflow-y:auto" role="menu"><button class="mi" data-act="task-rename" data-ref="${esc(ref)}">${ic('pencil', 15)}<span>Rename</span></button>${others.length ? `<div class="sepr"></div><div class="pop-h">Move to</div>${others.map((c) => `<button class="mi" data-act="task-move" data-ref="${esc(ref)}" data-channel="${esc(c.name)}">${chi(c, 18)}<span>${esc(c.name)}</span></button>`).join('')}` : ''}</div>`;
+}
+
 function overlayHtml() {
   const o = S.overlay;
+  if (o?.kind === 'rename-task') {
+    return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:420px" data-form="rename-task" role="dialog" aria-label="Rename task"><div class="dlg-hd"><span style="flex:1">Rename task</span></div>
+<div class="dlg-bd"><div class="fld"><label for="rt-name">Name</label><input id="rt-name" name="name" value="${esc(o.name)}" autocomplete="off" required maxlength="120"></div></div>
+<div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri">Rename</button></div></form></div>`;
+  }
   if (o?.kind !== 'new-channel') return '';
   return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:440px" data-form="new-channel" role="dialog" aria-label="New channel"><div class="dlg-hd"><span style="flex:1">New channel</span></div>
 <div class="dlg-bd"><div class="fld"><label for="nc-name">Name</label><input id="nc-name" name="name" placeholder="storefront" autocomplete="off" required pattern="[a-z0-9][a-z0-9._-]*" maxlength="48"><span class="help">Lower case, no spaces. One channel for each stream of work.</span></div>
@@ -346,11 +381,12 @@ function render() {
   const c = current();
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
-  put('above', S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : '');
+  put('above', `${S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? chatDockHtml(c) : ''}`);
   const box = $('#cmp');
   box.hidden = !c || Boolean(c.archived_at);
   if (c) {
-    $('#say').placeholder = working ? 'Enter to queue a message' : `Message ${c.everything ? 'Everything' : `#${c.name}`}`;
+    const held = chatPrompt(c);
+    $('#say').placeholder = held ? (held.kind === 'question' ? 'Or answer in your own words' : 'Or say what to do instead') : working ? 'Enter to queue a message' : `Message ${c.everything ? 'Everything' : `#${c.name}`}`;
     $('#stop').hidden = !th?.working;
     $('#model').textContent = th?.model ?? '';
   }
@@ -400,6 +436,8 @@ async function say(text) {
   const c = current();
   const words = text.trim();
   if (!c || !words) return;
+  const held = chatPrompt(c);
+  if (held) { await post('chat-answer', held.kind === 'question' ? { id: held.id, said: words } : { id: held.id, decision: 'deny', said: words }); return; }
   const list = S.pending.get(c.id) ?? [];
   list.push({ text: words, at: Date.now() });
   S.pending.set(c.id, list);
@@ -437,6 +475,30 @@ const ACTS = {
     if (p.step + 1 < qs.length) { p.step++; render(); return; }
     await tell(ref, qs.length > 1 ? p.answers.map((a, i) => `${i + 1}. ${a}`).join('\n') : p.answers[0]);
   },
+  'chat-allow': (el) => post('chat-answer', { id: el.dataset.id, decision: 'allow' }),
+  'chat-deny': (el) => post('chat-answer', { id: el.dataset.id, decision: 'deny' }),
+  'chat-choose': (el) => {
+    const p = chatPrompt(current());
+    if (!p) return;
+    const key = `chat:${p.id}`;
+    const pick = S.picks.get(key) ?? { step: 0, answers: [] };
+    const q = p.questions[pick.step];
+    const label = el.dataset.label;
+    if (q.multi) { const had = pick.answers[pick.step] ?? []; pick.answers[pick.step] = had.includes(label) ? had.filter((x) => x !== label) : [...had, label]; } else pick.answers[pick.step] = label;
+    S.picks.set(key, pick);
+    render();
+  },
+  'chat-answer': async () => {
+    const p = chatPrompt(current());
+    const pick = p ? S.picks.get(`chat:${p.id}`) : null;
+    if (!pick) return;
+    if (pick.step + 1 < p.questions.length) { pick.step++; render(); return; }
+    S.picks.delete(`chat:${p.id}`);
+    await post('chat-answer', { id: p.id, answers: p.questions.map((q, i) => (Array.isArray(pick.answers[i]) ? pick.answers[i].join(', ') : pick.answers[i] ?? '')) });
+  },
+  'task-menu': () => { S.overlay = S.overlay?.kind === 'task-menu' ? null : { kind: 'task-menu' }; render(); },
+  'task-rename': (el) => { const t = taskByRef(el.dataset.ref); S.overlay = { kind: 'rename-task', ref: el.dataset.ref, name: t?.name ?? '' }; render(); const i = $('#rt-name'); i?.focus(); i?.select(); },
+  'task-move': async (el) => { const ref = el.dataset.ref; S.overlay = null; if (await post('task-move', { ref, channel: el.dataset.channel })) go({ channel: el.dataset.channel, pane: 'tasks', task: ref }, { replace: true }); },
   stop: () => { const c = current(); if (c) post('chat-stop', { channel: c.name }); },
 };
 
@@ -452,7 +514,7 @@ function start() {
     if (nav && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(nav.getAttribute('href')); return; }
     const el = e.target.closest('[data-act]');
     if (el && ACTS[el.dataset.act]) { if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault(); ACTS[el.dataset.act](el, e); return; }
-    if (S.overlay?.kind === 'channel-menu') { S.overlay = null; render(); }
+    if (S.overlay?.kind === 'channel-menu' || S.overlay?.kind === 'task-menu') { S.overlay = null; render(); }
   });
   app.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -460,6 +522,7 @@ function start() {
     if (form === 'say') { const ta = $('#say'); const v = ta.value; ta.value = ''; grow(ta); say(v); }
     if (form === 'tell') { const ta = $('#tsay'); const v = ta.value; ta.value = ''; grow(ta); if (S.route.task) tell(S.route.task, v); }
     if (form === 'add-task') { const c = current(); const inp = e.target.elements.brief; const v = inp.value.trim(); if (c && v) { inp.value = ''; await post('task-start', { channel: c.name, brief: v }); } }
+    if (form === 'rename-task') { const ref = S.overlay?.ref; const name = e.target.elements.name.value.trim(); S.overlay = null; render(); if (ref && name) await post('task-rename', { ref, name }); }
     if (form === 'new-channel') {
       const name = e.target.elements.name.value.trim().toLowerCase();
       const r = await post('channel-create', { name, description: e.target.elements.description.value.trim() });
