@@ -239,8 +239,15 @@ function sideHtml() {
 ${ev ? `<div class="nav">${row(ev)}</div>` : ''}
 <div class="sect">Channels</div>
 <div class="nav grow">${openChannels().map(row).join('')}
-<button class="row" data-act="new-channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button></div>
+<button class="row" data-act="new-channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
 <div class="side-foot"><div class="mach"><span class="led"></span>${ic('laptop', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>this computer</span></div>${v ? `<div class="mach" style="margin-top:4px"><span>v${esc(`${v}`.split('+')[0])}</span></div>` : ''}</div>`;
+}
+
+function archivedHtml() {
+  const gone = allChannels().filter((c) => c.archived_at && !c.everything);
+  if (!gone.length) return '';
+  const open = S.archivedOpen || gone.some((c) => c.name === S.route.channel);
+  return `<button class="row" data-act="archived" aria-expanded="${open}"><span class="chi">${ic('archive', 15)}</span><span class="nm">Archived</span><span class="tail" style="display:inline-flex;color:var(--mut)">${ic(open ? 'down' : 'right', 13)}</span></button>${open ? gone.map((c) => `<a class="row off${c.name === S.route.channel ? ' sel' : ''}" href="${esc(pathOf(c.name))}" data-nav>${chi(c)}<span class="nm">${esc(c.name)}</span></a>`).join('') : ''}`;
 }
 
 function headHtml() {
@@ -248,10 +255,10 @@ function headHtml() {
   if (!c) return '';
   const n = c.everything ? allChannels().reduce((a, x) => a + needCount(x), 0) : needCount(c);
   const on = S.route.pane === 'tasks';
-  return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${c.everything ? '' : ic('down', 14)}</button>${c.archived_at ? '<span class="chip">Archived</span>' : ''}
+  return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${c.everything ? '' : ic('down', 14)}</button>${c.archived_at ? '<span class="chip">Archived</span><button class="btn" data-act="restore" style="margin-left:8px">Restore</button>' : ''}
 <span class="sp"></span>
 <a class="ib${on ? ' on' : ''}" href="${esc(href({ pane: on ? null : 'tasks' }))}" data-nav aria-label="Tasks${n ? `, ${n} need you` : ''}" style="position:relative;display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;color:inherit">${ic('panel', 17)}${n ? `<span class="badge" style="position:absolute;top:-2px;right:-4px">${n}</span>` : ''}</a>
-${S.overlay?.kind === 'channel-menu' && !c.everything ? `<div class="pop" style="left:14px;top:46px;width:230px" role="menu"><button class="mi" data-act="copy-link">${ic('link', 15)}<span>Copy link</span></button><div class="sepr"></div><button class="mi" data-act="archive">${ic('archive', 15)}<span>Archive channel</span></button></div>` : ''}`;
+${S.overlay?.kind === 'channel-menu' && !c.everything ? `<div class="pop" style="left:14px;top:46px;width:230px" role="menu"><button class="mi" data-act="edit-channel">${ic('gear', 15)}<span>Channel settings</span></button><button class="mi" data-act="copy-link">${ic('link', 15)}<span>Copy link</span></button>${c.archived_at ? '' : `<div class="sepr"></div><button class="mi" data-act="archive">${ic('archive', 15)}<span>Archive channel</span></button>`}</div>` : ''}`;
 }
 
 function chatHtml() {
@@ -261,7 +268,7 @@ function chatHtml() {
   const th = c.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const pending = S.pending.get(c.id) ?? [];
   if (!th?.items?.length && !pending.length) {
-    return `<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p></div>`;
+    return `<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.archived_at ? 'This channel is archived. Restore it to carry on here.' : c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p></div>`;
   }
   return feedHtml(th, { chat: c, pending });
 }
@@ -355,6 +362,12 @@ function overlayHtml() {
     return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:420px" data-form="rename-task" role="dialog" aria-label="Rename task"><div class="dlg-hd"><span style="flex:1">Rename task</span></div>
 <div class="dlg-bd"><div class="fld"><label for="rt-name">Name</label><input id="rt-name" name="name" value="${esc(o.name)}" autocomplete="off" required maxlength="120"></div></div>
 <div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri">Rename</button></div></form></div>`;
+  }
+  if (o?.kind === 'edit-channel') {
+    return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:480px" data-form="edit-channel" role="dialog" aria-label="Channel settings"><div class="dlg-hd"><span style="flex:1">Channel settings</span></div>
+<div class="dlg-bd"><div style="display:flex;gap:12px"><div class="fld" style="width:84px"><label for="ec-icon">Icon</label><input id="ec-icon" name="icon" value="${esc(o.icon)}" autocomplete="off" maxlength="8" placeholder="🛒"></div><div class="fld" style="flex:1"><label for="ec-name">Name</label><input id="ec-name" name="name" value="${esc(o.name)}" autocomplete="off" required pattern="[a-z0-9][a-z0-9._-]*" maxlength="48"></div></div>
+<div class="fld"><label for="ec-desc">Instructions</label><textarea id="ec-desc" name="description" style="min-height:140px" ${o.loading ? 'disabled placeholder="Opening…"' : 'placeholder="What this channel is for, and anything its chat should always know."'}>${esc(o.description ?? '')}</textarea><span class="help">The chat reads this every time it starts. A change reaches a running chat when it next restarts.</span></div>${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
+<div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.loading ? 'disabled' : ''}>Save</button></div></form></div>`;
   }
   if (o?.kind !== 'new-channel') return '';
   return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:440px" data-form="new-channel" role="dialog" aria-label="New channel"><div class="dlg-hd"><span style="flex:1">New channel</span></div>
@@ -458,6 +471,19 @@ async function tell(ref, text) {
 const ACTS = {
   fold: (el) => { const id = el.dataset.id; if (S.open.has(id)) S.open.delete(id); else S.open.add(id); render(); },
   pill: (el) => say(el.dataset.text),
+  archived: () => { S.archivedOpen = !S.archivedOpen; render(); },
+  restore: async () => { const c = current(); if (c) await post('channel-restore', { channel: c.name }); },
+  'edit-channel': async () => {
+    const c = current();
+    if (!c) return;
+    S.overlay = { kind: 'edit-channel', was: c.name, name: c.name, icon: c.icon ?? '', description: '', loading: true };
+    render();
+    const d = await fetch(`/api/describe?channel=${encodeURIComponent(c.name)}`).then((r) => r.json()).catch(() => ({}));
+    if (S.overlay?.kind !== 'edit-channel' || S.overlay.was !== c.name) return;
+    S.overlay = { ...S.overlay, loading: false, description: (d.text ?? '').trimEnd(), had: (d.text ?? '').trimEnd() };
+    render();
+    $('#ec-desc')?.focus();
+  },
   resolved: () => { S.resolvedOpen = !S.resolvedOpen; render(); },
   'new-channel': () => { S.overlay = { kind: 'new-channel' }; render(); $('#nc-name')?.focus(); },
   'channel-menu': () => { S.overlay = S.overlay?.kind === 'channel-menu' ? null : { kind: 'channel-menu' }; render(); },
@@ -523,6 +549,19 @@ function start() {
     if (form === 'tell') { const ta = $('#tsay'); const v = ta.value; ta.value = ''; grow(ta); if (S.route.task) tell(S.route.task, v); }
     if (form === 'add-task') { const c = current(); const inp = e.target.elements.brief; const v = inp.value.trim(); if (c && v) { inp.value = ''; await post('task-start', { channel: c.name, brief: v }); } }
     if (form === 'rename-task') { const ref = S.overlay?.ref; const name = e.target.elements.name.value.trim(); S.overlay = null; render(); if (ref && name) await post('task-rename', { ref, name }); }
+    if (form === 'edit-channel') {
+      const o = S.overlay;
+      const f = e.target.elements;
+      const name = f.name.value.trim().toLowerCase();
+      const icon = f.icon.value.trim();
+      const description = f.description.value.trimEnd();
+      S.overlay = null;
+      render();
+      // The name goes last: the other two are filed under the old one.
+      if (icon !== (o.icon ?? '') && !(await post('channel-icon', { channel: o.was, icon }))) return;
+      if (description !== (o.had ?? '') && !(await post('channel-describe', { channel: o.was, text: description }))) return;
+      if (name && name !== o.was && (await post('channel-rename', { channel: o.was, name }))) { S.data = await fetch('/api/state').then((x) => x.json()); go({ channel: name }, { replace: true }); }
+    }
     if (form === 'new-channel') {
       const name = e.target.elements.name.value.trim().toLowerCase();
       const r = await post('channel-create', { name, description: e.target.elements.description.value.trim() });

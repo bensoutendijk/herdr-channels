@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { ACTIONS, allowed, chatAnswer, createApp, parseThread, promptView, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
@@ -258,4 +260,26 @@ test('the list carries what a chat waits on, and an answer reaches its hook', as
   assert.equal((await post({ id: 'cccccccccccc', decision: 'allow' })).status, 409);
   assert.equal((await post({ id: permission.id, decision: 'allow' })).status, 200);
   assert.equal((await (await fetch(`${at}/api/state`)).json()).chat_prompts, undefined);
+});
+
+test('an archived channel is restored at the bottom of the list, with everything it had', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'web-restore-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8', env: { ...process.env, CHANNELS_DIR: dir, CHANNELS_MACHINE: 'studio', HOME: dir } });
+  for (const name of ['one', 'two', 'three']) assert.equal(run('create', name).status, 0);
+  assert.equal(run('archive', 'one').status, 0);
+  const names = () => JSON.parse(run('list', '--json').stdout).channels.filter((c) => !c.everything).map((c) => c.name);
+  assert.deepEqual(names(), ['two', 'three']);
+  assert.match(run('restore', 'one').stdout, /Restored #one/);
+  assert.deepEqual(names(), ['two', 'three', 'one']);
+  assert.match(run('restore', 'one').stdout, /isn't archived/);
+  assert.notEqual(run('restore', 'nowhere').status, 0);
+});
+
+test('the page restores a channel and saves its instructions, empty too', () => {
+  assert.deepEqual(ACTIONS['channel-restore']({ channel: 'ops' }).args, ['restore', 'ops']);
+  assert.deepEqual(ACTIONS['channel-describe']({ channel: 'ops', text: 'Servers.' }), { args: ['describe', 'ops', '--set', '-'], input: 'Servers.' });
+  assert.equal(ACTIONS['channel-describe']({ channel: 'ops' }).input, '');
+  assert.throws(() => ACTIONS['channel-restore']({ channel: '--all' }), /isn't a channel/);
 });

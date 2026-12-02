@@ -732,8 +732,15 @@ channels web --port 5000
   and **···** has **Rename** and **Move to** another channel (the address follows the task).
 
   <img src="docs/web-task-menu.png" width="720" alt="A task named Say hello open beside the #ops chat in the web app, its ··· menu open with Rename, and under Move to, the storefront channel.">
-- **New channel** in the sidebar makes one; a channel's name at the top has **Copy link** and
-  **Archive channel**.
+- **New channel** in the sidebar makes one. A channel's name at the top opens its menu: **Channel
+  settings** (its icon, its name, and its instructions, which the chat reads each time it starts),
+  **Copy link** and **Archive channel**.
+
+  <img src="docs/web-channel-settings.png" width="720" alt="The Channel settings dialog in the web app, over the #ops channel: an Icon box with a tools emoji, the Name infra, Instructions reading Servers and deploys. Ask before touching production., a line saying the chat reads this every time it starts, and Cancel and Save buttons.">
+- **Archived channels** fold under **Archived** at the foot of the channel list. Open one to read it,
+  and **Restore** at the top brings it back, at the bottom of the list (`channels restore <name>`).
+
+  <img src="docs/web-archived.png" width="720" alt="The web app with Archived open at the foot of the channel list and old-site under it, selected. At the top, old-site with an Archived label and a Restore button; the page says the channel is archived and to restore it to carry on.">
 
 How it works: `channels web` is a small server that only this computer can reach (it listens on
 `127.0.0.1`, and refuses a request made under another host name or from another site's page). It
@@ -742,7 +749,7 @@ conversation. A message to the chat is typed into the chat's terminal, which run
 (`channels chat <channel> --bg`), so the chat is the same session whether you look at it here or in
 Herdr. The page updates as things change, without a reload.
 
-Not in it yet: routines, notification rules, renaming a channel, restoring an archived one, harness and
+Not in it yet: routines, notification rules, harness and
 update controls, and a store on another machine. Use the Herdr layout or the command for those.
 
 ## Remote Control
@@ -1146,6 +1153,7 @@ channels routine run general morning-plan --by cli
 channels [list [<channel>]] [--all] [--json]
 channels create <name> [--icon <text>] [--description <text>]
 channels archive <name>
+channels restore <name>
 channels move <channel> <position>
 channels rename <channel> <new-name>
 channels icon <channel> <text>
