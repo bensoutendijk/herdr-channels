@@ -720,8 +720,18 @@ channels web --port 5000
 - **Answering a task.** When one task waits on a question with options, they appear as buttons under
   the chat's last message: a click sends that word to the chat, which passes it on. Or open the task
   and answer there: pick an option, allow or deny what it asks to do, or type.
+- **Answering the chat itself.** When the chat asks you a question with its question tool, or asks
+  leave to do something, that shows above the message box: the question as a form, one question at a
+  time (pick, or type an answer), or **Allow once** / **Deny** for a permission, where typed words
+  decline it and say what to do instead. A chat started before this version holds its prompts once it
+  has restarted.
+
+  <img src="docs/web-chat-question.png" width="720" alt="The #storefront chat in the web app with a form above the message box: How long should an order be held for pickup?, the options 3 days (Frees shelf space sooner.) and 7 days (Fewer missed pickups.), a Send button, and the message box saying Or answer in your own words.">
 - **The tasks panel.** Tasks grouped as Needs you, Working, Ready for review and Resolved (folded).
-  **Add a task…** at the bottom starts one from a line of text. In an open task, the tick resolves it.
+  **Add a task…** at the bottom starts one from a line of text. In an open task, the tick resolves it,
+  and **···** has **Rename** and **Move to** another channel (the address follows the task).
+
+  <img src="docs/web-task-menu.png" width="720" alt="A task named Say hello open beside the #ops chat in the web app, its ··· menu open with Rename, and under Move to, the storefront channel.">
 - **New channel** in the sidebar makes one; a channel's name at the top has **Copy link** and
   **Archive channel**.
 
@@ -732,8 +742,7 @@ conversation. A message to the chat is typed into the chat's terminal, which run
 (`channels chat <channel> --bg`), so the chat is the same session whether you look at it here or in
 Herdr. The page updates as things change, without a reload.
 
-Not in it yet: answering a permission prompt of the chat itself (a task's prompts are answered as
-above), routines, notification rules, renaming, harness and
+Not in it yet: routines, notification rules, renaming a channel, restoring an archived one, harness and
 update controls, and a store on another machine. Use the Herdr layout or the command for those.
 
 ## Remote Control
