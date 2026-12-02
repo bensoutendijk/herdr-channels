@@ -1,0 +1,340 @@
+// `channels web`: the channels app in a browser, served from this computer to this computer only.
+//
+// It is a second front end beside the herdr mod, on the same store and the same command: every change it makes is a
+// `channels` command (send, start, dismiss, create…), so whatever the store's command can do, the page can do, and
+// nothing here knows how a task is run. What it adds is reading: a chat's or a task's conversation comes from its
+// Claude Code transcript, as messages a person would recognise (what was said, a folded count of the work between,
+// the tasks it started), never the terminal.
+//
+// The server answers only requests addressed to this computer (the Host and Origin headers are checked, which
+// stops another site's page from reaching it through the browser) and listens on 127.0.0.1.
+import { createServer } from 'node:http';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { findTranscript } from './harness/claude.mjs';
+
+export const WEB = { port: 4780, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024 };
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'web');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json' };
+
+const textOf = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') : '');
+const clean = (s) => `${s ?? ''}`.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
+const oneLine = (s, n = 140) => { const t = `${s ?? ''}`.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+
+// What a tool call did, in a few words, for the folded list of work ("Ran sleep 20", "Edited src/cart/badge.ts").
+export function stepOf(name, input = {}) {
+  const file = (p) => `${p ?? ''}`.split('/').slice(-2).join('/');
+  switch (name) {
+    case 'Bash': return { kind: 'command', verb: 'Ran', what: oneLine(input.description || input.command, 90) };
+    case 'Read': return { kind: 'read', verb: 'Read', what: file(input.file_path) };
+    case 'Edit': case 'NotebookEdit': return { kind: 'edit', verb: 'Edited', what: file(input.file_path ?? input.notebook_path) };
+    case 'Write': return { kind: 'write', verb: 'Wrote', what: file(input.file_path) };
+    case 'Grep': case 'Glob': return { kind: 'search', verb: 'Searched for', what: oneLine(input.pattern, 60) };
+    case 'WebSearch': return { kind: 'search', verb: 'Searched the web for', what: oneLine(input.query, 60) };
+    case 'WebFetch': return { kind: 'read', verb: 'Read', what: oneLine(input.url, 60) };
+    case 'Agent': case 'Task': return { kind: 'agent', verb: 'Asked a helper to', what: oneLine(input.description, 60) };
+    case 'AskUserQuestion': return { kind: 'ask', verb: 'Asked', what: oneLine(input.questions?.map((q) => q.question).join(' '), 90) };
+    default: return { kind: 'tool', verb: 'Used', what: name.replace(/^mcp__/, '').replace(/__/g, ' · ') };
+  }
+}
+
+// "Ran 2 commands, edited a file": what a run of steps was, in the words Claude Code's own page uses.
+export function stepsLine(steps) {
+  const n = (k) => steps.filter((s) => s.kind === k).length;
+  const say = (c, one, many) => (c === 1 ? one : `${many.replace('#', c)}`);
+  const parts = [];
+  if (n('command')) parts.push(say(n('command'), 'ran a command', 'ran # commands'));
+  if (n('read')) parts.push(say(n('read'), 'read a file', 'read # files'));
+  if (n('search')) parts.push(say(n('search'), 'searched once', 'searched # times'));
+  if (n('edit')) parts.push(say(n('edit'), 'edited a file', 'edited # files'));
+  if (n('write')) parts.push(say(n('write'), 'wrote a file', 'wrote # files'));
+  if (n('agent')) parts.push(say(n('agent'), 'asked a helper', 'asked # helpers'));
+  if (n('ask')) parts.push('asked you');
+  const rest = steps.length - ['command', 'read', 'search', 'edit', 'write', 'agent', 'ask'].reduce((a, k) => a + n(k), 0);
+  if (rest) parts.push(say(rest, 'used a tool', 'used # tools'));
+  const line = parts.join(', ');
+  return line ? line[0].toUpperCase() + line.slice(1) : '';
+}
+
+// A channel event as it sits in a transcript: <channel source="tasks" task="studio/…">words</channel>.
+const EVENT = /^<channel\s+([^>]*)>\n?([\s\S]*?)(?:\n?<\/channel>)?$/;
+const attrs = (s) => Object.fromEntries([...s.matchAll(/([a-z_]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/;
+
+// A transcript as the items a conversation is drawn from, oldest first:
+//   { t: 'me', id, at, text }                  what the person typed
+//   { t: 'ai', id, at, text }                  what the session said (markdown)
+//   { t: 'steps', id, at, line, steps }        a run of work between two things said
+//   { t: 'started', id, at, ref, channel }     a task this session started (`channels start`)
+//   { t: 'notice', id, at, task, text }        a task event the listener told a chat
+//   { t: 'relay', id, at, via, text }          the person's words, passed on to a task by a chat or the panel
+//   { t: 'asked', id, at, questions }          a question the session put with its question tool
+// and `working`: whether a turn is under way (something was said to it after its last turn ended).
+export function parseThread(text, { keep = WEB.keep } = {}) {
+  const items = [];
+  const calls = new Map(); // tool_use id → its step, for the result that follows
+  let title = '';
+  let working = false;
+  let model = null;
+  let steps = null;
+  const push = (it) => { steps = null; items.push(it); };
+  for (const line of text.split('\n')) {
+    if (!line || line.length > 2_000_000) continue;
+    // Lines the page never draws are skipped before they are parsed: a transcript is mostly these.
+    if (line.startsWith('{"type":"api-request') || line.startsWith('{"type":"data-flow') || line.startsWith('{"type":"file-history')) continue;
+    let r;
+    try { r = JSON.parse(line); } catch { continue; } // a line being written
+    if (r.type === 'custom-title' && r.customTitle) title = r.customTitle;
+    else if (r.type === 'agent-name' && r.agentName) title = r.agentName;
+    else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
+    else if (r.type === 'system' && r.subtype === 'turn_duration' && !r.isSidechain) working = false;
+    else if (r.type === 'queue-operation' && r.operation === 'enqueue') working = true;
+    if ((r.type !== 'user' && r.type !== 'assistant') || r.isSidechain) continue;
+    const at = r.timestamp || null;
+    const id = r.uuid || `${items.length}`;
+    const content = r.message?.content;
+    if (r.type === 'user') {
+      const results = Array.isArray(content) ? content.filter((b) => b?.type === 'tool_result') : [];
+      if (results.length) {
+        for (const b of results) {
+          const said = textOf(b.content) || (typeof b.content === 'string' ? b.content : '');
+          const m = STARTED.exec(said.trim());
+          if (m) push({ t: 'started', id: `${id}-s`, at, ref: m[1], channel: m[2] });
+          const step = calls.get(b.tool_use_id);
+          if (step && b.is_error) step.failed = true;
+        }
+        continue;
+      }
+      const kind = r.origin?.kind;
+      const raw = clean(textOf(content));
+      if (kind === 'channel' || raw.startsWith('<channel ')) {
+        const m = EVENT.exec(raw);
+        if (!m) continue;
+        working = true;
+        const a = attrs(m[1]);
+        const words = m[2].trim();
+        if (a.source === 'tasks') push({ t: 'notice', id, at, task: a.task ?? null, text: words });
+        else { const cut = /^(#[\w.-]+ chat|panel) — ([\s\S]*)$/.exec(words); push({ t: 'relay', id, at, via: cut ? cut[1] : null, text: cut ? cut[2] : words }); }
+        continue;
+      }
+      if (r.isMeta || r.isCompactSummary || r.isVisibleInTranscriptOnly || (kind && kind !== 'human')) continue;
+      if (!raw || (!kind && raw.startsWith('<'))) continue;
+      working = true;
+      push({ t: 'me', id, at, text: raw });
+      continue;
+    }
+    for (const [i, b] of (Array.isArray(content) ? content : []).entries()) {
+      if (b?.type === 'text' && b.text?.trim()) push({ t: 'ai', id: `${id}-${i}`, at, text: b.text.trim() });
+      else if (b?.type === 'tool_use') {
+        if (b.name === 'AskUserQuestion' && Array.isArray(b.input?.questions)) {
+          push({ t: 'asked', id: `${id}-${i}`, at, questions: b.input.questions.map((q) => ({ question: q.question, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: o.label, description: o.description ?? '' })) })) });
+          continue;
+        }
+        const step = stepOf(b.name, b.input ?? {});
+        calls.set(b.id, step);
+        if (!steps) { steps = { t: 'steps', id: `${id}-${i}`, at, steps: [], line: '' }; items.push(steps); }
+        steps.steps.push(step);
+        steps.line = stepsLine(steps.steps);
+      }
+    }
+  }
+  const more = items.length > keep;
+  return { title, model, working, more, items: more ? items.slice(-keep) : items };
+}
+
+// A request this server answers: one addressed to this computer by name, and, when a page sent it, by a page this
+// server served. Anything else is another site reaching in through the browser.
+export function allowed(req, port) {
+  const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
+  if (!hosts.has(`${req.headers.host ?? ''}`.toLowerCase())) return false;
+  const origin = req.headers.origin;
+  if (origin == null) return req.method === 'GET';
+  try { return hosts.has(new URL(origin).host.toLowerCase()); } catch { return false; }
+}
+
+const SESSION = /^[0-9a-f-]{8,64}$/i;
+const REF = /^\w[\w.-]*\/(job:)?[0-9a-f][0-9a-f-]{7,63}$/i;
+const NAME = /^\w[\w.-]{0,63}$/;
+// Words that stand alone on the command line can't open with a dash: they would be read as an option.
+const plain = (s) => `${s}`.replace(/^-+/, '');
+
+// What the page may ask for, as the `channels` words it becomes. Each takes the request's JSON and answers
+// { args, input? }, or throws with words for the person.
+export const ACTIONS = {
+  'task-send': ({ ref, text }) => ({ args: ['send', need(ref, REF, 'a task'), '--by', 'user', '-'], input: words(text) }),
+  'task-approve': ({ ref, decision, note }) => ({ args: ['approve', need(ref, REF, 'a task'), decision === 'allow' ? 'allow' : 'deny', ...(note ? ['--note', `${note}`.slice(0, 2000)] : [])] }),
+  'task-dismiss': ({ ref }) => ({ args: ['dismiss', need(ref, REF, 'a task'), '--by', 'user'] }),
+  'task-seen': ({ ref }) => ({ args: ['seen', need(ref, REF, 'a task')] }),
+  'task-rename': ({ ref, name }) => ({ args: ['rename-task', need(ref, REF, 'a task'), plain(words(name, 120))] }),
+  'task-move': ({ ref, channel }) => ({ args: ['move-task', need(ref, REF, 'a task'), need(channel, NAME, 'a channel')] }),
+  'task-start': ({ channel, name, brief }) => ({ args: ['start', need(channel, NAME, 'a channel'), ...(name ? ['--name', plain(words(name, 120))] : []), '-'], input: words(brief) }),
+  'channel-create': ({ name, icon, description }) => ({ args: ['create', need(name, NAME, 'a channel name'), ...(icon ? ['--icon', plain(`${icon}`.slice(0, 16))] : []), ...(description ? ['--description', `${description}`.slice(0, 4000)] : [])] }),
+  'channel-archive': ({ channel }) => ({ args: ['archive', need(channel, NAME, 'a channel')] }),
+  'channel-rename': ({ channel, name }) => ({ args: ['rename', need(channel, NAME, 'a channel'), need(name, NAME, 'a channel name')] }),
+  'channel-icon': ({ channel, icon }) => ({ args: ['icon', need(channel, NAME, 'a channel'), plain(`${icon ?? ''}`.slice(0, 16))] }),
+};
+function need(v, re, what) { if (typeof v !== 'string' || !re.test(v)) throw new Error(`That isn't ${what}.`); return v; }
+function words(v, max = 100_000) { const t = `${v ?? ''}`.trim(); if (!t) throw new Error('Nothing to send.'); return t.slice(0, max); }
+
+// The server. `run(args, { input })` runs the store's `channels` command and answers { code, out, err };
+// `hc(args)` runs herdr-core, which holds the chats' terminals.
+export function createApp({ run, hc, home, port = WEB.port, root = ROOT, log = () => {} }) {
+  const clients = new Set(); // { res, threads: Map<session, { file, sig }> }
+  let listText = null;
+  let listTimer = null;
+  let threadTimer = null;
+  let looking = false;
+
+  const send = (res, code, body, type = 'application/json') => {
+    const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+    res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    res.end(data);
+  };
+  const event = (res, name, data) => res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+
+  async function list() {
+    const r = await run(['list', '--all', '--json']);
+    if (r.code !== 0) throw new Error(oneLine(r.err || r.out || 'channels list failed', 300));
+    return r.out.trim();
+  }
+  async function lookList() {
+    if (looking || !clients.size) return;
+    looking = true;
+    try {
+      const text = await list();
+      if (text !== listText) { listText = text; for (const c of clients) event(c.res, 'state', JSON.parse(text)); }
+    } catch (err) { for (const c of clients) event(c.res, 'trouble', { text: err.message }); } finally { looking = false; }
+  }
+  function thread(session) {
+    const file = findTranscript(home, session);
+    if (!file) return { file: null, sig: 'none', data: { session, missing: true, items: [], working: false, title: '', model: null, more: false } };
+    const st = statSync(file);
+    return { file, sig: `${st.size}:${st.mtimeMs}`, read: () => ({ session, ...parseThread(readFileSync(file, 'utf8')) }) };
+  }
+  function lookThreads() {
+    for (const c of clients) {
+      for (const [session, was] of c.threads) {
+        try {
+          const now = thread(session);
+          if (now.sig === was.sig) continue;
+          c.threads.set(session, { sig: now.sig });
+          event(c.res, 'thread', now.data ?? now.read());
+        } catch (err) { log(`thread ${session}: ${err.message}`); }
+      }
+    }
+  }
+  function timers() {
+    if (clients.size && !listTimer) { listTimer = setInterval(lookList, WEB.listMs); threadTimer = setInterval(lookThreads, WEB.threadMs); }
+    if (!clients.size && listTimer) { clearInterval(listTimer); clearInterval(threadTimer); listTimer = threadTimer = null; listText = null; }
+  }
+
+  // The channel's chat, running, as { address }: `channels chat <name> --bg --json` starts it when it isn't.
+  async function chatOf(channel) {
+    const r = await run(['chat', channel, '--bg', '--json']);
+    try { const t = JSON.parse(r.out.trim().split('\n').pop()); if (r.code === 0 && t.address) return t; } catch { /* below */ }
+    throw new Error(oneLine(r.err || r.out || `Couldn't start #${channel}'s chat.`, 300));
+  }
+
+  // A chat just started isn't listening yet: wait until its terminal shows a prompt (a line that opens with the
+  // prompt mark), or long enough that it must be, before typing the person's first message into it.
+  async function ready(address, { tries = 60, ms = 500 } = {}) {
+    for (let i = 0; i < tries; i++) {
+      const r = await hc(['read', address]);
+      if (r.code === 0 && /^\s*[❯›>]\s*$/m.test(r.out)) return true;
+      await new Promise((done) => setTimeout(done, ms));
+    }
+    return false;
+  }
+
+  async function body(req) {
+    let size = 0;
+    const parts = [];
+    for await (const chunk of req) { size += chunk.length; if (size > WEB.bodyMax) throw new Error('That is too long to send.'); parts.push(chunk); }
+    const text = Buffer.concat(parts).toString('utf8');
+    return text ? JSON.parse(text) : {};
+  }
+
+  async function api(req, res, url) {
+    const path = url.pathname.slice('/api/'.length);
+    if (req.method === 'GET' && path === 'state') return send(res, 200, await list());
+    if (req.method === 'GET' && path === 'thread') {
+      const session = url.searchParams.get('session') ?? '';
+      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      const now = thread(session);
+      return send(res, 200, now.data ?? now.read());
+    }
+    if (req.method === 'GET' && path === 'task') {
+      const ref = url.searchParams.get('ref') ?? '';
+      if (!REF.test(ref)) return send(res, 400, { error: 'No such task.' });
+      const r = await run(['read', ref, '--json']);
+      return r.code === 0 ? send(res, 200, r.out.trim()) : send(res, 502, { error: oneLine(r.err || r.out, 300) });
+    }
+    if (req.method === 'GET' && path === 'events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+      const c = { res, threads: new Map() };
+      for (const s of url.searchParams.getAll('thread')) if (SESSION.test(s)) c.threads.set(s, { sig: null });
+      clients.add(c);
+      const ping = setInterval(() => res.write(': ping\n\n'), WEB.pingMs);
+      req.on('close', () => { clearInterval(ping); clients.delete(c); timers(); });
+      timers();
+      if (listText) event(res, 'state', JSON.parse(listText)); else lookList();
+      lookThreads();
+      return undefined;
+    }
+    if (req.method !== 'POST') return send(res, 405, { error: 'Not something this page can do.' });
+    const data = await body(req);
+    if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open') {
+      const channel = need(data.channel, NAME, 'a channel');
+      const chat = await chatOf(channel);
+      if (path === 'chat-open') return send(res, 200, { ok: true, started: Boolean(chat.started) });
+      if (chat.started && path === 'chat-send') await ready(chat.address);
+      const r = path === 'chat-stop' ? await hc(['interrupt', chat.address]) : await hc(['send', chat.address, words(data.text)]);
+      if (r.code !== 0) return send(res, 502, { error: oneLine(r.err || r.out || 'The chat didn\'t take it.', 300) });
+      lookList();
+      return send(res, 200, { ok: true, started: Boolean(chat.started) });
+    }
+    const action = ACTIONS[path];
+    if (!action) return send(res, 404, { error: 'Not something this page can do.' });
+    const { args, input } = action(data);
+    const r = await run(args, { input });
+    listText = null;
+    lookList();
+    return r.code === 0 ? send(res, 200, { ok: true, said: r.out.trim() }) : send(res, 422, { error: oneLine(r.err || r.out || 'That didn\'t work.', 400) });
+  }
+
+  function file(res, url) {
+    const rel = normalize(url.pathname).replace(/^\/+/, '');
+    const isFile = Boolean(extname(rel));
+    const path = join(root, isFile ? rel : 'index.html'); // every address without an extension is the app
+    if (!path.startsWith(root) || !existsSync(path) || !statSync(path).isFile()) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
+    return send(res, 200, readFileSync(path), TYPES[extname(path)] ?? 'application/octet-stream');
+  }
+
+  return createServer(async (req, res) => {
+    try {
+      if (!allowed(req, port)) return send(res, 403, { error: 'This page only answers this computer.' });
+      const url = new URL(req.url, `http://127.0.0.1:${port}`);
+      if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+      if (req.method !== 'GET') return send(res, 405, 'No', 'text/plain');
+      return file(res, url);
+    } catch (err) {
+      log(`${req.method} ${req.url}: ${err.message}`);
+      if (!res.headersSent) send(res, 400, { error: err.message }); else res.end();
+      return undefined;
+    }
+  });
+}
+
+// `channels web [--port <n>] [--open]`: serves until it is stopped.
+export async function web({ run, hc, home, port = WEB.port, open = false, opener = null }) {
+  const app = createApp({ run, hc, home, port, log: (m) => console.error(m) });
+  await new Promise((done, fail) => { app.once('error', fail); app.listen(port, '127.0.0.1', done); });
+  const at = `http://localhost:${port}`;
+  console.log(`Channels is at ${at}  (ctrl+c stops it)`);
+  if (open && opener) opener(at);
+  await new Promise((done) => { process.once('SIGINT', done); process.once('SIGTERM', done); });
+  app.close();
+  app.closeAllConnections?.();
+  return 0;
+}

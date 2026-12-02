@@ -79,6 +79,7 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | `bin/codex-rpc.mjs` | [Codex tasks](#codex-tasks): every call to Codex's app-server (its background service), standalone |
 | `bin/cloud.mjs` | [Cloud tasks](#cloud-tasks): every call to Claude Code's private sessions API, standalone |
 | `bin/release.mjs` | [Versions and updates](#updating): the installed version, the check against GitHub Releases, `channels update` |
+| `bin/web.mjs`, `web/` | [The web app](#the-web-app): the server behind `channels web`, and the page it serves (plain JavaScript and CSS, no build step) |
 | `install.mjs` | Installer for the command, mod and layout |
 | `test/` | Tests for the command and the installer |
 | `preview.png`, `docs/` | Screenshots of the layout, taken in a sandbox with demo channels |
@@ -682,6 +683,59 @@ run in their own hidden terminals, as above.
 
 ![A task opened in the tasks panel: its own Claude Code session, showing messages from the channel's chat and panel as plain "← channel: #reviews chat — …" lines, each answered in turn](docs/task-terminal.png)
 
+## The web app
+
+`channels web` shows your channels in a browser instead of in Herdr: the same channels, chats and
+tasks, as a chat page, with no terminal on screen. It is an early version, beside the Herdr layout, not
+yet in place of it.
+
+```
+channels web            # then open http://localhost:4780
+channels web --open     # …and open it in your browser
+channels web --port 5000
+```
+
+<img src="docs/web-chat.png" width="720" alt="The web app on #storefront. Left, the channel list with storefront selected and an orange 1 beside it. Middle, the chat as message bubbles: your message on the right asking for a task named pickup window, a folded line Ran a command, a label for the task pickup window marked Needs you in orange, the chat saying the pickup window task asks how long an order is held, with the task's name as a link and the two options listed, and two reply buttons, 3 days and 7 days, above the message box.">
+<img src="docs/web-task.png" width="720" alt="The same chat with the pickup window task open beside it: its name and Needs you at the top, its question under that, its brief in a dashed box, a folded line Ran a command, then the question as a form with the options 3 days and 7 days, each with a line of detail, a Send button, and a box to answer in your own words.">
+
+- **The chat is a conversation.** What you and the chat said shows as bubbles. The chat's work in
+  between (commands, files read, edits) folds into one line, such as "Ran 2 commands, edited a file",
+  that opens to the steps. While a turn runs you see what it is doing, and **Stop** interrupts it.
+  A message sent meanwhile is queued for the turn's end.
+- **A task shows up where it happened.** When the chat starts a task, and each time a task reports,
+  a label with the task's name and where it stands (Working, Needs you, New replies, Ready for
+  review) sits in the chat at that point. The label follows the task: an old one shows today's state.
+- **Links work.** A task's name in what the chat writes is a link that opens the task beside the chat,
+  and `#name` of a channel opens that channel. Every view has its own address, so Back, reload and a
+  copied link all land on the same thing:
+
+  | Address | Shows |
+  |---|---|
+  | `/everything` | The Everything chat |
+  | `/c/<channel>` | A channel's chat |
+  | `/c/<channel>?pane=tasks` | …with its task list open |
+  | `/c/<channel>?pane=tasks&task=<task id>` | …with one task open (a task that moved is found in its new channel) |
+  | `/c/<channel>?m=<message>` | …scrolled to one message |
+
+- **Answering a task.** When one task waits on a question with options, they appear as buttons under
+  the chat's last message: a click sends that word to the chat, which passes it on. Or open the task
+  and answer there: pick an option, allow or deny what it asks to do, or type.
+- **The tasks panel.** Tasks grouped as Needs you, Working, Ready for review and Resolved (folded).
+  **Add a task…** at the bottom starts one from a line of text. In an open task, the tick resolves it.
+- **New channel** in the sidebar makes one; a channel's name at the top has **Copy link** and
+  **Archive channel**.
+
+How it works: `channels web` is a small server that only this computer can reach (it listens on
+`127.0.0.1`, and refuses a request made under another host name or from another site's page). It
+runs the same `channels` commands the Herdr layout runs, and reads each session's transcript for the
+conversation. A message to the chat is typed into the chat's terminal, which runs in the background
+(`channels chat <channel> --bg`), so the chat is the same session whether you look at it here or in
+Herdr. The page updates as things change, without a reload.
+
+Not in it yet: answering a permission prompt of the chat itself (a task's prompts are answered as
+above), routines, notification rules, renaming, harness and
+update controls, and a store on another machine. Use the Herdr layout or the command for those.
+
 ## Remote Control
 
 Remote Control is off unless you turn it on, and it is set per Mac. When it is on, each channel's chat and every
@@ -1120,6 +1174,7 @@ channels routine preview <schedule> [--json]
 channels routine help
 channels refresh [--auto] [--all] [--json]
 channels update [--check] [--bg] [--json]
+channels web [--port <n>] [--open]
 channels tick
 ```
 
