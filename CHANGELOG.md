@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.13.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.12.0...v2.13.0) (2026-12-02)
+
+### Features
+
+* Channel settings, archived channels and restore in the web app ([#100](https://github.com/bensoutendijk/herdr-channels/issues/100)) ([82c522f](https://github.com/bensoutendijk/herdr-channels/commit/82c522f0b8971a891f4fb5840bf1d1333f023a06))
+
 ## [2.12.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.11.0...v2.12.0) (2026-12-02)
 
 ### Features
