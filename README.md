@@ -742,6 +742,10 @@ channels web --port 5000
 
   <img src="docs/web-archived.png" width="720" alt="The web app with Archived open at the foot of the channel list and old-site under it, selected. At the top, old-site with an Archived label and a Restore button; the page says the channel is archived and to restore it to carry on.">
 
+To keep it as an app of its own, use your browser's install button (in Chrome, the icon at the right
+of the address bar, or ⋮ → Cast, save and share → Install page as app): Channels then opens in its own
+window with its own Dock icon. `channels web` still has to be running.
+
 How it works: `channels web` is a small server that only this computer can reach (it listens on
 `127.0.0.1`, and refuses a request made under another host name or from another site's page). It
 runs the same `channels` commands the Herdr layout runs, and reads each session's transcript for the
