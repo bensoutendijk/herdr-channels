@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.14.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.13.0...v2.14.0) (2026-12-02)
+
+### Features
+
+* The web app can be installed as an app from the browser ([#101](https://github.com/bensoutendijk/herdr-channels/issues/101)) ([b5b12f9](https://github.com/bensoutendijk/herdr-channels/commit/b5b12f9f713b640cf60c4aaf63726e90147c4c53))
+
 ## [2.13.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.12.0...v2.13.0) (2026-12-02)
 
 ### Features
