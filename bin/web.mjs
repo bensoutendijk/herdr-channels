@@ -40,6 +40,38 @@ export function stepOf(name, input = {}) {
   }
 }
 
+// What a step did, in full, for the person who opens it: the command and what it printed, an edit's before and
+// after, what was written or searched for. Each part is cut to a size a page can show.
+const cutTo = (s, n) => { const t = `${s ?? ''}`; return t.length > n ? `${t.slice(0, n)}\n… (${t.length - n} more characters)` : t; };
+export function stepDetail(name, input = {}) {
+  switch (name) {
+    case 'Bash': return { command: cutTo(input.command, 4000) };
+    case 'Read': return { file: `${input.file_path ?? ''}` };
+    case 'Edit': return { file: `${input.file_path ?? ''}`, before: cutTo(input.old_string, 6000), after: cutTo(input.new_string, 6000) };
+    case 'Write': return { file: `${input.file_path ?? ''}`, after: cutTo(input.content, 8000) };
+    case 'Grep': case 'Glob': return { command: `${name === 'Grep' ? 'search' : 'find'} ${input.pattern ?? ''}${input.path ? ` in ${input.path}` : ''}` };
+    case 'WebFetch': return { command: `${input.url ?? ''}` };
+    case 'WebSearch': return { command: `${input.query ?? ''}` };
+    case 'Agent': case 'Task': return { command: cutTo(input.prompt, 4000) };
+    default: return { command: cutTo(JSON.stringify(input, null, 1), 3000) };
+  }
+}
+
+// A message that reached a task from its channel carries a line saying how: "#storefront panel — words" or
+// "#storefront chat — words" (the feed's line), or "From the user via #storefront's tasks panel: words". Answers
+// { via: 'panel' | 'chat', channel, text } with that line taken off, or null for any other message.
+export function relayOf(words) {
+  const s = `${words ?? ''}`;
+  let m = /^(?:#([\w.-]+) )?(chat|panel) — ([\s\S]*)$/.exec(s);
+  if (m) return { via: m[2], channel: m[1] ?? null, text: m[3].trim() };
+  m = /^From the user via (?:#([\w.-]+)'s|an?) (tasks panel|chat|channel chat): ([\s\S]*)$/.exec(s);
+  if (m) return { via: m[2] === 'tasks panel' ? 'panel' : 'chat', channel: m[1] ?? null, text: m[3].trim() };
+  return null;
+}
+
+// Pull requests a conversation names, as { url, repo, number }, each once, newest last.
+const PR = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g;
+
 // "Ran 2 commands, edited a file": what a run of steps was, in the words Claude Code's own page uses.
 export function stepsLine(steps) {
   const n = (k) => steps.filter((s) => s.kind === k).length;
@@ -72,13 +104,17 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 //   { t: 'relay', id, at, via, text }          the person's words, passed on to a task by a chat or the panel
 //   { t: 'asked', id, at, questions }          a question the session put with its question tool
 // and `working`: whether a turn is under way (something was said to it after its last turn ended).
-export function parseThread(text, { keep = WEB.keep } = {}) {
+export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
   const items = [];
   const calls = new Map(); // tool_use id → its step, for the result that follows
   let title = '';
   let working = false;
   let model = null;
   let steps = null;
+  let cwd = null;
+  let branch = null;
+  const prs = new Map();
+  const seePrs = (s) => { for (const m of `${s ?? ''}`.matchAll(PR)) { prs.delete(m[0]); prs.set(m[0], { url: m[0], repo: m[1], number: Number(m[2]) }); } };
   const push = (it) => { steps = null; items.push(it); };
   for (const line of text.split('\n')) {
     if (!line || line.length > 2_000_000) continue;
@@ -92,6 +128,8 @@ export function parseThread(text, { keep = WEB.keep } = {}) {
     else if (r.type === 'system' && r.subtype === 'turn_duration' && !r.isSidechain) working = false;
     else if (r.type === 'queue-operation' && r.operation === 'enqueue') working = true;
     if ((r.type !== 'user' && r.type !== 'assistant') || r.isSidechain) continue;
+    if (typeof r.cwd === 'string' && r.cwd) cwd = r.cwd;
+    if (typeof r.gitBranch === 'string') branch = r.gitBranch && r.gitBranch !== 'HEAD' ? r.gitBranch : branch;
     const at = r.timestamp || null;
     const id = r.uuid || `${items.length}`;
     const content = r.message?.content;
@@ -107,6 +145,8 @@ export function parseThread(text, { keep = WEB.keep } = {}) {
           if (m) push({ t: 'started', id: `${id}-s`, at, ref: m[1], channel: m[2] });
           const step = calls.get(b.tool_use_id);
           if (step && b.is_error) step.failed = true;
+          if (step?.kind === 'command') seePrs(said);
+          if (step && detail) step.detail = { ...step.detail, out: cutTo(said.trim(), 6000) };
         }
         continue;
       }
@@ -119,23 +159,25 @@ export function parseThread(text, { keep = WEB.keep } = {}) {
         const a = attrs(m[1]);
         const words = m[2].trim();
         if (a.source === 'tasks') push({ t: 'notice', id, at, task: a.task ?? null, text: words });
-        else { const cut = /^(#[\w.-]+ chat|panel) — ([\s\S]*)$/.exec(words); push({ t: 'relay', id, at, via: cut ? cut[1] : null, text: cut ? cut[2] : words }); }
+        else { const rel = relayOf(words); push({ t: 'relay', id, at, via: rel?.via ?? null, channel: rel?.channel ?? null, text: rel ? rel.text : words }); }
         continue;
       }
       if (r.isMeta || r.isCompactSummary || r.isVisibleInTranscriptOnly || (kind && kind !== 'human')) continue;
       if (!raw || (!kind && raw.startsWith('<'))) continue;
       working = true;
-      push({ t: 'me', id, at, text: raw });
+      const rel = relayOf(raw);
+      if (rel) push({ t: 'relay', id, at, via: rel.via, channel: rel.channel, text: rel.text }); else push({ t: 'me', id, at, text: raw });
       continue;
     }
     for (const [i, b] of (Array.isArray(content) ? content : []).entries()) {
-      if (b?.type === 'text' && b.text?.trim()) push({ t: 'ai', id: `${id}-${i}`, at, text: b.text.trim() });
+      if (b?.type === 'text' && b.text?.trim()) { seePrs(b.text); push({ t: 'ai', id: `${id}-${i}`, at, text: b.text.trim() }); }
       else if (b?.type === 'tool_use') {
         if (b.name === 'AskUserQuestion' && Array.isArray(b.input?.questions)) {
           push({ t: 'asked', id: `${id}-${i}`, at, questions: b.input.questions.map((q) => ({ question: q.question, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: o.label, description: o.description ?? '' })) })) });
           continue;
         }
         const step = stepOf(b.name, b.input ?? {});
+        if (detail) step.detail = stepDetail(b.name, b.input ?? {});
         calls.set(b.id, step);
         if (!steps) { steps = { t: 'steps', id: `${id}-${i}`, at, steps: [], line: '' }; items.push(steps); }
         steps.steps.push(step);
@@ -144,7 +186,7 @@ export function parseThread(text, { keep = WEB.keep } = {}) {
     }
   }
   const more = items.length > keep;
-  return { title, model, working, more, items: more ? items.slice(-keep) : items };
+  return { title, model, working, more, cwd, branch, prs: [...prs.values()].slice(-6), items: more ? items.slice(-keep) : items };
 }
 
 // A request this server answers: one addressed to this computer by name, and, when a page sent it, by a page this
@@ -304,6 +346,14 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const now = thread(session);
       return send(res, 200, now.data ?? now.read());
     }
+    if (req.method === 'GET' && path === 'steps') {
+      // One folded run of work, opened: its steps with what each did in full.
+      const session = url.searchParams.get('session') ?? '';
+      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      const file = findTranscript(home, session);
+      const group = file ? parseThread(readFileSync(file, 'utf8'), { keep: Infinity, detail: true }).items.find((i) => i.t === 'steps' && i.id === url.searchParams.get('id')) : null;
+      return group ? send(res, 200, { id: group.id, steps: group.steps }) : send(res, 404, { error: 'Those steps are gone.' });
+    }
     if (req.method === 'GET' && path === 'task') {
       const ref = url.searchParams.get('ref') ?? '';
       if (!REF.test(ref)) return send(res, 400, { error: 'No such task.' });
@@ -339,6 +389,15 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (r.code !== 0) return send(res, 502, { error: oneLine(r.err || r.out || 'The chat didn\'t take it.', 300) });
       lookList();
       return send(res, 200, { ok: true, started: Boolean(chat.started) });
+    }
+    if (path === 'task-stop') {
+      // Stops a task's turn, as Escape does in its terminal. Only a task that runs in a terminal of its own.
+      const t = await run(['terminal', need(data.ref, REF, 'a task'), '--json']);
+      let address = null;
+      try { address = JSON.parse(t.out.trim().split('\n').pop()).address; } catch { /* below */ }
+      if (t.code !== 0 || !address) return send(res, 422, { error: oneLine(t.err || t.out || 'That task can\'t be stopped from here.', 300) });
+      const r = await hc(['interrupt', address]);
+      return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 502, { error: oneLine(r.err || r.out || 'The task didn\'t stop.', 300) });
     }
     if (path === 'chat-answer') {
       if (!dir) return send(res, 404, { error: 'Not something this page can do.' });

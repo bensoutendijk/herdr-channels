@@ -18,7 +18,8 @@ const S = {
   reads: new Map(), // task ref → { key, summary } (`channels read`, for a held prompt's options)
   route: { channel: null, pane: null, task: null, m: null },
   open: new Set(), // folded steps opened
-  pending: new Map(), // channel id → [{ text, at }] sent and not yet in the transcript
+  details: new Map(), // folded steps id → its steps in full (asked for when opened)
+  pending: new Map(), // channel id, or a task's ref → [{ text, at }] sent and not yet in the transcript
   picks: new Map(), // task ref → { step, answers: [] } in a question form
   trouble: null,
   starting: new Set(), // channels whose chat is being started
@@ -146,6 +147,15 @@ function settlePending() {
     const said = th.items.filter((i) => i.t === 'me');
     S.pending.set(c.id, list.filter((p) => !said.some((i) => i.text.trim() === p.text.trim() && Date.parse(i.at) >= p.at - 5000)));
   }
+  for (const t of everyTask()) {
+    const ref = refOf(t);
+    const list = S.pending.get(ref);
+    const th = t.session_id ? S.threads.get(t.session_id) : null;
+    if (!list?.length || !th) continue;
+    const said = th.items.filter((i) => i.t === 'me' || i.t === 'relay');
+    // A message that never lands (refused, or answered a question in place) stops waiting after a while.
+    S.pending.set(ref, list.filter((p) => Date.now() - p.at < 60_000 && !said.some((i) => i.text.trim() === p.text.trim() && Date.parse(i.at) >= p.at - 5000)));
+  }
 }
 
 // ---------- pieces ----------
@@ -164,6 +174,40 @@ function labelFor(t) {
 
 function bubbles(text, links) {
   return blocksOf(text).map((b) => blockHtml(b, links));
+}
+
+// One step of work, opened: what it did in a line, then the command and what it printed, or an edit's lines taken
+// out and put in.
+function stepHtml(s) {
+  const d = s.detail;
+  const head = `<span class="s">${esc(s.verb)} <b>${esc(s.what)}</b>${s.failed ? ' <span class="warn-tx">· failed</span>' : ''}</span>`;
+  if (!d) return head;
+  const lines = (text, cls, mark) => `${text ?? ''}`.split('\n').map((l) => `<span class="${cls}">${mark} ${esc(l)}</span>`).join('\n');
+  const body = [];
+  if (d.file) body.push(`<span class="sfile">${esc(d.file)}</span>`);
+  if (d.command) body.push(`<pre class="scode">${esc(d.command)}</pre>`);
+  if (d.before != null || d.after != null) body.push(`<pre class="scode diff">${d.before ? `${lines(d.before, 'del', '-')}\n` : ''}${d.after ? lines(d.after, 'add', '+') : ''}</pre>`);
+  // A change that went through says nothing worth reading; one that failed says why.
+  const quiet = ((s.kind === 'edit' || s.kind === 'write') && !s.failed) || /^\(Bash completed with no output\)$/.test(d.out ?? '');
+  if (d.out && !quiet) body.push(`<pre class="scode out">${esc(d.out)}</pre>`);
+  return `<div class="stepd">${head}${body.join('')}</div>`;
+}
+async function wantSteps(session, id) {
+  const key = `${session}:${id}`;
+  if (wantSteps.busy.has(key)) return;
+  wantSteps.busy.add(key);
+  try {
+    const d = await fetch(`/api/steps?session=${session}&id=${encodeURIComponent(id)}`).then((r) => (r.ok ? r.json() : null));
+    if (d?.steps) { S.details.set(id, d.steps); render(); }
+  } catch { /* the short list stays */ } finally { setTimeout(() => wantSteps.busy.delete(key), 1500); }
+}
+wantSteps.busy = new Set();
+
+// Where a task works and what it has put up: its folder and branch, and the pull requests its conversation names.
+function factsHtml(th) {
+  if (!th?.cwd && !th?.prs?.length) return '';
+  const folder = th.cwd ? th.cwd.split('/.claude/worktrees/')[0].split('/').filter(Boolean).slice(-1)[0] : '';
+  return `<div class="facts">${folder ? `<span class="fact" title="${esc(th.cwd)}">${ic('repo', 13)}${esc(folder)}</span>` : ''}${th.branch ? `<span class="fact">${ic('branch', 13)}${esc(th.branch)}</span>` : ''}${(th.prs ?? []).map((p) => `<a class="fact pr" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${ic('out', 12)}${esc(p.repo.split('/')[1])} #${p.number}</a>`).join('')}</div>`;
 }
 
 // A conversation's items as HTML. `chat` is the channel whose chat this is (null for a task's own view).
@@ -186,7 +230,8 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       if (idx === first) { out.push(`<div class="brief" ${mark}><span style="display:flex;gap:8px;align-items:center">${ic('file', 14)}<b>Brief</b></span><span>${bubbles(it.text, links).map((b) => b.html).join('')}</span></div>`); return; }
       out.push(`<div class="msg me${hl}" ${mark}><div class="bub">${bubbles(it.text, (s) => s).map((b) => b.html).join('')}</div></div>`);
     } else if (it.t === 'relay') {
-      out.push(`<div class="msg me relay${hl}" ${mark}><div class="bub">${bubbles(it.text, (s) => s).map((b) => b.html).join('')}</div><span class="cap">${ic('chat', 12)}You${it.via ? `, passed on by ${esc(it.via === 'panel' ? 'the tasks panel' : `the ${it.via}`)}` : ''}</span></div>`);
+      // What you typed into the task is your message, plain. What the chat passed on says so.
+      out.push(`<div class="msg me${it.via === 'panel' ? '' : ' relay'}${hl}" ${mark}><div class="bub">${bubbles(it.text, (s) => s).map((b) => b.html).join('')}</div>${it.via === 'panel' ? '' : `<span class="cap">${ic('chat', 12)}You, passed on by ${it.channel ? `the #${esc(it.channel)} chat` : 'the chat'}</span>`}</div>`);
     } else if (it.t === 'ai') {
       seen.clear();
       for (const b of bubbles(it.text, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark}><div class="bub">${b.html}</div></div>`);
@@ -194,7 +239,11 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'steps') {
       const open = S.open.has(it.id);
       out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}">${ic(open ? 'down' : 'right', 13)}<span>${esc(it.line || `${it.steps.length} steps`)}</span></button>`);
-      if (open) out.push(`<div class="steps">${it.steps.map((s) => `<span class="s">${esc(s.verb)} <b>${esc(s.what)}</b>${s.failed ? ' · failed' : ''}</span>`).join('')}</div>`);
+      if (open) {
+        const full = S.details.get(it.id);
+        if (th.session && (!full || full.length !== it.steps.length)) wantSteps(th.session, it.id);
+        out.push(`<div class="steps">${(full?.length === it.steps.length ? full : it.steps).map(stepHtml).join('')}</div>`);
+      }
     } else if (it.t === 'started' || it.t === 'notice') {
       const t = it.t === 'started' ? taskByRef(it.ref) : it.task ? taskByRef(it.task) : null;
       if (t) out.push(labelFor({ ...t, channel: t.channel }));
@@ -345,8 +394,8 @@ function taskHtml() {
   return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('left', 17)}</a>
 <div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
 <span class="sp"></span><button class="ib" data-act="task-menu" aria-label="More">${ic('more', 17)}</button>${S.overlay?.kind === 'task-menu' ? taskMenuHtml(t) : ''}${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
-${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}
-<div class="pan-feed" id="tfeed"><div class="col">${local ? (th ? feedHtml(th, { task: t }) : '<div class="notice">Opening…</div>') : `<div class="notice">This task runs on ${esc(t.machine)}. Its conversation shows on that computer.</div>`}</div></div>
+${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}${local ? factsHtml(th) : ''}
+<div class="pan-feed" id="tfeed"><div class="col">${local ? (th ? feedHtml(th, { task: t, pending: S.pending.get(ref) ?? [] }) : '<div class="notice">Opening…</div>') : `<div class="notice">This task runs on ${esc(t.machine)}. Its conversation shows on that computer.</div>`}</div></div>
 ${promptHtml(t, summary)}`;
 }
 
@@ -413,6 +462,10 @@ function render() {
     if (put('pan-top', S.route.task ? taskHtml() : listHtml()) && tstick && $('#tfeed')) $('#tfeed').scrollTop = $('#tfeed').scrollHeight;
     const t = S.route.task ? taskByRef(S.route.task) : null;
     $('#pan-cmp').hidden = !t || t.machine !== S.data?.machine;
+    const tth = t?.session_id ? S.threads.get(t.session_id) : null;
+    $('#tmodel').textContent = tth?.model ?? '';
+    $('#tstop').hidden = !(t && t.terminal && !t.dismissed && t.standing === 'working');
+    $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && t.standing === 'working'));
     if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : needs(t) ? 'Or answer in your own words' : 'Message this task';
   }
   put('over', overlayHtml());
@@ -465,7 +518,12 @@ async function tell(ref, text) {
   const words = text.trim();
   if (!words) return;
   S.picks.delete(ref);
-  await post('task-send', { ref, text: words });
+  // It shows at once, as sent, and settles when the task's conversation has it.
+  S.pending.set(ref, [...(S.pending.get(ref) ?? []), { text: words, at: Date.now() }]);
+  render();
+  const f = $('#tfeed');
+  if (f) f.scrollTop = f.scrollHeight;
+  if (!(await post('task-send', { ref, text: words }))) { S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p.text !== words)); render(); }
 }
 
 const ACTS = {
@@ -525,6 +583,7 @@ const ACTS = {
   'task-menu': () => { S.overlay = S.overlay?.kind === 'task-menu' ? null : { kind: 'task-menu' }; render(); },
   'task-rename': (el) => { const t = taskByRef(el.dataset.ref); S.overlay = { kind: 'rename-task', ref: el.dataset.ref, name: t?.name ?? '' }; render(); const i = $('#rt-name'); i?.focus(); i?.select(); },
   'task-move': async (el) => { const ref = el.dataset.ref; S.overlay = null; if (await post('task-move', { ref, channel: el.dataset.channel })) go({ channel: el.dataset.channel, pane: 'tasks', task: ref }, { replace: true }); },
+  'task-stop': () => { if (S.route.task) post('task-stop', { ref: S.route.task }); },
   stop: () => { const c = current(); if (c) post('chat-stop', { channel: c.name }); },
 };
 
@@ -532,7 +591,7 @@ function start() {
   $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
 <main class="main"><header class="hd" id="hd"></header><div class="feed" id="feed"><div class="col" id="col"></div></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
 <div class="cmp-wrap" id="cmp"><form class="cmp" data-form="say"><textarea id="say" rows="1" aria-label="Message"></textarea><div class="cmp-ft"><span class="sp"></span><span class="hint" id="model"></span><button type="button" class="stopb" id="stop" data-act="stop" hidden><span class="sq"></span>Stop</button><button class="send" aria-label="Send">${ic('up', 16)}</button></div></form></div></main>
-<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top" style="display:flex;flex-direction:column;flex:1;min-height:0"></div><div class="cmp-wrap" id="pan-cmp" hidden><form class="cmp" data-form="tell"><textarea id="tsay" rows="1" aria-label="Message this task"></textarea><div class="cmp-ft"><span class="sp"></span><button class="send" aria-label="Send">${ic('up', 16)}</button></div></form></div></aside>
+<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top" style="display:flex;flex-direction:column;flex:1;min-height:0"></div><div class="cmp-wrap" id="pan-cmp" hidden><form class="cmp" data-form="tell"><textarea id="tsay" rows="1" aria-label="Message this task"></textarea><div class="cmp-ft"><span class="sp"></span><span class="hint" id="tmodel"></span><button type="button" class="stopb" id="tstop" data-act="task-stop" hidden><span class="sq"></span>Stop</button><button class="send" aria-label="Send">${ic('up', 16)}</button></div></form></div></aside>
 <div id="over"></div>`;
   const app = $('#app');
   app.addEventListener('click', (e) => {

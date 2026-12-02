@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { ACTIONS, allowed, chatAnswer, createApp, parseThread, promptView, stepOf, stepsLine } from '../bin/web.mjs';
+import { ACTIONS, allowed, chatAnswer, createApp, parseThread, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
 import { age, blockHtml, blocksOf, esc, inline, linker, promptOptions } from '../web/text.js';
 
@@ -74,7 +74,7 @@ test('a task transcript shows a relayed message with who passed it on, and a que
     line({ type: 'user', uuid: 'r1', timestamp: '2026-01-05T10:00:06.000Z', toolUseResult: { questions: [{ question: 'Which carrier?' }], answers: { 'Which carrier?': 'UPS' } }, message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'Your questions have been answered.' }] } }),
   ].join('\n'));
   assert.deepEqual(answered.items.map((i) => [i.t, i.text ?? null]), [['asked', null], ['me', 'UPS']]);
-  assert.deepEqual({ via: th.items[1].via, text: th.items[1].text }, { via: '#storefront chat', text: 'Skip the step' });
+  assert.deepEqual({ via: th.items[1].via, channel: th.items[1].channel, text: th.items[1].text }, { via: 'chat', channel: 'storefront', text: 'Skip the step' });
   assert.deepEqual(th.items[2].questions[0].options.map((o) => o.label), ['UPS', 'Both']);
 });
 
@@ -297,4 +297,51 @@ test('the page can be installed as an app: a manifest, and every icon it names',
     assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, i.sizes);
   }
   assert.match(readFileSync(join(root, 'index.html'), 'utf8'), /rel="manifest" href="\/manifest\.webmanifest"/);
+});
+
+test('a conversation says where it works and which pull requests it names', () => {
+  const th = parseThread([
+    user('Fix the cart.', { cwd: '/home/me/projects/shop', gitBranch: 'fix-cart' }),
+    said(use('b1', 'Bash', { command: 'gh pr create --fill' })),
+    result('b1', 'https://github.com/acme/shop/pull/12\n'),
+    said({ type: 'text', text: 'Opened https://github.com/acme/shop/pull/12 and it builds on https://github.com/acme/kit/pull/3.' }),
+  ].join('\n'));
+  assert.equal(th.cwd, '/home/me/projects/shop');
+  assert.equal(th.branch, 'fix-cart');
+  assert.deepEqual(th.prs.map((p) => `${p.repo}#${p.number}`), ['acme/shop#12', 'acme/kit#3']);
+  assert.equal(th.items.find((i) => i.t === 'steps').steps[0].detail, undefined, 'the pushed conversation stays light');
+});
+
+test('an opened step carries what it did in full: the command and its output, an edit\'s before and after', () => {
+  const th = parseThread([
+    said(use('b1', 'Bash', { command: 'npm test', description: 'Run the tests' }), use('e1', 'Edit', { file_path: '/p/src/cart.ts', old_string: 'a = 1', new_string: 'a = 2' })),
+    result('b1', '12 passing'),
+  ].join('\n'), { detail: true });
+  const [run, change] = th.items[0].steps;
+  assert.deepEqual(run.detail, { command: 'npm test', out: '12 passing' });
+  assert.deepEqual(change.detail, { file: '/p/src/cart.ts', before: 'a = 1', after: 'a = 2' });
+  assert.match(stepDetail('Write', { file_path: '/x', content: 'y'.repeat(9000) }).after, /more characters\)$/);
+});
+
+test('the server gives one run of steps in full, and stops a task through its terminal', async (t) => {
+  const typed = [];
+  const { at, post } = await serving(t, {
+    run: async (args) => (args[0] === 'terminal' ? { code: 0, out: '{"terminal":"task-x","address":"t9","started":false}\n', err: '' } : { code: 0, out: '{}', err: '' }),
+    hc: async (args) => { typed.push(args); return { code: 0, out: '', err: '' }; },
+  });
+  assert.equal((await fetch(`${at}/api/steps?session=${SID}&id=nope`)).status, 404);
+  assert.equal((await post('task-stop', { ref: REF })).status, 200);
+  assert.deepEqual(typed, [['interrupt', 't9']]);
+});
+
+test('a message into a task loses the line that says how it came, however it was written', () => {
+  assert.deepEqual(relayOf('#service-platform panel — Ship it'), { via: 'panel', channel: 'service-platform', text: 'Ship it' });
+  assert.deepEqual(relayOf('panel — Ship it'), { via: 'panel', channel: null, text: 'Ship it' });
+  assert.deepEqual(relayOf('#ops chat — Two lines\nhere'), { via: 'chat', channel: 'ops', text: 'Two lines\nhere' });
+  assert.deepEqual(relayOf("From the user via #ops's tasks panel: Ship it"), { via: 'panel', channel: 'ops', text: 'Ship it' });
+  assert.deepEqual(relayOf('From the user via a channel chat: Ship it'), { via: 'chat', channel: null, text: 'Ship it' });
+  assert.equal(relayOf('Ship it — now'), null);
+  // Typed in as a plain message (a task woken by it), it is still drawn without the line.
+  const th = parseThread([user('The brief.'), user("From the user via #ops's tasks panel: Ship it")].join('\n'));
+  assert.deepEqual(th.items.map((i) => [i.t, i.via ?? null, i.text]), [['me', null, 'The brief.'], ['relay', 'panel', 'Ship it']]);
 });
