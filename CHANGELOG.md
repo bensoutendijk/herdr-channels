@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.12.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.11.0...v2.12.0) (2026-12-02)
+
+### Features
+
+* The web app answers the chat's own questions and prompts, and renames and moves tasks ([#99](https://github.com/bensoutendijk/herdr-channels/issues/99)) ([6c0f30f](https://github.com/bensoutendijk/herdr-channels/commit/6c0f30f95fd6c8de914cc339dc1be83d25567f54))
+
 ## [2.11.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.10.2...v2.11.0) (2026-12-02)
 
 ### Features
