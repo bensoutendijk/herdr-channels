@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.15.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.14.0...v2.15.0) (2026-12-02)
+
+### Features
+
+* An open task shows its folder, branch, pull requests, model and every step in full ([#102](https://github.com/bensoutendijk/herdr-channels/issues/102)) ([0a569d3](https://github.com/bensoutendijk/herdr-channels/commit/0a569d3b2ed7a8951de2e83e381e90e8d40ef58a))
+
 ## [2.14.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.13.0...v2.14.0) (2026-12-02)
 
 ### Features
