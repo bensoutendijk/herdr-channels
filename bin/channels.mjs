@@ -33,6 +33,7 @@
 //   channels refresh [--auto] [--all] [--json]  restart idle chats on what is installed now (--all: every chat; see "updates" below)
 //   channels update [--check | --status] [--bg] [--json]   install the latest herdr-channels release; --check only looks,
 //                                             --status says what the last look found, looking again when it is old
+//   channels web [--port <n>] [--open]        the app in a browser on this computer (see "The web app" in the README)
 //   channels capabilities --json              what this command can do, for the herdr mod (FEATURES)
 //   channels tick                             what the launchd agent runs every minute: fires the routines that are due
 //
@@ -90,6 +91,7 @@ import { alive, cleanEnv, exited, findTranscript, installedClaude, promptDraft, 
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from './harness/index.mjs';
 import { feedApproved, feedServer, jobHasFeed, sendToFeed } from './feed.mjs';
 import { BackendError, loadBackend, otherMachines } from './backends/index.mjs';
+import { web, WEB } from './web.mjs';
 
 // Claude Code's own records, Remote Control's links and renaming a job are the Claude harness's
 // (bin/harness/claude.mjs); they are exported from here too, as they were before there were harnesses.
@@ -3354,7 +3356,7 @@ function listenLine(e, judged = () => null) {
 }
 
 const REPEATED = new Set(['--env', '--claude-arg']);
-const VALUED = new Set(['--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run']);
+const VALUED = new Set(['--port', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run']);
 export function parseArgs(args) {
   const opts = {};
   const pos = [];
@@ -3379,7 +3381,7 @@ export function parseArgs(args) {
 
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | web [--port <n>] [--open] | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
 
 async function routineCommand({ dir, deps, pos, opts }) {
@@ -3867,6 +3869,25 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       const archive = isCloud(r.task) ? ` A cloud session keeps running and stays on claude.ai: archive it there (··· → Archive), ${r.task.cloud?.url ?? cloudUrl(r.task.session_id)}.` : '';
       console.log(r.already ? `${id} was already dismissed from #${r.channel}.${archive}` : `Dismissed ${id} from #${r.channel}. ${archive ? archive.trim() : 'The session itself is untouched.'}`);
       return 0;
+    }
+    if (sub === 'web') {
+      if (pos.length) fail('channels web [--port <n>] [--open]');
+      const port = opts.port == null ? WEB.port : /^\d{2,5}$/.test(opts.port) ? Number(opts.port) : NaN;
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) fail(`A port is a number from 1024 to 65535 (got "${opts.port}").`);
+      // Every change the page makes is this same command, run again with the store and projects folder this one uses.
+      const self = process.env.CHANNELS_BIN ? [process.env.CHANNELS_BIN] : [process.execPath, fileURLToPath(import.meta.url)];
+      const env = { ...process.env, CHANNELS_DIR: dir, CHANNELS_PROJECTS: deps.projects };
+      try {
+        return await web({
+          home: deps.home, port, open: Boolean(opts.open),
+          run: (args, o = {}) => deps.run(self[0], [...self.slice(1), ...args], { ...o, env }),
+          hc: (args) => deps.run(deps.hc, args, { timeout: 50_000 }),
+          opener: (url) => { deps.run(deps.open, [url]).catch(() => {}); },
+        });
+      } catch (err) {
+        if (err?.code === 'EADDRINUSE') fail(`Port ${port} is taken: Channels may already be open at http://localhost:${port}. Use --port for another.`);
+        throw err;
+      }
     }
     if (sub === 'help' || sub === '-h') { console.log(USAGE); return 0; }
     fail(USAGE);

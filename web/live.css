@@ -1,0 +1,67 @@
+/* What the drawn screens (app.css, from the design mock) need to be a working page: scrolling, hover and focus,
+   and the text a session writes (markdown). */
+html,body{height:100%;background:#18181b}
+.app{height:100vh;min-height:0}
+.app *{box-sizing:border-box}
+.app [hidden]{display:none!important}
+.app a{color:inherit;text-decoration:none}
+.acc-tx{color:var(--acc-ink);font-weight:500}
+.app button:focus-visible,.app a:focus-visible,.app textarea:focus-visible,.app input:focus-visible{outline:2px solid var(--acc-ink);outline-offset:2px}
+.cmp textarea:focus-visible{outline:0}
+.cmp:focus-within{border-color:var(--acc-ink)}
+.feed{overflow-y:auto;justify-content:flex-start;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+.feed .col{margin-top:auto;padding-top:18px}
+.pan-body,.pan-feed{overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+.pan-feed{justify-content:flex-start;padding-top:12px}
+.pan-feed .col{margin-top:auto}
+.nav{overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+.side .nav.grow{flex:1;min-height:0}
+.row:hover{background:var(--hover)}.row.sel:hover{background:var(--sel)}
+.task{cursor:pointer}.task:hover{background:var(--hover)}
+.ib:hover,.hd-title:hover,.fold:hover,.mi:hover{background:var(--hover)}
+.sug:hover,.btn:hover{border-color:var(--mut)}
+.btn.pri:hover{border-color:var(--acc);filter:brightness(1.1)}
+.btn:disabled,.send:disabled{opacity:.5;cursor:default}
+.tl{background:none;border:0;padding:0;font:inherit;cursor:pointer;text-align:left}
+a.tl{text-decoration:underline}
+.tl.done{color:var(--mut)}
+.cmp textarea{height:auto;min-height:40px;max-height:240px;overflow-y:auto;width:100%;display:block}
+.task .acts{display:none}.task:hover .acts{display:flex}.task:hover .age{display:none}
+.slabel{display:inline-flex;align-items:center;gap:6px;font-size:13.5px;font-weight:500;color:var(--tx);background:none;border:0;padding:2px 4px;border-radius:6px;margin-left:14px;max-width:100%}
+.slabel:hover{background:var(--hover)}
+.slabel .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slabel .stt{font-weight:400;color:var(--mut);white-space:nowrap}
+.slabel .corner{color:var(--mut);display:inline-flex}
+.slabel.done .nm{color:var(--mut)}
+.wdot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--need-dot);margin:0 2px 2px 5px}
+.gist{padding:12px 16px 10px;border-bottom:1px solid var(--line);font-size:13.5px}
+.gist .from{display:flex;gap:10px;justify-content:flex-end;margin-top:6px;font-size:12.5px;color:var(--mut)}
+.qopt{display:flex;gap:12px;align-items:flex-start;padding:10px 2px;border:0;border-top:1px solid var(--line);background:none;color:inherit;font:inherit;text-align:left;width:100%}
+.qopt:hover{background:var(--hover)}
+.qopt .mark{flex:none;margin-top:3px;width:16px;height:16px;border-radius:50%;border:1.5px solid var(--line2)}
+.qopt .mark.box{border-radius:4px}
+.qopt.on .mark{border:5px solid var(--acc)}
+.qopt .d{display:block;font-size:12.5px;color:var(--mut)}
+.pan .dock{margin:0 16px 10px;max-width:none}
+.pan .cmp-wrap{padding:0 16px 16px}
+.addbox{margin:10px 14px 16px;border:1px solid var(--line2);border-radius:12px;background:var(--card);display:flex;align-items:center}
+.addbox input{flex:1;height:40px;border:0;outline:0;background:none;color:var(--tx);font:inherit;padding:0 14px}
+.trouble{align-self:center;font-size:12.5px;color:var(--warn);padding:4px 0}
+.live{align-self:flex-start;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mut);padding:2px 4px}
+.fld input,.fld textarea{border:1px solid var(--line2);border-radius:10px;background:var(--bg);color:var(--tx);font:inherit;padding:8px 11px;outline:0;width:100%}
+.fld textarea{min-height:84px;resize:vertical}
+.fld label{font-size:13px;font-weight:500}
+.err{color:var(--warn);font-size:12.5px}
+.hl .bub{outline:2px solid var(--acc-ink);outline-offset:3px}
+.emo{font-size:14px;line-height:1}
+/* markdown inside a bubble */
+.bub ul,.bub ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:3px}
+.bub h4{margin:0;font-size:14.5px;font-weight:600}
+.bub pre{margin:0;background:var(--code);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:12.5px/1.65 "JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;overflow-x:auto;white-space:pre}
+.bub a{color:var(--acc-ink);text-underline-offset:3px}
+.me .bub a{color:#fff}
+.bub .tw{overflow-x:auto;max-width:100%}
+.bub blockquote{margin:0;padding-left:10px;border-left:2px solid var(--line2);color:var(--mut)}
+@media (max-width:1180px){.side{width:56px}.side .nm,.side .brand,.side .sect,.side .side-foot,.side .tail{display:none}.side-top{padding:0;justify-content:center}}
+@media (prefers-reduced-motion:reduce){.app *{animation:none!important;scroll-behavior:auto!important}}
+.slabel .stt.need-tx{color:var(--need-dot)}.slabel .stt.acc-tx{color:var(--acc-ink)}.slabel .stt.ok-tx{color:var(--ok)}

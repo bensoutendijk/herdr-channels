@@ -1,0 +1,486 @@
+// The channels app in a browser. One page: a sidebar of channels, the channel's chat, and a tasks panel beside it.
+// Everything it shows comes from two things the server gives: the store's list (`channels list --json`, pushed when
+// it changes) and a conversation's items (a chat's or a task's transcript, pushed as it grows). Everything it does
+// is a POST that becomes a `channels` command. The address says where you are, so links, Back and reload all work:
+//   /everything                               the chat and tasks across every channel
+//   /c/<channel>                              a channel's chat
+//   /c/<channel>?m=<message>                  …scrolled to one message
+//   /c/<channel>?pane=tasks                   …with its task list open
+//   /c/<channel>?pane=tasks&task=<task id>    …with one task open beside it
+import { ic, st } from './icons.js';
+import { age, blockHtml, blocksOf, dayLine, esc, linker, promptOptions } from './text.js';
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const EVERYTHING = 'everything';
+const S = {
+  data: null, // the store's list
+  threads: new Map(), // session id → { items, working, model, … }
+  reads: new Map(), // task ref → { key, summary } (`channels read`, for a held prompt's options)
+  route: { channel: null, pane: null, task: null, m: null },
+  open: new Set(), // folded steps opened
+  pending: new Map(), // channel id → [{ text, at }] sent and not yet in the transcript
+  picks: new Map(), // task ref → { step, answers: [] } in a question form
+  trouble: null,
+  starting: new Set(), // channels whose chat is being started
+  resolvedOpen: false,
+  overlay: null, // { kind: 'new-channel' | 'channel-menu' | 'task-menu', … }
+  source: null,
+  sourceKey: '',
+  html: {},
+};
+
+// ---------- the store ----------
+const allChannels = () => S.data?.channels ?? [];
+const openChannels = () => allChannels().filter((c) => !c.archived_at && !c.everything);
+const everything = () => allChannels().find((c) => c.everything && !c.archived_at) ?? null;
+const channelNamed = (name) => allChannels().find((c) => c.name === name) ?? null;
+const current = () => channelNamed(S.route.channel);
+const refOf = (t) => t.id ?? `${t.machine}/${t.session_id}`;
+const liveTasks = (c) => (c?.tasks ?? []).filter((t) => !t.dismissed && !t.superseded_by);
+const needs = (t) => t.standing === 'needs';
+const needCount = (c) => liveTasks(c).filter(needs).length;
+const everyTask = () => allChannels().flatMap((c) => (c.tasks ?? []).map((t) => ({ ...t, channel: c.name })));
+const taskByRef = (ref) => everyTask().find((t) => refOf(t) === ref) ?? null;
+// The tasks a channel's chat can speak of: its own, and every channel's for Everything.
+const tasksFor = (c) => (c?.everything ? everyTask() : (c?.tasks ?? []).map((t) => ({ ...t, channel: c.name })));
+const ringOf = (t) => (t.dismissed ? st.d : needs(t) ? st.n : t.standing === 'working' ? st.w : t.state === 'failed' ? st.f : st.r);
+const stateWords = (t) => (t.dismissed ? 'Resolved' : needs(t) ? 'Needs you' : t.standing === 'working' ? 'Working' : t.state === 'failed' ? 'Stopped' : t.unread ? 'New replies' : t.standing === 'ready' ? 'Ready for review' : 'Idle');
+const stateClass = (t) => (t.dismissed ? '' : needs(t) ? 'need-tx' : t.standing === 'working' ? 'acc-tx' : t.state === 'failed' ? 'warn-tx' : t.unread ? 'acc-tx' : t.standing === 'ready' ? 'ok-tx' : '');
+const machineIcon = (m) => (m === 'cloud' ? 'cloud' : m === S.data?.machine ? 'laptop' : 'server');
+
+// ---------- addresses ----------
+const pathOf = (name) => (name === EVERYTHING ? '/everything' : `/c/${encodeURIComponent(name)}`);
+function href({ channel = S.route.channel, pane = null, task = null, m = null } = {}) {
+  const q = new URLSearchParams();
+  if (m) q.set('m', m);
+  if (pane || task) q.set('pane', 'tasks');
+  if (task) q.set('task', task);
+  const s = q.toString();
+  return `${pathOf(channel)}${s ? `?${s}` : ''}`;
+}
+function readRoute() {
+  const u = new URL(location.href);
+  const m = /^\/c\/([^/]+)\/?$/.exec(u.pathname);
+  const channel = u.pathname === '/everything' ? EVERYTHING : m ? decodeURIComponent(m[1]) : null;
+  const task = u.searchParams.get('task');
+  return { channel, pane: u.searchParams.get('pane') === 'tasks' || task ? 'tasks' : null, task, m: u.searchParams.get('m') };
+}
+function go(to, { replace = false } = {}) {
+  const url = typeof to === 'string' ? to : href(to);
+  if (url !== location.pathname + location.search) history[replace ? 'replaceState' : 'pushState'](null, '', url);
+  S.route = readRoute();
+  S.overlay = null;
+  routed();
+}
+// A task that moved keeps its link working: its address follows it to the channel it is in now.
+function settle() {
+  const r = S.route;
+  if (!S.data) return;
+  if (!r.channel || !channelNamed(r.channel)) {
+    const first = everything() ?? openChannels()[0];
+    if (first && !r.channel) return go({ channel: first.name }, { replace: true });
+  }
+  if (r.task) {
+    const t = taskByRef(r.task);
+    const here = current();
+    if (t && here && !here.everything && t.channel !== here.name) go({ channel: t.channel, pane: 'tasks', task: r.task }, { replace: true });
+  }
+}
+
+// ---------- talking to the server ----------
+async function post(path, data) {
+  try {
+    const r = await fetch(`/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(out.error || 'That didn\'t work.');
+    return out;
+  } catch (err) {
+    trouble(err.message);
+    return null;
+  }
+}
+function trouble(text) {
+  S.trouble = text;
+  render();
+  clearTimeout(trouble.timer);
+  trouble.timer = setTimeout(() => { S.trouble = null; render(); }, 9000);
+}
+const sessionsWanted = () => {
+  const out = [];
+  const c = current();
+  if (c?.chat?.session_id) out.push(c.chat.session_id);
+  const t = S.route.task ? taskByRef(S.route.task) : null;
+  if (t?.session_id) out.push(t.session_id);
+  return out;
+};
+function connect() {
+  const want = sessionsWanted();
+  const key = want.join(',');
+  if (S.source && key === S.sourceKey) return;
+  S.source?.close();
+  S.sourceKey = key;
+  const src = new EventSource(`/api/events?${want.map((s) => `thread=${s}`).join('&')}`);
+  S.source = src;
+  src.addEventListener('state', (e) => { S.data = JSON.parse(e.data); settle(); connect(); look(); render(); });
+  src.addEventListener('thread', (e) => { const t = JSON.parse(e.data); S.threads.set(t.session, t); settlePending(); render(); });
+  src.addEventListener('trouble', (e) => trouble(JSON.parse(e.data).text));
+}
+// What a held question offers comes from `channels read`: asked for once for each thing a task says.
+async function look() {
+  for (const t of everyTask()) {
+    if (!needs(t) || t.dismissed) continue;
+    const ref = refOf(t);
+    const key = `${t.said?.at ?? ''}:${t.state}`;
+    if (S.reads.get(ref)?.key === key) continue;
+    S.reads.set(ref, { key, summary: S.reads.get(ref)?.summary ?? null });
+    fetch(`/api/task?ref=${encodeURIComponent(ref)}`).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d?.summary) { S.reads.set(ref, { key, summary: d.summary }); render(); } }).catch(() => {});
+  }
+}
+function settlePending() {
+  for (const c of allChannels()) {
+    const list = S.pending.get(c.id);
+    const th = c.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
+    if (!list?.length || !th) continue;
+    const said = th.items.filter((i) => i.t === 'me');
+    S.pending.set(c.id, list.filter((p) => !said.some((i) => i.text.trim() === p.text.trim() && Date.parse(i.at) >= p.at - 5000)));
+  }
+}
+
+// ---------- pieces ----------
+const hue = (name) => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
+function chi(c, s = 22) {
+  if (c.everything) return `<span class="chi" style="width:${s}px;height:${s}px">${ic('layers', Math.round(s * 0.72))}</span>`;
+  const col = `hsl(${hue(c.name)} 62% 62%)`;
+  return `<span class="chi" style="width:${s}px;height:${s}px;color:${col};background:color-mix(in srgb, ${col} 18%, transparent)">${c.icon ? `<span class="emo">${esc(c.icon)}</span>` : `<b style="font-size:${Math.round(s * 0.5)}px">${esc(c.name[0].toUpperCase())}</b>`}</span>`;
+}
+const taskLink = (t) => `<a class="tl${t.dismissed ? ' done' : ''}" href="${esc(href({ channel: current()?.everything ? current().name : t.channel, pane: 'tasks', task: refOf(t) }))}" data-nav>${ic(t.dismissed ? 'check' : 'chat', 15)}${esc(t.name || 'Task')}</a>${needs(t) && !t.dismissed ? '<span class="wdot" aria-label="waiting on you"></span>' : ''}`;
+const channelLink = (name) => `<a class="tl" style="font-weight:400" href="${esc(pathOf(name))}" data-nav>#${esc(name)}</a>`;
+function labelFor(t) {
+  const words = t.dismissed ? '' : stateWords(t);
+  return `<a class="slabel${t.dismissed ? ' done' : ''}" href="${esc(href({ pane: 'tasks', task: refOf(t) }))}" data-nav><span class="corner">${ic('corner', 13)}</span>${ic(t.dismissed ? 'check' : 'chat', 14)}<span class="nm">${esc(t.name || 'Task')}</span>${words ? `<span class="stt">·</span><span class="stt ${stateClass(t)}">${words}</span>` : ''}</a>`;
+}
+
+function bubbles(text, links) {
+  return blocksOf(text).map((b) => blockHtml(b, links));
+}
+
+// A conversation's items as HTML. `chat` is the channel whose chat this is (null for a task's own view).
+function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
+  const known = chat ? tasksFor(chat) : [];
+  const { link, seen } = linker({ tasks: known.map((t) => ({ ...t, ref: refOf(t) })), channels: allChannels().map((c) => c.name), taskHtml: taskLink, channelHtml: channelLink });
+  const links = chat ? link : (s) => s;
+  const out = [];
+  let lastAt = 0;
+  let lastSeen = [];
+  const items = th?.items ?? [];
+  const first = task ? items.findIndex((i) => i.t === 'me') : -1;
+  items.forEach((it, idx) => {
+    const at = Date.parse(it.at ?? '');
+    if (Number.isFinite(at) && at - lastAt > 15 * 60_000) out.push(`<div class="day">${esc(dayLine(it.at))}</div>`);
+    if (Number.isFinite(at)) lastAt = at;
+    const mark = `id="m-${esc(it.id)}"`;
+    const hl = S.route.m === it.id ? ' hl' : '';
+    if (it.t === 'me') {
+      if (idx === first) { out.push(`<div class="brief" ${mark}><span style="display:flex;gap:8px;align-items:center">${ic('file', 14)}<b>Brief</b></span><span>${bubbles(it.text, links).map((b) => b.html).join('')}</span></div>`); return; }
+      out.push(`<div class="msg me${hl}" ${mark}><div class="bub">${bubbles(it.text, (s) => s).map((b) => b.html).join('')}</div></div>`);
+    } else if (it.t === 'relay') {
+      out.push(`<div class="msg me relay${hl}" ${mark}><div class="bub">${bubbles(it.text, (s) => s).map((b) => b.html).join('')}</div><span class="cap">${ic('chat', 12)}You${it.via ? `, passed on by ${esc(it.via === 'panel' ? 'the tasks panel' : `the ${it.via}`)}` : ''}</span></div>`);
+    } else if (it.t === 'ai') {
+      seen.clear();
+      for (const b of bubbles(it.text, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark}><div class="bub">${b.html}</div></div>`);
+      lastSeen = [...seen];
+    } else if (it.t === 'steps') {
+      const open = S.open.has(it.id);
+      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}">${ic(open ? 'down' : 'right', 13)}<span>${esc(it.line || `${it.steps.length} steps`)}</span></button>`);
+      if (open) out.push(`<div class="steps">${it.steps.map((s) => `<span class="s">${esc(s.verb)} <b>${esc(s.what)}</b>${s.failed ? ' · failed' : ''}</span>`).join('')}</div>`);
+    } else if (it.t === 'started' || it.t === 'notice') {
+      const t = it.t === 'started' ? taskByRef(it.ref) : it.task ? taskByRef(it.task) : null;
+      if (t) out.push(labelFor({ ...t, channel: t.channel }));
+    } else if (it.t === 'asked') {
+      for (const q of it.questions) out.push(`<div class="msg" ${mark}><div class="bub"><p>${esc(q.question)}</p>${q.options.length ? `<ul>${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? `: ${esc(o.description)}` : ''}</li>`).join('')}</ul>` : ''}</div></div>`);
+    }
+  });
+  for (const p of pending) out.push(`<div class="msg me" style="opacity:.6"><div class="bub"><p>${esc(p.text).replace(/\n/g, '<br>')}</p></div></div>`);
+  const last = items[items.length - 1];
+  // A task that waits on you isn't working, though its turn hasn't ended: its question is what shows.
+  const working = (Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || pending.length > 0;
+  if (working) {
+    const run = last?.t === 'steps' ? last.steps[last.steps.length - 1] : null;
+    out.push(`<div class="live">${st.w}<span>${run ? `${esc(run.verb)} ${esc(run.what)}` : 'Working'}</span></div>`);
+  } else if (chat && last?.t === 'ai') {
+    // One question at a time: the task the chat just spoke of when it waits on you, else the one waiting longest.
+    const waiting = liveTasks(chat.everything ? { tasks: everyTask() } : chat).filter(needs);
+    const pick = waiting.find((t) => lastSeen.includes(refOf(t))) ?? waiting[0];
+    const qs = pick ? promptOptions(S.reads.get(refOf(pick))?.summary?.prompt?.lines) : [];
+    const isPermission = pick && S.reads.get(refOf(pick))?.summary?.prompt && S.reads.get(refOf(pick)).summary.prompt.kind !== 'question';
+    const opts = isPermission ? [{ label: 'Allow it' }, { label: 'Deny it' }] : qs.length === 1 ? qs[0].options : [];
+    if (opts.length) out.push(`<div class="chips">${opts.slice(0, 4).map((o) => `<button class="sug" data-act="pill" data-text="${esc(o.label)}">${esc(o.label)}</button>`).join('')}</div>`);
+  }
+  return out.join('\n');
+}
+
+// ---------- regions ----------
+function sideHtml() {
+  const sel = S.route.channel;
+  const ev = everything();
+  const total = allChannels().filter((c) => !c.archived_at).reduce((n, c) => n + needCount(c), 0);
+  const row = (c) => {
+    const n = c.everything ? total : needCount(c);
+    const unseen = !n && liveTasks(c).some((t) => t.unread);
+    const draft = c.name !== sel && localStorage.getItem(`draft:${c.id}`);
+    return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
+  };
+  const v = S.data?.updates?.build?.version;
+  return `<div class="side-top"><span class="brand">Channels</span></div>
+${ev ? `<div class="nav">${row(ev)}</div>` : ''}
+<div class="sect">Channels</div>
+<div class="nav grow">${openChannels().map(row).join('')}
+<button class="row" data-act="new-channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button></div>
+<div class="side-foot"><div class="mach"><span class="led"></span>${ic('laptop', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>this computer</span></div>${v ? `<div class="mach" style="margin-top:4px"><span>v${esc(v)}</span></div>` : ''}</div>`;
+}
+
+function headHtml() {
+  const c = current();
+  if (!c) return '';
+  const n = c.everything ? allChannels().reduce((a, x) => a + needCount(x), 0) : needCount(c);
+  const on = S.route.pane === 'tasks';
+  return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${c.everything ? '' : ic('down', 14)}</button>${c.archived_at ? '<span class="chip">Archived</span>' : ''}
+<span class="sp"></span>
+<a class="ib${on ? ' on' : ''}" href="${esc(href({ pane: on ? null : 'tasks' }))}" data-nav aria-label="Tasks${n ? `, ${n} need you` : ''}" style="position:relative;display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;color:inherit">${ic('panel', 17)}${n ? `<span class="badge" style="position:absolute;top:-2px;right:-4px">${n}</span>` : ''}</a>
+${S.overlay?.kind === 'channel-menu' && !c.everything ? `<div class="pop" style="left:14px;top:46px;width:230px" role="menu"><button class="mi" data-act="copy-link">${ic('link', 15)}<span>Copy link</span></button><div class="sepr"></div><button class="mi" data-act="archive">${ic('archive', 15)}<span>Archive channel</span></button></div>` : ''}`;
+}
+
+function chatHtml() {
+  const c = current();
+  if (!S.data) return '<div class="hero"><p>Opening…</p></div>';
+  if (!c) return `<div class="hero"><h1>No channel here</h1><p>${S.route.channel ? `There is no #${esc(S.route.channel)}. It may have been renamed.` : 'Make your first channel: one for each stream of work.'}</p><button class="btn pri" data-act="new-channel">New channel</button></div>`;
+  const th = c.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
+  const pending = S.pending.get(c.id) ?? [];
+  if (!th?.items?.length && !pending.length) {
+    return `<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p></div>`;
+  }
+  return feedHtml(th, { chat: c, pending });
+}
+
+function taskRow(t, { showChannel = false } = {}) {
+  const ref = refOf(t);
+  const sub = t.dismissed ? '' : `<span class="${stateClass(t)}">${stateWords(t)}</span>${t.said?.text ? ` · ${esc(t.said.text.replace(/^asks: /, ''))}` : t.doing && t.standing === 'working' ? ` · ${esc(t.doing)}` : ''}`;
+  return `<a class="task${t.dismissed ? ' dim' : ''}" href="${esc(href({ pane: 'tasks', task: ref }))}" data-nav style="color:inherit;text-decoration:none">${ringOf(t)}
+<div class="bd"><span class="t">${esc(t.name || 'Task')}${t.unread && !t.dismissed ? '<span class="dot" aria-label="Not seen yet"></span>' : ''}</span>${sub ? `<span class="s">${sub}</span>` : ''}<span class="m">${ic(machineIcon(t.machine), 12)}${esc(t.machine)}${showChannel ? ` · #${esc(t.channel)}` : ''}</span></div>
+<span class="age">${esc(age(t.said?.at ?? t.added_at))}</span></a>`;
+}
+
+function listHtml() {
+  const c = current();
+  const all = tasksFor(c);
+  const live = all.filter((t) => !t.dismissed && !t.superseded_by);
+  const group = (title, rows, opts) => (rows.length ? `<div class="grp">${title} · ${rows.length}</div>${rows.map((t) => taskRow(t, opts)).join('')}` : '');
+  const opts = { showChannel: Boolean(c?.everything) };
+  const done = all.filter((t) => t.dismissed);
+  const body = live.length || done.length
+    ? `${group('Needs you', live.filter(needs), opts)}${group('Working', live.filter((t) => t.standing === 'working'), opts)}${group('Ready for review', live.filter((t) => !needs(t) && t.standing !== 'working'), opts)}
+${done.length ? `<button class="grp" data-act="resolved" style="background:none;border:0;cursor:pointer">${ic(S.resolvedOpen ? 'down' : 'right', 12)}Resolved · ${done.length}</button>${S.resolvedOpen ? done.slice(-40).reverse().map((t) => taskRow(t, opts)).join('') : ''}` : ''}`
+    : '<div class="empty" style="padding:40px 24px;text-align:center;color:var(--mut)">No tasks yet. Ask the chat for something, or add one below.</div>';
+  return `<div class="pan-hd"><span class="ttl">Tasks${c && !c.everything ? ` in #${esc(c.name)}` : ''}</span><span class="sp"></span><a class="ib" href="${esc(href({}))}" data-nav aria-label="Close tasks" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
+<div class="pan-body">${body}</div>
+${c && !c.archived_at ? `<form class="addbox" data-form="add-task"><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form>` : ''}`;
+}
+
+function promptHtml(t, summary) {
+  const p = summary?.prompt;
+  if (!needs(t) || !p) return '';
+  const ref = refOf(t);
+  if (p.kind !== 'question') {
+    return `<div class="dock"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>It asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-act="approve" data-ref="${esc(ref)}" data-decision="allow">Allow once</button><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Deny</button></div></div>`;
+  }
+  const qs = promptOptions(p.lines);
+  if (!qs.length) return '';
+  const pick = S.picks.get(ref) ?? { step: 0, answers: [] };
+  const step = Math.min(pick.step, qs.length - 1);
+  const q = qs[step];
+  const chosen = pick.answers[step] ?? null;
+  return `<div class="dock" role="group" aria-label="Question ${step + 1} of ${qs.length}"><div class="dock-hd"><span style="flex:1">${esc(q.question)}</span>${qs.length > 1 ? `<span class="help" style="font-weight:400">${step + 1} of ${qs.length}</span>` : ''}</div>
+<div>${q.options.map((o) => `<button class="qopt${chosen === o.label ? ' on' : ''}" data-act="choose" data-ref="${esc(ref)}" data-label="${esc(o.label)}"><span class="mark"></span><span>${esc(o.label)}${o.description ? `<span class="d">${esc(o.description)}</span>` : ''}</span></button>`).join('')}</div>
+<div class="btns" style="justify-content:flex-end"><span class="help" style="flex:1">Or answer in your own words below.</span><button class="btn pri" data-act="answer" data-ref="${esc(ref)}" ${chosen ? '' : 'disabled'}>${step + 1 < qs.length ? 'Next' : 'Send'}</button></div></div>`;
+}
+
+function taskHtml() {
+  const t = taskByRef(S.route.task);
+  if (!t) return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;color:inherit">${ic('left', 17)}</a><span class="ttl">Task</span></div><div class="pan-feed"><div class="col"><div class="notice">This task is gone. It may have been removed.</div></div></div>`;
+  const ref = refOf(t);
+  const th = t.session_id ? S.threads.get(t.session_id) : null;
+  const summary = S.reads.get(ref)?.summary;
+  const local = t.machine === S.data.machine;
+  return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('left', 17)}</a>
+<div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
+<span class="sp"></span>${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
+${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}
+<div class="pan-feed" id="tfeed"><div class="col">${local ? (th ? feedHtml(th, { task: t }) : '<div class="notice">Opening…</div>') : `<div class="notice">This task runs on ${esc(t.machine)}. Its conversation shows on that computer.</div>`}</div></div>
+${promptHtml(t, summary)}`;
+}
+
+function overlayHtml() {
+  const o = S.overlay;
+  if (o?.kind !== 'new-channel') return '';
+  return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:440px" data-form="new-channel" role="dialog" aria-label="New channel"><div class="dlg-hd"><span style="flex:1">New channel</span></div>
+<div class="dlg-bd"><div class="fld"><label for="nc-name">Name</label><input id="nc-name" name="name" placeholder="storefront" autocomplete="off" required pattern="[a-z0-9][a-z0-9._-]*" maxlength="48"><span class="help">Lower case, no spaces. One channel for each stream of work.</span></div>
+<div class="fld"><label for="nc-desc">What it's for</label><textarea id="nc-desc" name="description" placeholder="The online shop: checkout, product pages, orders."></textarea><span class="help">The chat reads this every time it starts.</span></div>${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
+<div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri">Create channel</button></div></form></div>`;
+}
+
+// ---------- drawing ----------
+function put(id, html) {
+  if (S.html[id] === html) return false;
+  S.html[id] = html;
+  $(`#${id}`).innerHTML = html;
+  return true;
+}
+const nearBottom = (el) => !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+
+function render() {
+  const feed = $('#feed');
+  const stick = nearBottom(feed);
+  put('side', sideHtml());
+  put('hd', headHtml());
+  if (put('col', chatHtml()) && stick && !S.route.m) feed.scrollTop = feed.scrollHeight;
+  const c = current();
+  const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
+  const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
+  put('above', S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : '');
+  const box = $('#cmp');
+  box.hidden = !c || Boolean(c.archived_at);
+  if (c) {
+    $('#say').placeholder = working ? 'Enter to queue a message' : `Message ${c.everything ? 'Everything' : `#${c.name}`}`;
+    $('#stop').hidden = !th?.working;
+    $('#model').textContent = th?.model ?? '';
+  }
+  const pan = $('#pan');
+  const open = S.route.pane === 'tasks' && Boolean(c);
+  pan.hidden = !open;
+  pan.className = `pan${S.route.task ? ' wide' : ''}`;
+  if (open) {
+    const tfeed = $('#tfeed');
+    const tstick = nearBottom(tfeed);
+    if (put('pan-top', S.route.task ? taskHtml() : listHtml()) && tstick && $('#tfeed')) $('#tfeed').scrollTop = $('#tfeed').scrollHeight;
+    const t = S.route.task ? taskByRef(S.route.task) : null;
+    $('#pan-cmp').hidden = !t || t.machine !== S.data?.machine;
+    if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : needs(t) ? 'Or answer in your own words' : 'Message this task';
+  }
+  put('over', overlayHtml());
+  const total = allChannels().filter((x) => !x.archived_at).reduce((n, x) => n + needCount(x), 0);
+  document.title = `${total ? `(${total}) ` : ''}${c ? (c.everything ? 'Everything' : `#${c.name}`) : 'Channels'}`;
+}
+
+// What follows a change of address: the right conversations, the draft of the channel now shown, the task seen.
+function routed() {
+  settle();
+  connect();
+  const c = current();
+  const say = $('#say');
+  if (say.dataset.channel !== (c?.id ?? '')) {
+    say.dataset.channel = c?.id ?? '';
+    say.value = c ? localStorage.getItem(`draft:${c.id}`) ?? '' : '';
+    grow(say);
+  }
+  const t = S.route.task ? taskByRef(S.route.task) : null;
+  const tsay = $('#tsay');
+  if (tsay.dataset.task !== (S.route.task ?? '')) { tsay.dataset.task = S.route.task ?? ''; tsay.value = ''; grow(tsay); }
+  if (t?.unread) post('task-seen', { ref: refOf(t) });
+  if (t && t.session_id && !S.threads.has(t.session_id)) fetch(`/api/thread?session=${t.session_id}`).then((r) => r.json()).then((d) => { if (d.session) { S.threads.set(d.session, d); render(); } }).catch(() => {});
+  S.html.col = null;
+  render();
+  if (S.route.m) requestAnimationFrame(() => document.getElementById(`m-${S.route.m}`)?.scrollIntoView({ block: 'center' }));
+  else requestAnimationFrame(() => { const f = $('#feed'); f.scrollTop = f.scrollHeight; });
+}
+
+function grow(ta) { ta.style.height = 'auto'; ta.style.height = `${Math.min(240, ta.scrollHeight)}px`; }
+
+// ---------- doing ----------
+async function say(text) {
+  const c = current();
+  const words = text.trim();
+  if (!c || !words) return;
+  const list = S.pending.get(c.id) ?? [];
+  list.push({ text: words, at: Date.now() });
+  S.pending.set(c.id, list);
+  localStorage.removeItem(`draft:${c.id}`);
+  render();
+  const f = $('#feed');
+  f.scrollTop = f.scrollHeight;
+  const r = await post('chat-send', { channel: c.name, text: words });
+  if (!r) { S.pending.set(c.id, (S.pending.get(c.id) ?? []).filter((p) => p.text !== words)); render(); }
+}
+async function tell(ref, text) {
+  const words = text.trim();
+  if (!words) return;
+  S.picks.delete(ref);
+  await post('task-send', { ref, text: words });
+}
+
+const ACTS = {
+  fold: (el) => { const id = el.dataset.id; if (S.open.has(id)) S.open.delete(id); else S.open.add(id); render(); },
+  pill: (el) => say(el.dataset.text),
+  resolved: () => { S.resolvedOpen = !S.resolvedOpen; render(); },
+  'new-channel': () => { S.overlay = { kind: 'new-channel' }; render(); $('#nc-name')?.focus(); },
+  'channel-menu': () => { S.overlay = S.overlay?.kind === 'channel-menu' ? null : { kind: 'channel-menu' }; render(); },
+  'close-overlay': (el, e) => { if (e.target === el || el.dataset.force != null) { S.overlay = null; render(); } },
+  'copy-link': async () => { await navigator.clipboard?.writeText(location.origin + pathOf(S.route.channel)).catch(() => {}); S.overlay = null; render(); },
+  archive: async () => { const c = current(); S.overlay = null; if (c && (await post('channel-archive', { channel: c.name }))) go({ channel: (everything() ?? openChannels().find((x) => x.name !== c.name))?.name ?? c.name }); },
+  resolve: async (el) => { await post('task-dismiss', { ref: el.dataset.ref }); },
+  approve: async (el) => { await post('task-approve', { ref: el.dataset.ref, decision: el.dataset.decision }); },
+  choose: (el) => { const p = S.picks.get(el.dataset.ref) ?? { step: 0, answers: [] }; p.answers[p.step] = el.dataset.label; S.picks.set(el.dataset.ref, p); render(); },
+  answer: async (el) => {
+    const ref = el.dataset.ref;
+    const qs = promptOptions(S.reads.get(ref)?.summary?.prompt?.lines);
+    const p = S.picks.get(ref);
+    if (!p?.answers[p.step]) return;
+    if (p.step + 1 < qs.length) { p.step++; render(); return; }
+    await tell(ref, qs.length > 1 ? p.answers.map((a, i) => `${i + 1}. ${a}`).join('\n') : p.answers[0]);
+  },
+  stop: () => { const c = current(); if (c) post('chat-stop', { channel: c.name }); },
+};
+
+function start() {
+  $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
+<main class="main"><header class="hd" id="hd"></header><div class="feed" id="feed"><div class="col" id="col"></div></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
+<div class="cmp-wrap" id="cmp"><form class="cmp" data-form="say"><textarea id="say" rows="1" aria-label="Message"></textarea><div class="cmp-ft"><span class="sp"></span><span class="hint" id="model"></span><button type="button" class="stopb" id="stop" data-act="stop" hidden><span class="sq"></span>Stop</button><button class="send" aria-label="Send">${ic('up', 16)}</button></div></form></div></main>
+<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top" style="display:flex;flex-direction:column;flex:1;min-height:0"></div><div class="cmp-wrap" id="pan-cmp" hidden><form class="cmp" data-form="tell"><textarea id="tsay" rows="1" aria-label="Message this task"></textarea><div class="cmp-ft"><span class="sp"></span><button class="send" aria-label="Send">${ic('up', 16)}</button></div></form></div></aside>
+<div id="over"></div>`;
+  const app = $('#app');
+  app.addEventListener('click', (e) => {
+    const nav = e.target.closest('[data-nav]');
+    if (nav && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(nav.getAttribute('href')); return; }
+    const el = e.target.closest('[data-act]');
+    if (el && ACTS[el.dataset.act]) { if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault(); ACTS[el.dataset.act](el, e); return; }
+    if (S.overlay?.kind === 'channel-menu') { S.overlay = null; render(); }
+  });
+  app.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target.dataset.form;
+    if (form === 'say') { const ta = $('#say'); const v = ta.value; ta.value = ''; grow(ta); say(v); }
+    if (form === 'tell') { const ta = $('#tsay'); const v = ta.value; ta.value = ''; grow(ta); if (S.route.task) tell(S.route.task, v); }
+    if (form === 'add-task') { const c = current(); const inp = e.target.elements.brief; const v = inp.value.trim(); if (c && v) { inp.value = ''; await post('task-start', { channel: c.name, brief: v }); } }
+    if (form === 'new-channel') {
+      const name = e.target.elements.name.value.trim().toLowerCase();
+      const r = await post('channel-create', { name, description: e.target.elements.description.value.trim() });
+      if (r) { S.overlay = null; const s = await fetch('/api/state').then((x) => x.json()); S.data = s; go({ channel: name }); }
+    }
+  });
+  app.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('#say, #tsay')) { e.preventDefault(); e.target.form.requestSubmit(); }
+    if (e.key === 'Escape' && S.overlay) { S.overlay = null; render(); }
+  });
+  app.addEventListener('input', (e) => {
+    if (!e.target.matches('#say, #tsay')) return;
+    grow(e.target);
+    const c = current();
+    if (e.target.id === 'say' && c) { if (e.target.value) localStorage.setItem(`draft:${c.id}`, e.target.value); else localStorage.removeItem(`draft:${c.id}`); }
+  });
+  addEventListener('popstate', () => { S.route = readRoute(); S.overlay = null; routed(); });
+  S.route = readRoute();
+  connect();
+  routed();
+  setInterval(render, 60_000); // ages move on
+}
+
+start();
