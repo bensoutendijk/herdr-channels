@@ -149,6 +149,7 @@ test('the server gives the list, a conversation, and the page at every address',
   assert.match(await (await fetch(`${at}/c/storefront?pane=tasks`)).text(), /<title>Channels/);
   assert.equal((await fetch(`${at}/app.js`)).headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal((await fetch(`${at}/missing.js`)).status, 404);
+  assert.equal((await fetch(`${at}/missing.png`)).status, 404);
   assert.equal((await fetch(`${at}/..%2f..%2fetc%2fpasswd.txt`)).status, 404);
 });
 
@@ -282,4 +283,18 @@ test('the page restores a channel and saves its instructions, empty too', () => 
   assert.deepEqual(ACTIONS['channel-describe']({ channel: 'ops', text: 'Servers.' }), { args: ['describe', 'ops', '--set', '-'], input: 'Servers.' });
   assert.equal(ACTIONS['channel-describe']({ channel: 'ops' }).input, '');
   assert.throws(() => ACTIONS['channel-restore']({ channel: '--all' }), /isn't a channel/);
+});
+
+test('the page can be installed as an app: a manifest, and every icon it names', () => {
+  const root = fileURLToPath(new URL('../web/', import.meta.url));
+  const m = JSON.parse(readFileSync(join(root, 'manifest.webmanifest'), 'utf8'));
+  assert.equal(m.display, 'standalone');
+  assert.equal(m.start_url, '/');
+  assert.ok(m.icons.some((i) => i.sizes === '192x192') && m.icons.some((i) => i.sizes === '512x512'));
+  for (const i of m.icons) {
+    const png = readFileSync(join(root, i.src));
+    assert.equal(png.subarray(1, 4).toString(), 'PNG');
+    assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, i.sizes);
+  }
+  assert.match(readFileSync(join(root, 'index.html'), 'utf8'), /rel="manifest" href="\/manifest\.webmanifest"/);
 });
