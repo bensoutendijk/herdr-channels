@@ -176,6 +176,9 @@ export const ACTIONS = {
   'channel-create': ({ name, icon, description }) => ({ args: ['create', need(name, NAME, 'a channel name'), ...(icon ? ['--icon', plain(`${icon}`.slice(0, 16))] : []), ...(description ? ['--description', `${description}`.slice(0, 4000)] : [])] }),
   'channel-archive': ({ channel }) => ({ args: ['archive', need(channel, NAME, 'a channel')] }),
   'channel-rename': ({ channel, name }) => ({ args: ['rename', need(channel, NAME, 'a channel'), need(name, NAME, 'a channel name')] }),
+  'channel-restore': ({ channel }) => ({ args: ['restore', need(channel, NAME, 'a channel')] }),
+  // A channel's instructions, whole: empty clears them.
+  'channel-describe': ({ channel, text }) => ({ args: ['describe', need(channel, NAME, 'a channel'), '--set', '-'], input: `${text ?? ''}`.slice(0, 20000) }),
   'channel-icon': ({ channel, icon }) => ({ args: ['icon', need(channel, NAME, 'a channel'), plain(`${icon ?? ''}`.slice(0, 16))] }),
 };
 function need(v, re, what) { if (typeof v !== 'string' || !re.test(v)) throw new Error(`That isn't ${what}.`); return v; }
@@ -306,6 +309,12 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (!REF.test(ref)) return send(res, 400, { error: 'No such task.' });
       const r = await run(['read', ref, '--json']);
       return r.code === 0 ? send(res, 200, r.out.trim()) : send(res, 502, { error: oneLine(r.err || r.out, 300) });
+    }
+    if (req.method === 'GET' && path === 'describe') {
+      const channel = url.searchParams.get('channel') ?? '';
+      if (!NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
+      const r = await run(['describe', channel]);
+      return r.code === 0 ? send(res, 200, { text: r.out }) : send(res, 502, { error: oneLine(r.err || r.out, 300) });
     }
     if (req.method === 'GET' && path === 'events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
