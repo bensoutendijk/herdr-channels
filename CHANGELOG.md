@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.22.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.22.0...v2.22.1) (2026-12-03)
+
+### Bug Fixes
+
+* The web app's strip drops what has ended, and counts a long run in days ([#113](https://github.com/bensoutendijk/herdr-channels/issues/113)) ([0261779](https://github.com/bensoutendijk/herdr-channels/commit/02617790b15667cad23a4b2c67d62038a8407ca1))
+
 ## [2.22.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.21.0...v2.22.0) (2026-12-03)
 
 ### Features
