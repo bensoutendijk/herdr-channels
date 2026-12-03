@@ -12,7 +12,7 @@
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { ic, st } from './icons.js';
-import { age, blockHtml, blocksOf, dayLine, esc, gained, linker, promptOptions, quoted, quoteOf, running, waitsOf } from './text.js';
+import { age, blockHtml, blocksOf, dayLine, esc, gained, linker, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, waitsOf } from './text.js';
 import { joinWords, listen, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -703,6 +703,11 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
         if (th.session && (!full || full.length !== it.steps.length)) wantSteps(th.session, it.id);
         out.push(`<div class="steps">${(full?.length === it.steps.length ? full : it.steps).map(stepHtml).join('')}</div>`);
       }
+    } else if (it.t === 'routine') {
+      // A routine's run is a line, not a message of yours: what it asked opens under it.
+      const open = S.open.has(it.id);
+      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}" id="m-${esc(it.id)}" aria-expanded="${open}">${ic(open ? 'down' : 'right', 13)}<span>Routine <b>${esc(it.name)}</b> · ${esc(it.why)}</span></button>`);
+      if (open) out.push(`<div class="steps rt-prompt">${esc(it.text)}</div>`);
     } else if (it.t === 'started' || it.t === 'notice') {
       const t = it.t === 'started' ? taskByRef(it.ref) : it.task ? taskByRef(it.task) : null;
       if (t) out.push(labelFor({ ...t, channel: t.channel }));
@@ -800,11 +805,11 @@ function headHtml() {
   if (!c) return '';
   const n = c.everything ? allChannels().reduce((a, x) => a + needCount(x), 0) : needCount(c);
   const on = S.route.pane === 'tasks';
-  return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${c.everything ? '' : ic('down', 14)}</button>${c.archived_at ? `<span class="chip">Archived</span>${can('restore') ? '<button class="btn" data-act="restore" style="margin-left:8px">Restore</button>' : ''}` : ''}
+  return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${c.everything && !can('routines') ? '' : ic('down', 14)}</button>${c.archived_at ? `<span class="chip">Archived</span>${can('restore') ? '<button class="btn" data-act="restore" style="margin-left:8px">Restore</button>' : ''}` : ''}
 <span class="sp"></span>
 ${S.arts.channel === c.name && S.arts.list.length ? `<button class="ib${S.overlay?.kind === 'pages' ? ' on' : ''}" data-act="pages" aria-haspopup="menu" aria-label="Pages in this channel, ${S.arts.list.length}">${ic('pages', 17)}</button>${S.overlay?.kind === 'pages' ? pagesPop() : ''}` : ''}
 <a class="ib${on ? ' on' : ''}" href="${esc(href({ pane: on ? null : 'tasks' }))}" data-nav aria-label="Tasks${n ? `, ${n} need you` : ''}" style="position:relative;display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;color:inherit">${ic('panel', 17)}${n ? `<span class="badge" style="position:absolute;top:-2px;right:-4px">${n}</span>` : ''}</a>
-${S.overlay?.kind === 'channel-menu' && !c.everything ? `<div class="pop" style="left:14px;top:46px;width:230px" role="menu"><button class="mi" data-act="edit-channel">${ic('gear', 15)}<span>Channel settings</span></button><button class="mi" data-act="copy-link">${ic('link', 15)}<span>Copy link</span></button>${c.archived_at ? '' : `<div class="sepr"></div><button class="mi" data-act="archive">${ic('archive', 15)}<span>Archive channel</span></button>`}</div>` : ''}`;
+${S.overlay?.kind === 'channel-menu' ? `<div class="pop" style="left:14px;top:46px;width:230px" role="menu">${c.everything ? '' : `<button class="mi" data-act="edit-channel">${ic('gear', 15)}<span>Channel settings</span></button>`}${can('routines') && !c.archived_at ? `<button class="mi" data-act="routines">${ic('refresh', 15)}<span>Routines</span></button>` : ''}<button class="mi" data-act="copy-link">${ic('link', 15)}<span>Copy link</span></button>${c.archived_at || c.everything ? '' : `<div class="sepr"></div><button class="mi" data-act="archive">${ic('archive', 15)}<span>Archive channel</span></button>`}</div>` : ''}`;
 }
 
 function chatParts() {
@@ -958,6 +963,7 @@ function overlayHtml() {
 <div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.loading || o.busy ? 'disabled' : ''}>${o.busy ? 'Saving…' : 'Save'}</button></div></form></div>`;
   }
   if (o?.kind === 'mcp' || o?.kind === 'usage') return formsHtml(o);
+  if (o?.kind === 'routines') return o.form ? routineFormHtml(o) : routinesHtml(o);
   if (o?.kind !== 'new-channel') return '';
   return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:440px" data-form="new-channel" role="dialog" aria-label="New channel"><div class="dlg-hd"><span style="flex:1">New channel</span></div>
 <div class="dlg-bd"><div class="fld"><label for="nc-name">Name</label><input id="nc-name" name="name" value="${esc(o.name ?? '')}" placeholder="storefront" autocomplete="off" required pattern="[a-z0-9][a-z0-9._\\-]*" title="Lower case letters, digits, dots, dashes and underscores" maxlength="48"><span class="help">Lower case, no spaces. One channel for each stream of work.</span></div>
@@ -1394,6 +1400,7 @@ function channelItems(name) {
   return [
     { icon: 'out', label: 'Open in a new tab', run: () => window.open(url, '_blank', 'noopener') },
     !c.everything && { icon: 'gear', label: 'Channel settings', run: () => { go({ channel: c.name }); ACTS['edit-channel'](); } },
+    can('routines') && !c.archived_at && { icon: 'refresh', label: 'Routines', run: () => { go({ channel: c.name }); ACTS.routines(); } },
     { icon: 'link', label: 'Copy link', run: () => copy(location.origin + url, 'Link copied') },
     !c.everything && { sep: true },
     !c.everything && (c.archived_at ? can('restore') && { icon: 'refresh', label: 'Restore channel', run: () => post('channel-restore', { channel: c.name }) } : { icon: 'archive', label: 'Archive channel', run: () => { go({ channel: c.name }); ACTS.archive(); } }),
@@ -1806,7 +1813,119 @@ function drawModel(box, name) {
   el.classList.toggle('on', S.mpick?.box === box);
 }
 
+// ---------- routines ----------
+const ROUTINE_TONE = { broken: 'warn-tx', failed: 'warn-tx', failing: 'warn-tx', unreported: 'warn-tx', undelivered: 'warn-tx', waiting: 'need-tx', missed: 'need-tx', late: 'need-tx', overdue: 'need-tx' };
+const stamp = (iso) => { const t = Date.parse(iso ?? ''); return Number.isFinite(t) ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''; };
+const RUN_WORDS = { queued: 'waiting', delivered: 'running', ok: 'ok', failed: 'failed', unreported: 'no report', undelivered: 'undelivered', missed: 'missed', cancelled: 'cancelled' };
+const runLine = (x) => `<span class="mut">${esc(stamp(x.due_at ?? x.queued_at ?? x.ended_at))}</span><span class="${x.state === 'ok' ? 'ok-tx' : x.state === 'queued' || x.state === 'delivered' || x.state === 'missed' ? 'need-tx' : x.state === 'cancelled' ? 'mut' : 'warn-tx'}">${esc(RUN_WORDS[x.state] ?? x.state)}${x.duration_min != null ? ` · ${x.duration_min} min` : ''}</span><span>${esc(x.note ?? x.error ?? (x.state === 'queued' ? x.waiting?.why ?? 'for the chat' : x.state === 'delivered' ? 'waiting for the chat’s report' : ''))}${x.trigger?.kind === 'manual' ? ' <span class="mut">(run now)</span>' : ''}</span>`;
+function routineHistoryHtml(o, r) {
+  const h = o.runs;
+  if (!h || h.name !== r.name) return '<div class="rt-runs"><span class="mut">Looking…</span></div>';
+  if (h.error) return `<div class="rt-runs"><span class="warn-tx">${esc(h.error)}</span></div>`;
+  if (!h.list.length) return '<div class="rt-runs"><span class="mut">It hasn’t run yet.</span></div>';
+  return `<div class="rt-runs"><div class="rt-grid">${h.list.map(runLine).join('')}</div>${h.all || h.list.length < 8 ? '' : `<button type="button" class="lk" data-act="routine-history" data-name="${esc(r.name)}" data-all>Show earlier runs</button>`}</div>`;
+}
+function routinesHtml(o) {
+  const c = channelNamed(o.channel);
+  const list = c?.routines ?? [];
+  const row = (r) => `<div class="rt${r.enabled ? '' : ' off'}"><div class="rt-top"><button type="button" class="sw${r.enabled ? ' on' : ''}" role="switch" aria-checked="${r.enabled}" aria-label="${esc(r.name)} ${r.enabled ? 'on' : 'off'}" data-act="routine-switch" data-name="${esc(r.name)}"></button>
+<div class="rt-what"><b>${esc(r.name)}</b><span class="help">${esc(r.label)}${r.next_at ? ` · next ${esc(stamp(r.next_at))}` : ''}</span><span class="help ${ROUTINE_TONE[r.status?.state] ?? ''}">${esc(r.status?.words ?? '')}</span></div>
+<button type="button" class="btn" data-act="routine-run" data-name="${esc(r.name)}">${o.ran === r.name ? 'Queued' : 'Run now'}</button></div>
+<div class="rt-more"><button type="button" class="lk" data-act="routine-history" data-name="${esc(r.name)}" aria-expanded="${o.history === r.name}">History</button><button type="button" class="lk" data-act="routine-edit" data-name="${esc(r.name)}">Edit</button></div>${o.history === r.name ? routineHistoryHtml(o, r) : ''}</div>`;
+  const stale = S.data?.timer?.stale && list.some((r) => r.enabled && r.schedule !== 'manual');
+  return `<div class="scrim" data-act="close-overlay"><div class="dlg rt-dlg" role="dialog" aria-label="Routines"><div class="dlg-hd"><span style="flex:1">Routines in ${c?.everything ? 'Everything' : esc(o.channel)}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div>
+<div class="dlg-bd rt-list">${stale ? `<div class="rt-warn" role="alert">Routines aren’t running on ${esc(where())}: the timer hasn’t checked in since ${esc(stamp(S.data.timer.last_tick_at))}. Install channels again to put it back.</div>` : ''}${o.error ? `<span class="warn-tx" role="alert">${esc(o.error)}</span>` : ''}${list.length ? list.map(row).join('') : '<span class="help">No routines yet. A routine asks this chat something on a schedule.</span>'}</div>
+<div class="dlg-ft"><span class="help" style="flex:1">Runs arrive in this chat while ${esc(where())} is on.</span><button type="button" class="btn pri" data-act="routine-new">New routine</button></div></div></div>`;
+}
+function routineFormHtml(o) {
+  const f = o.form;
+  const p = f.parts;
+  const opt = (v, label, now) => `<option value="${v}"${v === now ? ' selected' : ''}>${label}</option>`;
+  return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:520px" data-form="routine" role="dialog" aria-label="${f.was ? 'Edit routine' : 'New routine'}"><div class="dlg-hd"><span style="flex:1">${f.was ? 'Edit routine' : 'New routine'}</span></div>
+<div class="dlg-bd"><div class="fld"><label for="rt-n">Name</label><input id="rt-n" name="name" value="${esc(f.name)}" autocomplete="off" required maxlength="80" placeholder="morning-orders"></div>
+<div class="two"><div class="fld"><label for="rt-kind">When</label><select id="rt-kind" name="kind">${[['weekdays', 'Weekdays'], ['daily', 'Every day'], ['weekly', 'Weekly'], ['hourly', 'Every hour'], ['cron', 'Cron line'], ['manual', 'Only when I run it']].map(([v, l]) => opt(v, l, p.kind)).join('')}</select></div>
+<div class="fld" data-for="weekdays daily weekly"><label for="rt-time">At</label><input id="rt-time" name="time" type="time" value="${esc(p.time)}"></div>
+<div class="fld" data-for="hourly"><label for="rt-min">At minute</label><input id="rt-min" name="minute" type="number" min="0" max="59" value="${p.minute}"></div>
+<div class="fld" data-for="weekly"><label for="rt-day">On</label><select id="rt-day" name="day">${[['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'], ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday']].map(([v, l]) => opt(v, l, p.day)).join('')}</select></div>
+<div class="fld" data-for="cron"><label for="rt-cron">Cron line</label><input id="rt-cron" name="cron" value="${esc(p.cron)}" placeholder="0 9 1 * *" autocomplete="off" spellcheck="false"></div></div>
+<span class="help" id="rt-next"></span>
+<div class="fld"><label for="rt-prompt">What should the chat do?</label><textarea id="rt-prompt" name="prompt" required style="min-height:120px">${esc(f.prompt)}</textarea></div>${o.error ? `<span class="warn-tx" role="alert">${esc(o.error)}</span>` : ''}</div>
+<div class="dlg-ft">${f.was ? `<button type="button" class="btn ghost warn-tx" data-act="routine-delete" style="margin-right:auto">${f.sure ? 'Delete for good' : 'Delete'}</button>` : ''}<button type="button" class="btn" data-act="routine-back">Cancel</button><button class="btn pri" ${f.busy ? 'disabled' : ''}>${f.busy ? 'Saving…' : 'Save'}</button></div></form></div>`;
+}
+const routineForm = () => $('#over form[data-form="routine"]');
+// What the form says now, kept before anything redraws it.
+function readRoutine() {
+  const el = routineForm()?.elements;
+  if (!el || !S.overlay?.form) return null;
+  return { ...S.overlay.form, name: el.name.value, prompt: el.prompt.value, parts: { kind: el.kind.value, time: el.time.value, day: el.day.value, minute: el.minute.value, cron: el.cron.value } };
+}
+let previewing = 0;
+// The fields the chosen kind takes, and the schedule's next times under them (or what is wrong with it).
+function drawRoutineForm() {
+  const form = routineForm();
+  if (!form) return;
+  const kind = form.elements.kind.value;
+  for (const el of form.querySelectorAll('[data-for]')) el.hidden = !el.dataset.for.split(' ').includes(kind);
+  clearTimeout(drawRoutineForm.timer);
+  drawRoutineForm.timer = setTimeout(async () => {
+    const now = readRoutine();
+    const n = ++previewing;
+    if (!now) return;
+    const spec = scheduleSpec(now.parts);
+    const p = spec === 'cron ' ? { error: 'Five fields: minute, hour, day of month, month, weekday.' } : await fetch(`/api/routine-preview?${new URLSearchParams({ schedule: spec })}`).then((r) => r.json()).catch(() => null);
+    const at = $('#rt-next');
+    if (!at || n !== previewing) return;
+    at.className = p?.error ? 'warn-tx' : 'help';
+    at.textContent = !p ? '' : p.error ? p.error : p.manual ? 'It runs only when you press Run now.' : `Next: ${p.next.map(stamp).join(', ')}`;
+  }, 200);
+}
+function openRoutine(r) {
+  S.overlay = { ...S.overlay, error: null, form: { was: r?.name ?? null, name: r?.name ?? '', prompt: r?.prompt ?? '', parts: scheduleParts(r?.schedule) } };
+  render();
+  drawRoutineForm();
+  $(r ? '#rt-prompt' : '#rt-n')?.focus();
+}
+async function routineDo(path, data) {
+  const o = S.overlay;
+  const r = await post(path, { channel: o.channel, ...data }, { quiet: true });
+  if (S.overlay?.kind === 'routines') { S.overlay = { ...S.overlay, error: r.error ?? null }; render(); }
+  return !r.error;
+}
+async function loadRuns(name, all = false) {
+  const channel = S.overlay.channel;
+  const d = await fetch(`/api/routine-runs?${new URLSearchParams({ channel, name, ...(all ? { all: '1' } : {}) })}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' }));
+  if (S.overlay?.kind !== 'routines' || S.overlay.history !== name) return;
+  S.overlay = { ...S.overlay, runs: { name, all, list: d.runs ?? [], error: d.error ?? null } };
+  render();
+}
+
 const ACTS = {
+  routines: () => { const c = current(); if (!c) return; S.overlay = { kind: 'routines', channel: c.name }; render(); },
+  'routine-new': () => openRoutine(null),
+  'routine-edit': (el) => { const r = channelNamed(S.overlay.channel)?.routines.find((x) => x.name === el.dataset.name); if (r) openRoutine(r); },
+  'routine-back': () => { S.overlay = { ...S.overlay, form: null, error: null }; render(); },
+  'routine-switch': (el) => routineDo('routine-switch', { name: el.dataset.name, on: el.getAttribute('aria-checked') !== 'true' }),
+  'routine-run': async (el) => {
+    const name = el.dataset.name;
+    if (!(await routineDo('routine-run', { name }))) return;
+    S.overlay = { ...S.overlay, ran: name };
+    render();
+    if (S.overlay.history === name) loadRuns(name);
+    setTimeout(() => { if (S.overlay?.ran === name) { S.overlay = { ...S.overlay, ran: null }; render(); } }, 4000);
+  },
+  'routine-history': (el) => {
+    const name = el.dataset.name;
+    const all = el.dataset.all != null;
+    S.overlay = { ...S.overlay, history: S.overlay.history === name && !all ? null : name, runs: all ? S.overlay.runs : null };
+    render();
+    if (S.overlay.history) loadRuns(name, all);
+  },
+  'routine-delete': async () => {
+    const f = readRoutine();
+    if (!f.sure) { S.overlay = { ...S.overlay, form: { ...f, sure: true } }; render(); drawRoutineForm(); return; }
+    S.overlay = { ...S.overlay, form: { ...f, busy: true } };
+    if (await routineDo('routine-remove', { name: f.was })) { S.overlay = { ...S.overlay, form: null }; render(); } else { S.overlay = { ...S.overlay, form: { ...f, sure: false } }; render(); drawRoutineForm(); }
+  },
   'slash-pick': (el) => pickSlash(el.dataset.box, findCmd(el.dataset.box, el.dataset.name)),
   slash: (el) => {
     const box = el.dataset.box;
@@ -1991,6 +2110,21 @@ function start() {
       inp.focus();
     }
     if (form === 'rename-task') { const ref = S.overlay?.ref; const name = e.target.elements.name.value.trim(); S.overlay = null; render(); if (ref && name) await post('task-rename', { ref, name }); }
+    if (form === 'routine') {
+      const f = readRoutine();
+      const name = routineSlug(f.name);
+      if (f.busy) return;
+      if (!name) { S.overlay = { ...S.overlay, form: f, error: 'Give it a name: letters and numbers.' }; render(); drawRoutineForm(); return; }
+      S.overlay = { ...S.overlay, form: { ...f, name, busy: true }, error: null };
+      render();
+      drawRoutineForm();
+      const data = { name: f.was ?? name, schedule: scheduleSpec(f.parts), prompt: f.prompt, ...(f.was ? { rename: name } : {}) };
+      const ok = await routineDo(f.was ? 'routine-edit' : 'routine-add', data);
+      if (S.overlay?.kind !== 'routines') return;
+      S.overlay = { ...S.overlay, form: ok ? null : { ...f, name, busy: false } };
+      render();
+      drawRoutineForm();
+    }
     if (form === 'edit-channel') {
       const o = S.overlay;
       const f = e.target.elements;
@@ -2050,6 +2184,7 @@ function start() {
   });
   app.addEventListener('input', (e) => { if (e.target.id === 'sw-q' && S.layer) { S.layer.q = e.target.value; S.layer.i = 0; drawLayer(); } });
   for (const id of ['feed', 'tfeed']) $(`#${id}`).addEventListener('scroll', () => drawJump(id, id === 'feed' ? 'col' : 'tcol', id === 'feed' ? current()?.id ?? null : S.route.task ?? null), { passive: true });
+  for (const ev of ['input', 'change']) app.addEventListener(ev, (e) => { if (e.target.closest?.('form[data-form="routine"]') && e.target.name !== 'prompt' && e.target.name !== 'name') drawRoutineForm(); });
   app.addEventListener('change', (e) => { if (e.target.matches('input[type=file][data-box]')) { addFiles(e.target.dataset.box, [...e.target.files]); e.target.value = ''; } });
   app.addEventListener('focusin', (e) => { if (e.target.matches('#say, #tsay')) S.lastBox = e.target.id; });
   const boxFor = (target) => (target?.matches?.('#say, #tsay') ? target.id : target?.closest?.('#pan') && boxOpen('tsay') ? 'tsay' : boxOpen(S.lastBox) ? S.lastBox : 'say');

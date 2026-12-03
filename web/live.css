@@ -276,3 +276,21 @@ a.fact.pr:hover{background:var(--hover)}
 .dock-plan{max-height:45vh;overflow-y:auto;border:1px solid var(--line);border-radius:10px}
 .msg.pics{align-items:flex-start}
 .thumbs.left{justify-content:flex-start}
+
+/* Routines: the list in the channel's dialog, and a routine's runs under it. */
+.dlg.rt-dlg{width:620px;max-width:calc(100vw - 32px);max-height:80vh}
+.rt-list{gap:10px;overflow-y:auto}
+.rt{border:1px solid var(--line);border-radius:12px;padding:11px 12px;display:flex;flex-direction:column;gap:6px;flex:none}
+.rt-top{display:flex;align-items:center;gap:12px}
+.rt-what{flex:1;min-width:0;display:flex;flex-direction:column;overflow-wrap:anywhere}
+.rt.off .rt-what{opacity:.65}
+.rt-more{display:flex;gap:4px;margin-left:40px}
+.rt-runs{border-top:1px solid var(--line);padding-top:8px;font-size:12.5px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.rt-grid{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:4px 14px;align-self:stretch;overflow-wrap:anywhere}
+.rt-grid .mut{color:var(--mut)}
+.rt-warn{border:1px solid var(--line2);background:var(--need-bg);color:var(--need);border-radius:10px;padding:9px 12px;font-size:13px;flex:none}
+.fld select{border:1px solid var(--line2);border-radius:10px;background:var(--bg);color:var(--tx);font:inherit;padding:8px 11px;outline:0;width:100%}
+.fld[hidden]{display:none}
+.dlg .btn.warn-tx{color:var(--warn)}
+.steps.rt-prompt{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--mut)}
+

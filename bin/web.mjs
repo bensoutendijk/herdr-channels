@@ -194,6 +194,7 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 //   { t: 'steps', id, at, line, steps }        a run of work between two things said
 //   { t: 'started', id, at, ref, channel }     a task this session started (`channels start`)
 //   { t: 'notice', id, at, task, text }        a task event the listener told a chat
+//   { t: 'routine', id, at, name, why, text }  a routine's run, delivered to the chat: `text` is the routine's prompt
 //   { t: 'relay', id, at, via, text }          the person's words, passed on to a task by a chat or the panel
 //   { t: 'asked', id, at, questions }          a question the session put with its question tool
 //   { t: 'stopped', id, at }                   the person stopped the turn here
@@ -207,6 +208,8 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 const TODO_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
 const NOTE = /<task-notification>([\s\S]*?)<\/task-notification>/;
 const TASK_NOTICE = /^\[task notice\] ([\s\S]+)$/;
+// A routine's run as it reaches the chat (bin/routines.mjs routineText): its name, why now, and the prompt fenced in.
+const ROUTINE_RUN = /^\[routine ([a-z0-9_-]+)(?: · |, )([^\]]*?)(?: · run [^\]\s]+)?\][\s\S]*?<routine-prompt>\n([\s\S]*?)\n<\/routine-prompt>/;
 const NOTICE_REF = /\(((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64})\)/;
 const FROM_CHANNELS = '[from channels, not the user]';
 // The tools a session ends something it left running with: no notice follows a stop it asked for itself.
@@ -358,7 +361,9 @@ export function threadReader({ detail = false, side = false } = {}) {
       working = true;
       const a = attrs(m[1]);
       const words = m[2].trim();
-      if (a.source === 'tasks') push({ t: 'notice', id, at, task: a.task ?? null, text: words });
+      const ran = ROUTINE_RUN.exec(words);
+      if (ran) push({ t: 'routine', id, at, name: ran[1], why: ran[2], text: ran[3] });
+      else if (a.source === 'tasks') push({ t: 'notice', id, at, task: a.task ?? null, text: words });
       else if (ranFor(relayOf(words)?.text ?? words, id, at)) return;
       else { const rel = relayOf(words); push({ t: 'relay', id, at, via: rel?.via ?? null, channel: rel?.channel ?? null, text: rel ? rel.text : words }); }
       return;
@@ -371,6 +376,8 @@ export function threadReader({ detail = false, side = false } = {}) {
     // What channels itself said to a session the host runs: a task's notice, or that it was restarted mid-turn.
     const notice = TASK_NOTICE.exec(raw);
     if (notice) { working = true; push({ t: 'notice', id, at, task: NOTICE_REF.exec(notice[1])?.[1] ?? null, text: notice[1] }); return; }
+    const ran = ROUTINE_RUN.exec(raw);
+    if (ran) { working = true; push({ t: 'routine', id, at, name: ran[1], why: ran[2], text: ran[3] }); return; }
     if (raw.startsWith(FROM_CHANNELS)) { working = true; push({ t: 'info', id, at, text: raw.includes('background jobs') ? 'Restarted: what it had running in the background was stopped, and it was told so.' : 'Restarted while it was working: it was told to check what was done and carry on.' }); return; }
     if (ranFor(relayOf(raw)?.text ?? raw, id, at)) return;
     if (!raw || (!kind && raw.startsWith('<'))) return;
@@ -694,7 +701,16 @@ export const ACTIONS = {
   // A channel's instructions, whole: empty clears them.
   'channel-describe': ({ channel, text }) => ({ args: ['describe', need(channel, NAME, 'a channel'), '--set', '-'], input: `${text ?? ''}`.slice(0, 20000) }),
   'channel-icon': ({ channel, icon }) => ({ args: ['icon', need(channel, NAME, 'a channel'), plain(`${icon ?? ''}`.slice(0, 16))] }),
+  // Routines: the Routines dialog's own, said as the person's (`--by you`).
+  'routine-add': ({ channel, name, schedule, prompt }) => ({ args: ['routine', 'add', need(channel, NAME, 'a channel'), need(name, ROUTINE, 'a routine name'), '--schedule', when(schedule), '-'], input: words(prompt, 20000) }),
+  'routine-edit': ({ channel, name, rename, schedule, prompt }) => ({ args: ['routine', 'edit', need(channel, NAME, 'a channel'), need(name, ROUTINE, 'a routine name'), '--schedule', when(schedule), ...(rename && rename !== name ? ['--rename', need(rename, ROUTINE, 'a routine name')] : []), '--prompt', '-'], input: words(prompt, 20000) }),
+  'routine-switch': ({ channel, name, on }) => ({ args: ['routine', on ? 'on' : 'off', need(channel, NAME, 'a channel'), need(name, ROUTINE, 'a routine name'), '--by', 'you'] }),
+  'routine-run': ({ channel, name }) => ({ args: ['routine', 'run', need(channel, NAME, 'a channel'), need(name, ROUTINE, 'a routine name'), '--by', 'you'] }),
+  'routine-remove': ({ channel, name }) => ({ args: ['routine', 'rm', need(channel, NAME, 'a channel'), need(name, ROUTINE, 'a routine name')] }),
 };
+const ROUTINE = /^[a-z0-9][a-z0-9_-]{0,79}$/;
+// A schedule in the command's own words ("daily 09:00", "cron 0 9 * * 1-5", "manual"), never read as an option.
+function when(v) { const t = `${v ?? ''}`.trim(); if (!t || t.startsWith('-')) throw new Error('That isn\'t a schedule.'); return t.slice(0, 120); }
 function need(v, re, what) { if (typeof v !== 'string' || !re.test(v)) throw new Error(`That isn't ${what}.`); return v; }
 function words(v, max = 100_000) { const t = `${v ?? ''}`.trim(); if (!t) throw new Error('Nothing to send.'); return t.slice(0, max); }
 
@@ -1319,6 +1335,16 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const path = url.pathname.slice('/api/'.length);
     if (req.method === 'GET' && path === 'state') return send(res, 200, await fresh());
     if (req.method === 'GET' && path === 'version') return send(res, 200, hello());
+    if (req.method === 'GET' && (path === 'routine-preview' || path === 'routine-runs')) {
+      // For the Routines dialog: a schedule's next times, and one routine's runs, newest first.
+      let args;
+      try {
+        args = path === 'routine-preview' ? ['routine', 'preview', when(url.searchParams.get('schedule')), '--json']
+          : ['routine', 'runs', need(url.searchParams.get('channel'), NAME, 'a channel'), need(url.searchParams.get('name'), ROUTINE, 'a routine name'), '--limit', url.searchParams.get('all') ? '100' : '8', '--json'];
+      } catch (err) { return send(res, 400, { error: err.message }); }
+      const r = await run(args);
+      try { return send(res, 200, JSON.parse(r.out.trim().split('\n').pop())); } catch { return send(res, 422, { error: oneLine(r.err || r.out || 'No answer.', 400) }); }
+    }
     if (req.method === 'GET' && path === 'thread') {
       // A run of a conversation: its end; `from` an item on (a link to a message, or where the person was reading);
       // or, with `before`, the items before one the page already holds (older ones, as the person scrolls up).
