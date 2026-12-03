@@ -265,6 +265,29 @@ export function running(iso, now = Date.now()) {
 }
 
 // "2m", "3h", "4d": how long ago, in the fewest characters.
+// A routine's schedule as the dialog's fields, and the fields as the command's words again.
+const WEEK = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+export function scheduleParts(spec) {
+  const parts = { kind: 'weekdays', time: '09:00', day: 'mon', minute: 0, cron: '' };
+  const t = `${spec ?? ''}`.trim();
+  let m;
+  if (!t) return parts;
+  if (t === 'manual') return { ...parts, kind: 'manual' };
+  if ((m = /^(weekdays|daily) (\d\d:\d\d)$/.exec(t))) return { ...parts, kind: m[1], time: m[2] };
+  if ((m = /^hourly :(\d\d)$/.exec(t))) return { ...parts, kind: 'hourly', minute: Number(m[1]) };
+  if ((m = /^weekly ([a-z]{3}) (\d\d:\d\d)$/.exec(t)) && WEEK.includes(m[1])) return { ...parts, kind: 'weekly', day: m[1], time: m[2] };
+  return { ...parts, kind: 'cron', cron: t.replace(/^cron /, '') };
+}
+export function scheduleSpec({ kind, time, day, minute, cron }) {
+  if (kind === 'manual') return 'manual';
+  if (kind === 'hourly') return `hourly :${`${Math.min(59, Math.max(0, Math.round(Number(minute) || 0)))}`.padStart(2, '0')}`;
+  if (kind === 'cron') return `cron ${`${cron ?? ''}`.trim()}`;
+  if (kind === 'weekly') return `weekly ${day} ${time || '09:00'}`;
+  return `${kind} ${time || '09:00'}`;
+}
+// A routine's name from what was typed: lower case, with dashes for spaces.
+export const routineSlug = (text) => `${text ?? ''}`.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9_-]/g, '').replace(/^[-_]+/, '').slice(0, 80);
+
 export function age(iso, now = Date.now()) {
   const t = Date.parse(iso ?? '');
   if (!Number.isFinite(t)) return '';

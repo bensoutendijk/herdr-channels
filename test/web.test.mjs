@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, pictureOf, runOf, settleJobs, shellRun, shellWords, stuckOf, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
-import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf, running, waitsOf } from '../web/text.js';
+import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, waitsOf } from '../web/text.js';
 import { joinWords, listen } from '../web/voice.js';
 import { decisionFor, hold } from '../bin/prompts.mjs';
 
@@ -715,3 +715,29 @@ test('a recap Claude Code left for the person is drawn', () => {
   const recap = line({ type: 'system', subtype: 'away_summary', uuid: 'a1', content: 'Fixed the cart.\nNext: tests.' });
   assert.equal(parseThread([user('hi'), recap].join('\n')).items[1].text, 'Recap: Fixed the cart. Next: tests.');
 });
+
+test('a routine in the dialog: its schedule as fields and back, and what each button asks of the command', async () => {
+  const { parseSchedule } = await import('../bin/schedule.mjs');
+  for (const raw of ['weekdays 09:00', 'daily 7pm', 'hourly :15', 'weekly fri 16:00', 'cron 0 9 1 * *', 'manual']) {
+    const { spec } = parseSchedule(raw);
+    assert.equal(scheduleSpec(scheduleParts(spec)), spec);
+  }
+  assert.equal(scheduleSpec(scheduleParts(null)), 'weekdays 09:00');
+  assert.equal(routineSlug('  Morning orders! '), 'morning-orders');
+  const { ACTIONS } = await import('../bin/web.mjs');
+  assert.deepEqual(ACTIONS['routine-add']({ channel: 'cafe', name: 'ping', schedule: 'manual', prompt: '--yes' }), { args: ['routine', 'add', 'cafe', 'ping', '--schedule', 'manual', '-'], input: '--yes' });
+  assert.deepEqual(ACTIONS['routine-edit']({ channel: 'cafe', name: 'ping', rename: 'pong', schedule: 'daily 09:00', prompt: 'hi' }).args, ['routine', 'edit', 'cafe', 'ping', '--schedule', 'daily 09:00', '--rename', 'pong', '--prompt', '-']);
+  assert.deepEqual(ACTIONS['routine-switch']({ channel: 'cafe', name: 'ping', on: false }).args, ['routine', 'off', 'cafe', 'ping', '--by', 'you']);
+  assert.throws(() => ACTIONS['routine-add']({ channel: 'cafe', name: 'ping', schedule: '--on', prompt: 'x' }), /schedule/);
+  assert.throws(() => ACTIONS['routine-run']({ channel: 'cafe', name: '--dry-run' }), /routine name/);
+});
+
+test('a routine\'s run is one line of the conversation, with its prompt, not a message of yours', async () => {
+  const { parseThread } = await import('../bin/web.mjs');
+  const R = await import('../bin/routines.mjs');
+  const text = R.routineText({ channel: 'cafe', routine: { name: 'morning-ping', prompt: 'Say ready.' }, manual: true, id: 'rt_1@manual-2026-12-03T10:00:00.000Z', now: Date.parse('2026-12-03T10:00:00Z'), report: true });
+  const th = parseThread(JSON.stringify({ type: 'user', uuid: 'u1', timestamp: '2026-12-03T10:00:00Z', message: { role: 'user', content: text } }));
+  assert.deepEqual(th.items.map((i) => [i.t, i.name, i.why, i.text]), [['routine', 'morning-ping', 'run now', 'Say ready.']]);
+  assert.equal(th.working, true);
+});
+

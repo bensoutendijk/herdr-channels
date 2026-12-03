@@ -929,6 +929,13 @@ channels web --port 5000
   **Copy link** and **Archive channel**.
 
   <img src="docs/web-channel-settings.png" width="720" alt="The Channel settings dialog in the web app, over the #ops channel: an Icon box with a tools emoji, the Name infra, Instructions reading Servers and deploys. Ask before touching production., a line saying the chat reads this every time it starts, and Cancel and Save buttons.">
+- **Routines**, in the same menu (Everything has it too): each [routine](#routines) with its switch,
+  when it runs next and how it last went, **Run now**, its **History**, and **Edit** or **New
+  routine** (weekdays, every day, weekly, every hour, a cron line, or only when you run it, with the
+  next times shown as you choose). In the chat, a run is one line, `Routine morning-orders · run
+  now`, that opens to what it asked.
+
+  <img src="docs/web-routines.png" width="720" alt="The Routines dialog over the #cafe chat: morning-orders, weekdays at 08:00, never run; stock-check, Mondays at 09:00, done with its history open showing a run marked ok that replied ready; price-sync, every day at 02:00, switched off; release-notes, only when you run it. Each has a switch, Run now, History and Edit, and New routine is at the foot.">
 - **Archived channels** fold under **Archived** at the foot of the channel list. Open one to read it,
   and **Restore** at the top brings it back, at the bottom of the list (`channels restore <name>`).
 
