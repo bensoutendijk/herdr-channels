@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.26.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.26.0...v2.26.1) (2026-12-03)
+
+### Bug Fixes
+
+* Pictures a session made or read load in the web app ([#122](https://github.com/bensoutendijk/herdr-channels/issues/122)) ([d2953f9](https://github.com/bensoutendijk/herdr-channels/commit/d2953f9bc9e742bc5118419f2b406bb0de182e58))
+
 ## [2.26.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.25.0...v2.26.0) (2026-12-03)
 
 ### Features
