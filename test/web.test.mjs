@@ -635,7 +635,7 @@ test('a message that opens with "!" is a shell command: it is drawn as one, and 
 
   // Run for a session with no terminal, it is handed over whole, and reads back the same.
   const ran = await shellRun('echo one; echo two 1>&2', tmpdir());
-  assert.deepEqual(ran, { out: 'one\n', err: 'two\n' });
+  assert.deepEqual(ran, { out: 'one\n', err: 'two\n', code: 0 });
   assert.match((await shellRun('sleep 5', tmpdir(), { ms: 100 })).err, /Stopped after/);
   const words = shellWords('echo one; echo two 1>&2', ran);
   const got = parseThread([user(`<channel source="channel">\n#storefront panel — ${words}\n</channel>`, { origin: { kind: 'channel' } })].join('\n')).items;

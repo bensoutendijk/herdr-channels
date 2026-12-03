@@ -31,6 +31,7 @@ export const WEB = {
   model: { form: 'model' },
   mcp: { form: 'mcp' },
   usage: { form: 'usage' },
+  status: { form: 'status' }, permissions: { form: 'permissions' }, 'allowed-tools': { form: 'permissions' }, memory: { form: 'memory' }, hooks: { form: 'hooks' }, plugin: { form: 'plugins' }, 'add-dir': { form: 'permissions' },
   effort: { arg: true }, advisor: { arg: true }, autocompact: { arg: true }, config: { arg: true }, fast: { arg: true },
   focus: { no: TERMINAL }, color: { no: TERMINAL }, heapdump: { no: TERMINAL }, 'skill-doctor': { no: TERMINAL },
   'usage-credits': { no: 'opens a browser on the computer the session runs on' }, 'extra-usage': { no: 'opens a browser on the computer the session runs on' },
@@ -81,8 +82,20 @@ export function commandList(answer) {
     const from = end.trim().replace(/^\(|\)$/g, '').replace(/^claude\.ai sync$/, 'synced');
     out.push({ name: c.name, aliases: (Array.isArray(c.aliases) ? c.aliases : []).filter((a) => typeof a === 'string'), about: oneLine(about, 180), hint: oneLine(c.argumentHint, 160), from, own: !c.builtin, ...(web.form ? { form: web.form } : {}), ...(web.arg ? { arg: true } : {}) });
   }
+  // The terminal-only screens with a view here are offered too, though a headless Claude Code doesn't list them.
+  for (const [name, form, about, hint] of out.length ? SCREENS : []) {
+    if (!out.some((c) => c.name === name)) out.push({ name, aliases: [], about, hint, from: '', own: false, form });
+  }
   return out;
 }
+const SCREENS = [
+  ['status', 'status', 'Claude Code’s version, the model, folder, permission mode and account', ''],
+  ['permissions', 'permissions', 'See and change what it may do without asking', ''],
+  ['memory', 'memory', 'Read and edit the instruction files it reads', ''],
+  ['hooks', 'hooks', 'The hooks set here', ''],
+  ['plugin', 'plugins', 'Installed plugins, on or off', ''],
+  ['add-dir', 'permissions', 'Let it work in another folder too', '<folder>'],
+];
 
 // The models a session can switch to, as the page's picker lists them (the ones Claude Code itself lists first).
 export function modelList(answer) {

@@ -81,6 +81,7 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | `bin/release.mjs` | [Versions and updates](#updating): the installed version, the check against GitHub Releases, `channels update` |
 | `bin/host/`, `bin/hosted.mjs` | [The session host](#the-session-host), and what moves a chat to it |
 | `bin/web.mjs`, `web/` | [The web app](#the-web-app): the server behind `channels web`, and the page it serves (plain JavaScript and CSS, no build step) |
+| `bin/claude-config.mjs` | The web app’s views of what only a terminal drew: permission rules, instruction files, hooks and plugins, read from Claude Code’s own files |
 | `bin/slash.mjs` | The web app's `/` menu: asking Claude Code what a session can run, and typing a command into its terminal |
 | `bin/threads.mjs`, `bin/catalog.mjs` | [How the web app gets its data](#how-the-web-app-gets-its-data): conversations held open and read by what their transcripts gain, and the record of what every session published |
 | `bin/far.mjs` | [The web app on a server](#the-web-app-on-a-server): reading tasks on a store's other machines through the store's own command |
@@ -832,6 +833,14 @@ channels web --port 5000
   `/logout`, a bare `exit` and the like) is never sent: a channel's chat is one long conversation,
   and the app says so in a line. A task that has no terminal
   of its own takes its skills, and none of Claude Code's own commands.
+
+  `/status`, `/permissions`, `/memory`, `/hooks`, `/plugin` and `/add-dir`, which only a terminal
+  drew, open one view of the chat's or task's Claude Code with a tab for each: add and remove
+  permission rules and the folders it may also work in, edit the `CLAUDE.md` files and what it
+  remembers, see the hooks, and switch plugins on and off. They write Claude Code's own files, on
+  the computer the app runs on.
+
+  <img src="docs/web-permissions.png" width="720" alt="The web app with a dialog open over the #cafe chat, titled Claude Code in this chat, with tabs Status, Permissions, Memory, Hooks and Plugins, Permissions picked. Three boxes of rules: This folder, only you, with Bash(npm test:*) allow, Bash(git push:*) ask and a folder; This folder, shared, with Read(.env) deny; Everywhere, with WebSearch allow. Each has a cross to remove it. Under them a field for a rule or folder, a list to say how to add it, and an Add button.">
 
   <img src="docs/web-slash.png" width="720" alt="The #storefront chat in the web app with /co typed in the message box. Above the box a list of commands, each with what it is for: /code-review, lit, then /compact, /config, /context, /usage, and others whose names hold co, one of them marked synced. Its foot says arrows to move, Enter or tab to pick, esc to close. The message box has a / button, lit, and the model, Sonnet 5.5, with a small arrow.">
 - **Talking.** Hold Space in an empty message box (or with the keyboard nowhere) and talk; let go
