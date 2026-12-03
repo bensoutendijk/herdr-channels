@@ -204,7 +204,7 @@ function settlePending() {
 function waits(p, th, max) {
   if (Date.now() - p.at > max) return false;
   const later = th.items.filter((i) => Date.parse(i.at) >= p.at - 5000);
-  if (later.some((i) => (i.t === 'me' || i.t === 'relay') && i.text.trim() === p.text.trim())) return false;
+  if (later.some((i) => (i.t === 'me' || i.t === 'relay' || i.t === 'shell') && i.text.trim().replace(/^!\s*/, '!') === p.text.trim().replace(/^!\s*/, '!'))) return false;
   return th.working || !later.some((i) => i.t === 'ai' || i.t === 'steps' || i.t === 'stopped');
 }
 
@@ -392,6 +392,11 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       if (t) out.push(labelFor({ ...t, channel: t.channel }));
     } else if (it.t === 'artifact') {
       out.push(artCard(it, task));
+    } else if (it.t === 'shell') {
+      // A command the person ran in the session's shell: the line, then what it printed.
+      const running = it.out == null && idx === items.length - 1;
+      out.push(`<div class="msg me sh${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="me"><div class="bub"><span class="bang">!</span>${esc(it.command)}</div>${ACTBAR}</div>`);
+      out.push(`<div class="msg wide shout"><div class="code"><div class="code-hd"><span>${running ? 'Running' : it.failed ? 'Shell · failed' : 'Shell'}</span>${it.out ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}</div><pre>${it.out ? esc(it.out) : `<span class="mut">${running ? 'Nothing printed yet.' : 'Printed nothing.'}</span>`}</pre></div></div>`);
     } else if (it.t === 'stopped') {
       out.push(`<div class="notice">${ic('stopc', 13)}<span>You stopped this</span></div>`);
     } else if (it.t === 'asked') {
@@ -726,6 +731,7 @@ function routed() {
 
 // A message box is as tall as its words, up to a point. A conversation read at its end stays at its end.
 function grow(ta) {
+  if (ta.form) shellMode(ta);
   const feed = ta.id === 'tsay' ? $('#tfeed') : $('#feed');
   const stick = nearBottom(feed);
   ta.style.height = 'auto';
@@ -1094,6 +1100,15 @@ async function pollWork() {
   if (changed) render();
 }
 
+// A message that opens with "!" is a shell command: the box says so while it is being typed.
+function shellMode(ta) {
+  const on = /^!/.test(ta.value);
+  ta.form.classList.toggle('shell', on);
+  let tag = ta.form.querySelector('.sh-tag');
+  if (on && !tag) { tag = document.createElement('div'); tag.className = 'sh-tag'; tag.textContent = ta.id === 'tsay' ? 'Shell command: runs in this task\'s folder, and the task sees what it prints' : 'Shell command: runs in this chat\'s folder, and the chat sees what it prints'; ta.before(tag); }
+  if (!on && tag) tag.remove();
+}
+
 // ---------- going anywhere: the switcher, and the keys ----------
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = MAC ? '⌘' : 'Ctrl ';
@@ -1101,6 +1116,7 @@ const KEYS = [
   ['Go to a channel or task', `${MOD}K`],
   ['Send', 'Enter'],
   ['A new line', 'Shift Enter'],
+  ['Run a shell command', '! at the start of a message'],
   ['Talk', 'hold Space'],
   ['Bring back your last message', '↑ in an empty box'],
   ['Stop what is running', 'Esc in the message box'],

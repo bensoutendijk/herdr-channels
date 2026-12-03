@@ -196,3 +196,11 @@ a.fact.pr:hover{background:var(--hover)}
 #pan-dock .work{margin:0 16px 8px}
 .work{width:100%;max-width:720px;align-self:center;box-sizing:border-box;flex:none}
 #pan-dock .work{width:auto;align-self:stretch}
+.msg.me.sh .bub{display:block;font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.me.sh .bang{opacity:.7;margin-right:8px}
+.msg.shout{width:92%}
+.msg.shout pre{max-height:320px;overflow:auto;margin:0;padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.shout .mut{color:var(--mut)}
+.cmp.shell{border-color:color-mix(in srgb, var(--acc) 70%, var(--line2))}
+.cmp.shell textarea{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13.5px}
+.sh-tag{padding:9px 16px 0;font-size:12px;color:var(--mut)}

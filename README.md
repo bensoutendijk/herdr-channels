@@ -790,6 +790,13 @@ channels web --port 5000
   language and has a Copy button.
 
   <img src="docs/web-switcher.png" width="720" alt="The web app with a box open over the #storefront chat: Go to a channel or task, and under it #storefront with 1 needs you, the task pickup window marked Needs you in #storefront, #ops, and the task Cart total counts quantity marked Ready for review. Its foot says arrows to move, Enter to open, Esc to close. Behind it, a message of the chat's shows a block of code headed sh with a Copy button.">
+- **Shell commands.** A message that opens with `!` is a shell command, as in Claude Code: `!git status`
+  runs at once, without asking, in the folder the chat or task works in. The box turns to a
+  monospace line and says so while you type. The command and what it printed show in the
+  conversation, and the chat or task sees them and answers. A task with no terminal of its own has
+  the command run for it in its folder (two minutes at most) and is handed the output.
+
+  <img src="docs/web-shell.png" width="720" alt="The #storefront chat with two shell commands in it, each a monospace bubble that opens with an exclamation mark: one whose block under it is headed Shell, failed and says No such file or directory, and one whose block headed Shell lists a commit and a file, each followed by the chat's answer. The message box holds !git -C shop status --short in monospace, under the line Shell command: runs in this chat's folder, and the chat sees what it prints.">
 - **What runs beside the turn.** Above the message box, in the chat and in a task, a strip shows
   what the session has going: its to-do list (how many are done and the one in hand; open it for
   the whole list), each helper it started (what it is doing now, how long it has run, and its steps
