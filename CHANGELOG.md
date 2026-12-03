@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.0.1](https://github.com/bensoutendijk/herdr-channels/compare/v3.0.0...v3.0.1) (2026-12-03)
+
+### Bug Fixes
+
+* After Claude Code updates, each chat and task takes its next message on the new version ([#132](https://github.com/bensoutendijk/herdr-channels/issues/132)) ([ae3e453](https://github.com/bensoutendijk/herdr-channels/commit/ae3e45365cc5db45aed74940cc21934bcfbf32ef))
+
 ## [3.0.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.33.0...v3.0.0) (2026-12-03)
 
 ### ⚠ BREAKING CHANGES
