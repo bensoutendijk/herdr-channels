@@ -700,6 +700,10 @@ export const ACTIONS = {
   'channel-restore': ({ channel }) => ({ args: ['restore', need(channel, NAME, 'a channel')] }),
   // A channel's instructions, whole: empty clears them.
   'channel-describe': ({ channel, text }) => ({ args: ['describe', need(channel, NAME, 'a channel'), '--set', '-'], input: `${text ?? ''}`.slice(0, 20000) }),
+  // When a task's news interrupts the chat, in the person's words, one rule a line: empty clears them.
+  'channel-notify': ({ channel, text }) => ({ args: ['notify', need(channel, NAME, 'a channel'), '--set', '-'], input: `${text ?? ''}`.slice(0, 1500) }),
+  // An update that failed, tried again.
+  'update-now': () => ({ args: ['update', '--bg', '--json'] }),
   'channel-icon': ({ channel, icon }) => ({ args: ['icon', need(channel, NAME, 'a channel'), plain(`${icon ?? ''}`.slice(0, 16))] }),
   // Routines: the Routines dialog's own, said as the person's (`--by you`).
   'routine-add': ({ channel, name, schedule, prompt }) => ({ args: ['routine', 'add', need(channel, NAME, 'a channel'), need(name, ROUTINE, 'a routine name'), '--schedule', when(schedule), '-'], input: words(prompt, 20000) }),
@@ -1442,6 +1446,12 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (!NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
       const r = await run(['describe', channel]);
       return r.code === 0 ? send(res, 200, { text: r.out }) : send(res, 502, { error: oneLine(r.err || r.out, 300) });
+    }
+    if (req.method === 'GET' && path === 'notify') {
+      const channel = url.searchParams.get('channel') ?? '';
+      if (!NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
+      const r = await run(['notify', channel, '--json']);
+      try { return send(res, 200, { text: JSON.parse(r.out.trim().split('\n').pop()).notify ?? '' }); } catch { return send(res, 502, { error: oneLine(r.err || r.out || 'No answer.', 300) }); }
     }
     if (req.method === 'GET' && path === 'events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });

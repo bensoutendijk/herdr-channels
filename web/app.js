@@ -790,7 +790,14 @@ function sideHtml() {
 <div class="sect">Channels</div>
 <div class="nav grow">${openChannels().map(row).join('')}
 <button class="row" data-act="new-channel" title="New channel" aria-label="New channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
-<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : HERE ? 'this computer' : 'connected'}</span></div>${v || moving ? `<div class="mach ver" style="margin-top:4px" title="${esc(`Channels ${v ?? ''}${S.ver?.since ? `, running since ${new Date(S.ver.since).toLocaleString()}` : ''}. New versions install by themselves.`)}"><span>${v ? `Channels ${esc(vs(v))}` : 'Channels'}</span><span class="sp"></span>${moving ? `<span>${esc(moving)}</span>` : ''}</div>` : ''}</div>`;
+<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : HERE ? 'this computer' : 'connected'}</span></div>${v || moving ? `<div class="mach ver" style="margin-top:4px" title="${esc(`Channels ${v ?? ''}${S.ver?.since ? `, running since ${new Date(S.ver.since).toLocaleString()}` : ''}. New versions install by themselves.`)}"><span>${v ? `Channels ${esc(vs(v))}` : 'Channels'}</span><span class="sp"></span>${moving ? `<span>${esc(moving)}</span>` : ''}</div>` : ''}${updateFailedHtml()}</div>`;
+}
+
+// An update that didn't go through is said at the foot, with why, and can be asked for again.
+function updateFailedHtml() {
+  const u = S.data?.updates?.release?.update;
+  if (u?.state !== 'failed' || !can('update')) return '';
+  return `<div class="mach upd-failed" role="alert" title="${esc(u.message ?? '')}"><span class="warn-tx">Update failed</span><span class="sp"></span><button type="button" class="lk" data-act="update-now">Try again</button></div>`;
 }
 
 function archivedHtml() {
@@ -957,9 +964,9 @@ function overlayHtml() {
 <div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri">Rename</button></div></form></div>`;
   }
   if (o?.kind === 'edit-channel') {
-    return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:480px" data-form="edit-channel" role="dialog" aria-label="Channel settings"><div class="dlg-hd"><span style="flex:1">Channel settings</span></div>
-<div class="dlg-bd"><div style="display:flex;gap:12px"><div class="fld" style="width:84px"><label for="ec-icon">Icon</label><input id="ec-icon" name="icon" value="${esc(o.icon)}" autocomplete="off" maxlength="8" placeholder="🛒"></div><div class="fld" style="flex:1"><label for="ec-name">Name</label><input id="ec-name" name="name" value="${esc(o.name)}" autocomplete="off" required pattern="[a-z0-9][a-z0-9._\\-]*" title="Lower case letters, digits, dots, dashes and underscores" maxlength="48"></div></div>
-<div class="fld"><label for="ec-desc">Instructions</label><textarea id="ec-desc" name="description" style="min-height:140px" ${o.loading ? 'disabled placeholder="Opening…"' : 'placeholder="What this channel is for, and anything its chat should always know."'}>${esc(o.description ?? '')}</textarea><span class="help">The chat reads this every time it starts. A change reaches a running chat when it next restarts.</span></div>${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
+    return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:480px;max-height:90vh" data-form="edit-channel" role="dialog" aria-label="Channel settings"><div class="dlg-hd"><span style="flex:1">Channel settings</span></div>
+<div class="dlg-bd" style="overflow-y:auto"><div style="display:flex;gap:12px"><div class="fld" style="width:84px"><label for="ec-icon">Icon</label><input id="ec-icon" name="icon" value="${esc(o.icon)}" autocomplete="off" maxlength="8" placeholder="🛒"></div><div class="fld" style="flex:1"><label for="ec-name">Name</label><input id="ec-name" name="name" value="${esc(o.name)}" autocomplete="off" required pattern="[a-z0-9][a-z0-9._\\-]*" title="Lower case letters, digits, dots, dashes and underscores" maxlength="48"></div></div>
+<div class="fld"><label for="ec-desc">Instructions</label><textarea id="ec-desc" name="description" style="min-height:140px" ${o.loading ? 'disabled placeholder="Opening…"' : 'placeholder="What this channel is for, and anything its chat should always know."'}>${esc(o.description ?? '')}</textarea><span class="help">The chat reads this every time it starts. A change reaches a running chat when it next restarts.</span></div>${can('notify') ? `<div class="fld"><label for="ec-notify">When tasks interrupt the chat</label><textarea id="ec-notify" name="notify" maxlength="1500" ${o.loading ? 'disabled' : ''} placeholder="One rule a line, e.g. Only when a task is blocked or fails. Quiet 22:00 to 07:00.">${esc(o.notify ?? '')}</textarea><span class="help">Empty: it is told when a task it started finishes, fails or asks.</span></div>` : ''}${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
 <div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.loading || o.busy ? 'disabled' : ''}>${o.busy ? 'Saving…' : 'Save'}</button></div></form></div>`;
   }
   if (o?.kind === 'mcp' || o?.kind === 'usage') return formsHtml(o);
@@ -1900,6 +1907,7 @@ async function loadRuns(name, all = false) {
 }
 
 const ACTS = {
+  'update-now': async () => { await post('update-now', {}); },
   routines: () => { const c = current(); if (!c) return; S.overlay = { kind: 'routines', channel: c.name }; render(); },
   'routine-new': () => openRoutine(null),
   'routine-edit': (el) => { const r = channelNamed(S.overlay.channel)?.routines.find((x) => x.name === el.dataset.name); if (r) openRoutine(r); },
@@ -1981,8 +1989,9 @@ const ACTS = {
     S.overlay = { kind: 'edit-channel', was: c.name, name: c.name, icon: c.icon ?? '', description: '', loading: true };
     render();
     const d = await fetch(`/api/describe?channel=${encodeURIComponent(c.name)}`).then((r) => r.json()).catch(() => ({}));
+    const n = can('notify') ? await fetch(`/api/notify?channel=${encodeURIComponent(c.name)}`).then((r) => r.json()).catch(() => ({})) : {};
     if (S.overlay?.kind !== 'edit-channel' || S.overlay.was !== c.name) return;
-    S.overlay = { ...S.overlay, loading: false, description: (d.text ?? '').trimEnd(), had: (d.text ?? '').trimEnd() };
+    S.overlay = { ...S.overlay, loading: false, description: (d.text ?? '').trimEnd(), had: (d.text ?? '').trimEnd(), notify: n.text ?? '', notifyWas: n.text ?? '' };
     render();
     $('#ec-desc')?.focus();
   },
@@ -2131,15 +2140,17 @@ function start() {
       const name = f.name.value.trim().toLowerCase();
       const icon = f.icon.value.trim();
       const description = f.description.value.trimEnd();
+      const notify = f.notify ? f.notify.value.trim() : null;
       if (o.busy || o.loading) return;
       // The dialog stays, with what was typed, until all of it is saved: what goes wrong is said inside it.
-      const now = { ...o, name, icon, description, busy: true, error: null };
+      const now = { ...o, name, icon, description, ...(notify == null ? {} : { notify }), busy: true, error: null };
       S.overlay = now;
       render();
       const fail = (error) => { if (S.overlay === now || S.overlay?.busy) { S.overlay = { ...now, busy: false, error }; render(); } };
       // The name goes last: the other two are filed under the old one.
       if (icon !== (now.iconWas ?? o.icon ?? '')) { const r = await post('channel-icon', { channel: o.was, icon }, { quiet: true }); if (r.error) return fail(r.error); now.iconWas = icon; }
       if (description !== (now.had ?? '')) { const r = await post('channel-describe', { channel: o.was, text: description }, { quiet: true }); if (r.error) return fail(r.error); now.had = description; }
+      if (notify != null && notify !== (now.notifyWas ?? '')) { const r = await post('channel-notify', { channel: o.was, text: notify }, { quiet: true }); if (r.error) return fail(r.error); now.notifyWas = notify; }
       if (name && name !== o.was) {
         const r = await post('channel-rename', { channel: o.was, name }, { quiet: true });
         if (r.error) return fail(r.error);

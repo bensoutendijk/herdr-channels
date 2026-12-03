@@ -728,6 +728,7 @@ test('a routine in the dialog: its schedule as fields and back, and what each bu
   assert.deepEqual(ACTIONS['routine-add']({ channel: 'cafe', name: 'ping', schedule: 'manual', prompt: '--yes' }), { args: ['routine', 'add', 'cafe', 'ping', '--schedule', 'manual', '-'], input: '--yes' });
   assert.deepEqual(ACTIONS['routine-edit']({ channel: 'cafe', name: 'ping', rename: 'pong', schedule: 'daily 09:00', prompt: 'hi' }).args, ['routine', 'edit', 'cafe', 'ping', '--schedule', 'daily 09:00', '--rename', 'pong', '--prompt', '-']);
   assert.deepEqual(ACTIONS['routine-switch']({ channel: 'cafe', name: 'ping', on: false }).args, ['routine', 'off', 'cafe', 'ping', '--by', 'you']);
+  assert.deepEqual(ACTIONS['channel-notify']({ channel: 'cafe', text: '' }), { args: ['notify', 'cafe', '--set', '-'], input: '' });
   assert.throws(() => ACTIONS['routine-add']({ channel: 'cafe', name: 'ping', schedule: '--on', prompt: 'x' }), /schedule/);
   assert.throws(() => ACTIONS['routine-run']({ channel: 'cafe', name: '--dry-run' }), /routine name/);
 });

@@ -925,10 +925,11 @@ channels web --port 5000
 
   <img src="docs/web-task-menu.png" width="720" alt="A task named Cart total counts quantity open beside the #storefront chat in the web app, its ··· menu open with Rename, and under Move to, the ops channel.">
 - **New channel** in the sidebar makes one. A channel's name at the top opens its menu: **Channel
-  settings** (its icon, its name, and its instructions, which the chat reads each time it starts),
+  settings** (its icon, its name, its instructions, which the chat reads each time it starts, and
+  [when tasks interrupt the chat](#task-events)),
   **Copy link** and **Archive channel**.
 
-  <img src="docs/web-channel-settings.png" width="720" alt="The Channel settings dialog in the web app, over the #ops channel: an Icon box with a tools emoji, the Name infra, Instructions reading Servers and deploys. Ask before touching production., a line saying the chat reads this every time it starts, and Cancel and Save buttons.">
+  <img src="docs/web-channel-settings.png" width="720" alt="The Channel settings dialog in the web app, over the #ops channel: an Icon box with a tools emoji, the Name infra, Instructions reading Servers and deploys. Ask before touching production., a line saying the chat reads this every time it starts, a box headed When tasks interrupt the chat reading Only when a task is blocked or fails, and Cancel and Save buttons.">
 - **Routines**, in the same menu (Everything has it too): each [routine](#routines) with its switch,
   when it runs next and how it last went, **Run now**, its **History**, and **Edit** or **New
   routine** (weekdays, every day, weekly, every hour, a cron line, or only when you run it, with the
@@ -954,7 +955,8 @@ started yourself makes way for the service, unless you gave it options of your o
 another port), which is then left alone.
 
 **It keeps itself up to date.** A new release installs by itself (the app looks for one every
-minute: all the time as a background service, otherwise while a page is open), and the app moves to it by itself: the
+minute: all the time as a background service, otherwise while a page is open; one that fails is
+said at the foot of the sidebar, with **Try again**), and the app moves to it by itself: the
 server starts again on the new version at the same address, and each open page loads itself again
 a moment later. Nothing is run or restarted by hand. What you are typing stays: a page waits until
 you have stopped typing for a few seconds and nothing is half done (a dialog, a file on its way, a
