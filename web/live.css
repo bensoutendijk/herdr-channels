@@ -93,6 +93,9 @@ a.fact.pr:hover{background:var(--hover)}
 .row .nd{margin-left:auto}
 .acard:hover{border-color:var(--mut)}.acard.on:hover{border-color:var(--acc-ink)}
 .acard .ai{width:28px;height:28px}
+.acard.off{border-style:dashed}.acard.off .ai{color:var(--warn)}.acard.off small{white-space:normal;line-height:1.4}
+.pg-off{display:flex;align-items:flex-start;gap:8px;margin:0 0 14px;padding:9px 12px;border:1px dashed var(--line2);border-radius:10px;color:var(--mut);font-size:12.5px;line-height:1.45}.pg-off svg{color:var(--warn);flex:none;margin-top:2px}
+.mach.ver{color:var(--mut)}
 .pan .acard{width:100%;max-width:100%}
 #pan-top.list{flex:1}
 .conn{display:flex;gap:10px;align-items:center;padding:8px 20px;border-bottom:1px solid var(--line);background:var(--need-bg);color:var(--need);font-size:13px;flex:none}

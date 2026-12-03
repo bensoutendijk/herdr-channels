@@ -36,6 +36,7 @@
 //   channels update [--check | --status] [--bg] [--json]   install the latest herdr-channels release; --check only looks,
 //                                             --status says what the last look found, looking again when it is old
 //   channels web [--port <n>] [--open]        the app in a browser on this computer (see "The web app" in the README)
+//   channels web --stop                       stops it, wherever it was started
 //   channels web --command <words> --store <dir> [--prompts <dir>] [--origin <url>]
 //                                             the same app over another command's store ("The web app on a server")
 //   channels capabilities --json              what this command can do, for the herdr mod (FEATURES)
@@ -95,7 +96,7 @@ import { alive, cleanEnv, exited, findTranscript, installedClaude, promptDraft, 
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from './harness/index.mjs';
 import { FEED_WAIT, feedApproved, feedServer, inboxDir, jobHasFeed, messageState, pushWaiting, queueMessage, sessionsWaiting, waitingFor } from './feed.mjs';
 import { BackendError, loadBackend, otherMachines } from './backends/index.mjs';
-import { web, WEB } from './web.mjs';
+import { RESTART as WEB_RESTART, serveAgain, web, WEB } from './web.mjs';
 
 // Claude Code's own records, Remote Control's links and renaming a job are the Claude harness's
 // (bin/harness/claude.mjs); they are exported from here too, as they were before there were harnesses.
@@ -3532,7 +3533,7 @@ export function parseArgs(args) {
   const pos = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--json' || a === '--all' || a === '--once' || a === '--hook' || a === '--bg' || a === '--off' || a === '--on' || a === '--take' || a === '--open' || a === '--cloud' || a === '--auto' || a === '--check' || a === '--status' || a === '--empty' || a === '--none') opts[a.slice(2)] = true;
+    if (a === '--json' || a === '--all' || a === '--once' || a === '--hook' || a === '--bg' || a === '--off' || a === '--on' || a === '--take' || a === '--open' || a === '--cloud' || a === '--auto' || a === '--check' || a === '--status' || a === '--empty' || a === '--none' || a === '--stop') opts[a.slice(2)] = true;
     else if (a === '--no-remote-control') opts.noRemoteControl = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (VALUED.has(a) || REPEATED.has(a) || (a.includes('=') && (VALUED.has(a.split('=')[0]) || REPEATED.has(a.split('=')[0])))) {
@@ -3551,7 +3552,7 @@ export function parseArgs(args) {
 
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
 
 async function routineCommand({ dir, deps, pos, opts }) {
@@ -4055,7 +4056,7 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       return 0;
     }
     if (sub === 'web') {
-      if (pos.length) fail('channels web [--port <n>] [--open] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>]');
+      if (pos.length) fail('channels web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>]');
       const port = opts.port == null ? WEB.port : /^\d{2,5}$/.test(opts.port) ? Number(opts.port) : NaN;
       if (!Number.isInteger(port) || port < 1024 || port > 65535) fail(`A port is a number from 1024 to 65535 (got "${opts.port}").`);
       // The address it is reached at through a forward of the person's own (a tailnet's HTTPS name for this port).
@@ -4067,6 +4068,27 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
         try { u = new URL(opts.origin); } catch { /* below */ }
         if (!u || !/^https?:$/.test(u.protocol) || u.pathname !== '/' || u.search || u.username) fail(`--origin is the address the app is reached at, like https://server.example.ts.net:4780 (got "${opts.origin}").`);
         origins = [u.origin];
+      }
+      // The folder the app's own files go in: the store it shows.
+      const webStore = opts.command != null && opts.store ? resolve(opts.store) : dir;
+      const keepers = () => { try { return readdirSync(webStore).map((f) => /^web-keeper-(\d+)\.json$/.exec(f)).filter(Boolean).map((m) => ({ pid: Number(m[1]), file: join(webStore, m[0]) })); } catch { return []; } };
+      if (opts.stop) {
+        // Stops the app wherever it runs: one left running by an update has no terminal to press ctrl+c in.
+        const live = keepers().filter((k) => alive(k.pid));
+        for (const k of keepers()) if (!alive(k.pid)) rmSync(k.file, { force: true });
+        for (const k of live) { try { process.kill(k.pid, 'SIGTERM'); } catch { /* gone */ } }
+        console.log(live.length ? 'Stopped Channels in the browser. channels web starts it again.' : 'Channels in the browser isn\'t running.');
+        return 0;
+      }
+      // The command you start only keeps the server running: the server is this same command again, started anew
+      // whenever an update has put newer code under it (web() in bin/web.mjs says why). It leaves a note of itself
+      // in the store, which is how install.mjs tells it from a server started by a version that didn't do this.
+      if (!process.env.CHANNELS_WEB_SERVE && deps.keepWeb !== false) {
+        const note = join(webStore, `web-keeper-${process.pid}.json`);
+        try { mkdirSync(webStore, { recursive: true }); writeFileSync(note, `${JSON.stringify({ pid: process.pid, port, at: new Date().toISOString() })}\n`); } catch { /* it runs all the same */ }
+        try {
+          return await serveAgain({ log: (m) => console.error(m), start: (again) => spawn(process.execPath, process.argv.slice(1).filter((a) => !again || a !== '--open'), { stdio: 'inherit', env: { ...process.env, CHANNELS_WEB_SERVE: again ? 'again' : 'first' } }) });
+        } finally { rmSync(note, { force: true }); }
       }
       // Every change the page makes is this same command, run again with the store and projects folder this one uses.
       const self = process.env.CHANNELS_BIN ? [process.env.CHANNELS_BIN] : [process.execPath, fileURLToPath(import.meta.url)];
@@ -4091,12 +4113,15 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
         if (opts.prompts && !resolve(opts.prompts).endsWith('/prompts')) fail('--prompts is the folder the chats\' held prompts are kept in, named prompts.');
       } else if (opts.store != null || opts.prompts != null) fail('--store and --prompts go with --command.');
       try {
-        return await web({ dir: store, origins, ...more, ...(opts.listen ? { listen: opts.listen } : {}),
-          home: deps.home, port, open: Boolean(opts.open),
+        const code = await web({ dir: store, origins, ...more, ...(opts.listen ? { listen: opts.listen } : {}),
+          home: deps.home, port, open: Boolean(opts.open), again: process.env.CHANNELS_WEB_SERVE === 'again', version: opts.command != null ? null : readBuild(dir)?.version ?? null,
           run,
           hc: (args) => deps.run(deps.hc, args, { timeout: 50_000 }),
           opener: (url) => { deps.run(deps.open, [url]).catch(() => {}); },
         });
+        // Ending to be started again mustn't wait on anything still open (a command the page asked for).
+        if (code === WEB_RESTART) setTimeout(() => process.exit(code), 1000).unref();
+        return code;
       } catch (err) {
         if (err?.code === 'EADDRINUSE') fail(`Port ${port} is taken: Channels may already be open at http://localhost:${port}. Use --port for another.`);
         throw err;
