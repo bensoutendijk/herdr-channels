@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.28.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.27.0...v2.28.0) (2026-12-03)
+
+### Features
+
+* Channel chats move off their terminals by themselves, each as soon as it is free ([#125](https://github.com/bensoutendijk/herdr-channels/issues/125)) ([297cf49](https://github.com/bensoutendijk/herdr-channels/commit/297cf49fa1366ef015863b1919289cc40e8b8913))
+
 ## [2.27.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.26.1...v2.27.0) (2026-12-03)
 
 ### Features
