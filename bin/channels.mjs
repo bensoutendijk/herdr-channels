@@ -2859,7 +2859,9 @@ export async function tick({ dir, deps, now = Date.now(), ensure = ensureChat })
     // through an earlier failure.
     for (const c of readStore(dir).channels) {
       if (c.archived_at || !c.queue.length) continue;
-      if (hosted.isHosted(c)) {
+      let onHost = hosted.isHosted(c);
+      try { onHost = onHost || (await chatOnHost({ dir, deps, channel: c.name })); } catch (err) { tickLog(dir, `couldn't put #${c.name}'s chat on the session host: ${err.message}`); }
+      if (onHost) {
         // `channels attend`, beside the session host, hands it the runs.
         if (!(await hostClient(dir).running())) {
           errors++;
@@ -2951,7 +2953,7 @@ export async function deliverQueue({ dir, channel, deliver }) {
 async function runRoutine({ dir, deps, channel, name, by = null, now = Date.now(), ensure = ensureChat }) {
   const entry = updateStore(dir, (store) => R.runNow(channelOf(store, channel), name, { now, by, ...WORDS }));
   try {
-    if (hosted.isHosted(channelOf(readStore(dir), channel))) {
+    if (await chatOnHost({ dir, deps, channel })) {
       if (!(await hostClient(dir).running())) fail(hosted.NO_HOST);
       return { hosted: true, run: entry.id };
     }
@@ -3760,6 +3762,23 @@ function printList(out, all) {
   }
 }
 
+// Whether this app already answers on that port of this computer.
+async function webAt(port) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/api/version`, { headers: { host: `localhost:${port}` }, signal: AbortSignal.timeout(2000) });
+    const j = await r.json();
+    return r.ok && typeof j?.since === 'string' && 'page' in j;
+  } catch { return false; }
+}
+
+// A channel's chat on the session host, when the host can have it: one with no chat yet, or whose chat has no process.
+async function chatOnHost({ dir, deps, channel }) {
+  const c = channelOf(readStore(dir), channel);
+  if (hosted.isHosted(c)) return true;
+  if (chatRunning(dir, c.id) || c.chat?.keep === 'terminal' || chatHarnessOf(c) !== DEFAULT_HARNESS) return false;
+  return (await hosted.moveChat({ dir, deps, name: channel })).hosted;
+}
+
 export async function channels(args, { deps: base = defaultDeps(), dir = channelsDir(base.home) } = {}) {
   // What the session host says of each session it runs, for whoever looks at a task (bin/harness/claude.mjs).
   const deps = { ...base, hosted: base.hosted ?? (() => readJournal(dir).sessions) };
@@ -4204,6 +4223,15 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
         console.log(live.length ? 'Stopped Channels in the browser. channels web starts it again.' : 'Channels in the browser isn\'t running.');
         return 0;
       }
+      // Open already (the installer keeps it running): say where, rather than fail on a taken port.
+      if (!process.env.CHANNELS_WEB_SERVE && !process.env.CHANNELS_WEB_SERVICE && opts.command == null && deps.keepWeb !== false && (await webAt(port))) {
+        console.log(`Channels is open at http://localhost:${port}`);
+        if (opts.open) await deps.run(deps.open, [`http://localhost:${port}`]).catch(() => {});
+        return 0;
+      }
+      // The service meeting a `channels web` you started while it was stopped waits for that one to end, rather
+      // than fail on the taken port and be started again over and over.
+      if (process.env.CHANNELS_WEB_SERVICE && !process.env.CHANNELS_WEB_SERVE) while (await webAt(port)) await deps.sleep(10_000);
       // The command you start only keeps the server running: the server is this same command again, started anew
       // whenever an update has put newer code under it (web() in bin/web.mjs says why). It leaves a note of itself
       // in the store, which is how install.mjs tells it from a server started by a version that didn't do this.

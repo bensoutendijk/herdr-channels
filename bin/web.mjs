@@ -753,7 +753,7 @@ export function chatAnswer(record, data) {
 // `ask(cwd, wants)` asks a headless Claude Code started in `cwd` (bin/slash.mjs, askClaude); `chatCwd` is the folder
 // a chat runs in before it has said anything. `warm` keeps the list, and the open channels' chats, ready while no page
 // is open, so the first page to open waits for neither (what `channels web` runs with).
-export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, ask = null, chatCwd = null, warm = false, host = null }) {
+export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null }) {
   const can = (f) => !features || features.includes(f);
   // What a session has (its commands and models), by the folder it runs in: asked once, kept a minute, and asked
   // again behind what is shown.
@@ -896,7 +896,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   let tried = null; // { version, at }
   let updating = false;
   async function lookRelease() {
-    if (!selfUpdate || updating || !clients.size) return;
+    if (!selfUpdate || updating || !(clients.size || keepUpdating)) return;
     updating = true;
     try {
       const said = await run(['update', '--status', '--json']);
@@ -1204,8 +1204,10 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   function timers() {
     if (closed) return;
     if (host && !stopWatch && (clients.size || warm)) stopWatch = host.watch(hostEvent, { up: (is) => { if (hostUp === is) return; hostUp = is; if (!is) hosted.clear(); for (const id of hostedIds) hostChanged(id); hostChanged(); } });
-    if (clients.size && !releaseTimer) { releaseTimer = setInterval(lookRelease, WEB.updateMs); releaseTimer.unref?.(); lookRelease(); }
-    if (!clients.size && releaseTimer) { clearInterval(releaseTimer); releaseTimer = null; }
+    // One that is kept running (the installer's agent) installs releases with no page open.
+    const releases = clients.size || keepUpdating;
+    if (releases && !releaseTimer) { releaseTimer = setInterval(lookRelease, WEB.updateMs); releaseTimer.unref?.(); lookRelease(); }
+    if (!releases && releaseTimer) { clearInterval(releaseTimer); releaseTimer = null; }
     if (!listTimer && (clients.size || warm)) { listTimer = setInterval(() => { if (clients.size || Date.now() - listAt >= WEB.idleMs) lookList(); }, WEB.listMs); listTimer.unref?.(); }
     if (clients.size && !threadTimer) { threadTimer = setInterval(lookThreads, WEB.threadMs); threadTimer.unref?.(); }
     if (!clients.size && threadTimer) { clearInterval(threadTimer); threadTimer = null; }
@@ -1734,7 +1736,7 @@ export async function web({ dir = null, run, hc, home, port = WEB.port, open = f
   const running = { version: cloneVersion(CODE) ?? version, ...codeOf() };
   let restart = null;
   const asked = new Promise((done) => { restart = () => done(RESTART); });
-  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, warm: true, host: !features && dir ? hostClient(dir) : null, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir) });
+  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, warm: true, host: !features && dir ? hostClient(dir) : null, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir), keepUpdating: Boolean(process.env.CHANNELS_WEB_SERVICE) });
   await new Promise((done, fail) => { app.once('error', fail); app.listen(port, listen, done); });
   const at = `http://${listen === '127.0.0.1' ? 'localhost' : listen}:${port}`;
   const v = running.version ? ` ${running.version}` : '';
