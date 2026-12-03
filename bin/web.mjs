@@ -530,10 +530,11 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     scans.set(file, { sig, pubs });
     return pubs;
   };
-  // A channel's artifacts, newest first: each once, with the chat or task that last published it.
-  async function artifactsOf(name) {
+  // A channel's artifacts, newest first: each once, with the chat or task that last published it. Without a name,
+  // every channel's (the archived ones too: a page outlives the channel that made it).
+  async function artifactsOf(name = null) {
     const data = JSON.parse(listText ?? await list());
-    const ch = (data.channels ?? []).find((c) => c.name === name);
+    const ch = name === null ? { everything: true, all: true } : (data.channels ?? []).find((c) => c.name === name);
     if (!ch) return [];
     const from = new Map();
     const all = [];
@@ -546,7 +547,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       }
     };
     for (const c of ch.everything ? data.channels ?? [] : [ch]) {
-      if (c === ch || !c.everything) see(c.chat?.session_id, { kind: 'chat', channel: c.name });
+      if (ch.all || c === ch || !c.everything) see(c.chat?.session_id, { kind: 'chat', channel: c.name });
       if (!c.everything) for (const t of c.tasks ?? []) if (t.machine === data.machine && !t.superseded_by) see(t.session_id, { kind: 'task', channel: c.name, ref: t.id ?? `${t.machine}/${t.session_id}`, name: t.name || 'Task' });
     }
     const now = keepArtifacts(artDir, all);
@@ -695,7 +696,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       return r.code === 0 ? send(res, 200, r.out.trim()) : send(res, 502, { error: oneLine(r.err || r.out, 300) });
     }
     if (req.method === 'GET' && path === 'artifacts') {
-      const channel = url.searchParams.get('channel') ?? '';
+      const channel = url.searchParams.get('channel');
+      if (channel === null) return send(res, 200, { artifacts: await artifactsOf() });
       if (!NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
       return send(res, 200, { channel, artifacts: await artifactsOf(channel) });
     }

@@ -783,13 +783,13 @@ channels web --port 5000
   the sound leaves the computer), and nothing is sent until you press Enter.
 
   <img src="docs/web-voice.png" width="720" alt="The message box of the #storefront chat while listening: a chip for a pasted image waiting to be sent, the words does the banner still overlap the cart button as they are heard, and under them moving bars, Listening, and Let go of Space to finish, esc throws it away. The microphone button is lit.">
-- **Getting around.** ⌘K (Ctrl K) opens a box to go to any channel or task by typing part of its
-  name; the ones that need you come first. ⌘. opens and closes the tasks, Escape in the message
+- **Getting around.** ⌘K (Ctrl K) opens a box to go to any channel, task or page by typing part
+  of its name; the ones that need you come first. ⌘. opens and closes the tasks, Escape in the message
   box stops what is running, and ⌘/ lists every key. When you have scrolled up, a button brings
   you back to the latest message and says when new ones have arrived. A block of code names its
   language and has a Copy button.
 
-  <img src="docs/web-switcher.png" width="720" alt="The web app with a box open over the #storefront chat: Go to a channel or task, and under it #storefront with 1 needs you, the task pickup window marked Needs you in #storefront, #ops, and the task Cart total counts quantity marked Ready for review. Its foot says arrows to move, Enter to open, Esc to close. Behind it, a message of the chat's shows a block of code headed sh with a Copy button.">
+  <img src="docs/web-switcher.png" width="720" alt="The web app with a box open over the #storefront chat, the word run typed in it. Under it: the task Runbook for a stuck queue, marked Ready for review in #ops, and two pages, Runbook: the queue is stuck and Which server is running out of disk, each marked Page in #ops. Its foot says arrows to move, Enter to open, Esc to close.">
 - **Shell commands.** A message that opens with `!` is a shell command, as in Claude Code: `!git status`
   runs at once, without asking, in the folder the chat or task works in. The box turns to a
   monospace line and says so while you type. The command and what it printed show in the
@@ -808,20 +808,34 @@ channels web --port 5000
   <img src="docs/web-background-work.png" width="720" alt="The #storefront chat after its turn has ended. Above the message box a strip headed Still working in the background has three rows, each with a turning ring and how long it has run: the helper Hoodie pages, opened to show its three steps so far; the helper Tee pages; and the command Check the product pages, whose latest line says checked page 7 of 12.">
 
   <img src="docs/web-todo.png" width="720" alt="The #storefront chat with the strip above the message box showing a To do row, 1 of 4 done, Checking the tee pages, opened to the list: Check the hoodie pages ticked and struck through, Checking the tee pages with a turning ring, then Run the page check and Report still to do.">
+- **Pages: everything published, in one place.** **Pages** in the sidebar shows every page a chat or
+  task has published, in every channel (archived ones too), newest first and each drawn small, with
+  its channel, what made it and when. A dot marks one you haven't opened, or that was published
+  again since you did, and the sidebar's Pages row carries the dot while there is one. Narrow it to
+  one channel with the row at the top, or type to find a page by its name, its channel or the task
+  that made it. Click a page (or move with the arrow keys and press Enter) and it opens beside the
+  list; the arrows keep moving through the pages while it is open, and Escape closes it. The open
+  page's header names the chat or task it came from: click that to go there, with the page beside
+  the conversation. ⌘K finds a page by name from anywhere.
+
+  <img src="docs/web-pages.png" width="720" alt="Pages in the web app, selected in the sidebar with a dot beside it. At the top a box to find a page and a row to pick a channel: All 14, #storefront 6, #ops 4, #research 4. Under Today, five pages each drawn small with its name, its channel, what made it and how long ago: Search speed, week by week and Pricing page: three layouts, both in bold with a dot; Where checkout loses people, updated once; Cart badge: before and after; Deploys this month. Under Yesterday, two more.">
+
+  <img src="docs/web-pages-open.png" width="720" alt="Pages with one page open. On the left the pages as a narrow list, each a small picture with its name, channel and age, the first one outlined. On the right that page full size, Search speed, week by week, a chart and three figures. Its header names the task it came from, Search is slow on big catalogs in #storefront, as a link, with an arrow to claude.ai and a close button.">
 - **Pages a chat or task publishes (Claude artifacts).** When a chat or a task publishes a page with
   Claude Code's Artifact tool, the page shows in the conversation as a card, already drawn, once for
   each artifact and where it was last published. Click the card, a link to it in a message, or its row
-  under the pages button at the top of the channel (it appears once the channel has one), and the page
+  under the pages button at the top of the channel (it appears once the channel has one; its last
+  row, **All pages**, opens Pages on that channel), and the page
   opens beside the conversation: beside the chat for the chat's page, and in the chat's place for a
   task's, with the task still beside it. A page published while you are in the chat opens by itself
   when nothing else is open there, and an open page redraws when it is published again. Escape, or
   the ✕, closes it; the arrow opens it on claude.ai, where it is shared and commented on.
 
-  <img src="docs/web-artifact.png" width="720" alt="The #storefront chat in the web app, with a page open beside it: Checkout drop-off, one page, with three tiles (41% checkout conversion, 33 lost before shipping, $58 average order) and a bar for each step. Its header has the page's name, an arrow to open it on claude.ai and a close button. In the chat, under a line Wrote 2 files, a card shows the same page small, outlined because it is open, named Checkout drop-off, one page.">
+  <img src="docs/web-artifact.png" width="720" alt="The #storefront chat in the web app, with a page open beside it: Pricing page: three layouts, three plans at $9, $29 and $79 a month. Its header has the page's name, an arrow to open it on claude.ai and a close button. In the chat, under a line Wrote 2 files, a card shows the same page small, outlined because it is open, named Pricing page: three layouts.">
 
-  <img src="docs/web-artifact-task.png" width="720" alt="A task named Cart badge: before and after open in the web app, Ready for review. In the chat's place is the page it published, Cart badge: before and after, three paragraphs and a table headed Before and After. In the task, under a line Wrote 2 files, used 3 tools, a card shows the page small, then a message saying it is published with a link to claude.ai.">
+  <img src="docs/web-artifact-task.png" width="720" alt="A task named Cart badge shows the wrong count open in the web app, Ready for review. In the chat's place is the page it published, Cart badge: before and after, two paragraphs and a table headed Before and After. In the task, under its brief and a line Wrote 2 files, a card shows the page small, then a message saying it is published with a link to claude.ai.">
 
-  <img src="docs/web-artifact-list.png" width="720" alt="The #storefront chat with the pages button at the top pressed and its list open, Pages in #storefront: Cart badge: before and after, from the task of that name; Checkout drop-off, one page, from the chat; and Where checkout loses people, from the chat, marked opens on claude.ai with an arrow. In the chat below, the card of Checkout drop-off, one page shows the page small, and a later message links a task's page.">
+  <img src="docs/web-artifact-list.png" width="720" alt="The #storefront chat with the pages button at the top pressed and its list open, Pages in #storefront: six pages, each with the chat or task that made it and how long ago, from Search speed, week by week (the task Search is slow on big catalogs, 4m) to Shipping cost calculator (2d), and under a line, All pages. In the chat below, the card of Pricing page: three layouts shows the page small.">
 
   claude.ai doesn't let another site show its pages in a frame, so the app draws the page itself
   from the file the session published (it keeps a copy in the store's `artifacts` folder when it

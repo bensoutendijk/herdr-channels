@@ -19,7 +19,8 @@ const S = {
   data: null, // the store's list
   threads: new Map(), // session id → { items, working, model, … }
   reads: new Map(), // task ref → { key, summary } (`channels read`, for a held prompt's options)
-  route: { channel: null, pane: null, task: null, m: null, art: null },
+  route: { channel: null, pane: null, task: null, m: null, art: null, pages: false, inn: null },
+  pg: { list: [], loaded: false, q: '', sel: null, keys: false, seen: null, cards: new Map() }, // Pages: every channel's, what is typed to find one, the one the arrows are on
   arts: { channel: null, list: [] }, // the pages published in the channel shown
   artSeen: new Set(), // publishes already seen, so one that arrives while you watch can open by itself
   open: new Set(), // folded steps opened
@@ -89,7 +90,8 @@ function readRoute() {
   const m = /^\/c\/([^/]+)\/?$/.exec(u.pathname);
   const channel = u.pathname === '/everything' ? EVERYTHING : m ? decodeURIComponent(m[1]) : null;
   const task = u.searchParams.get('task');
-  return { channel, pane: u.searchParams.get('pane') === 'tasks' || task ? 'tasks' : null, task, m: u.searchParams.get('m'), art: u.searchParams.get('art') };
+  const pages = u.pathname === '/pages';
+  return { channel, pane: !pages && (u.searchParams.get('pane') === 'tasks' || task) ? 'tasks' : null, task: pages ? null : task, m: u.searchParams.get('m'), art: u.searchParams.get('art'), pages, inn: pages ? u.searchParams.get('in') : null };
 }
 function go(to, { replace = false } = {}) {
   const url = typeof to === 'string' ? to : href(to);
@@ -101,7 +103,7 @@ function go(to, { replace = false } = {}) {
 // A task that moved keeps its link working: its address follows it to the channel it is in now.
 function settle() {
   const r = S.route;
-  if (!S.data) return;
+  if (!S.data || r.pages) return;
   if (!r.channel || !channelNamed(r.channel)) {
     const first = everything() ?? openChannels()[0];
     if (first && !r.channel) return go({ channel: first.name }, { replace: true });
@@ -217,7 +219,7 @@ function artOf(id) {
     const it = s ? S.threads.get(s)?.items.findLast((i) => i.t === 'artifact' && i.art === id) : null;
     if (it) return it;
   }
-  return S.arts.list.find((a) => a.art === id) ?? null;
+  return S.arts.list.find((a) => a.art === id) ?? S.pg.list.find((a) => a.art === id) ?? null;
 }
 async function loadArts() {
   const c = current();
@@ -239,8 +241,153 @@ function sawArts(th, live) {
     const quiet = !S.route.pane && !S.route.art && !S.overlay && !S.layer && !S.lightbox && !S.menu;
     if (live && it.page && quiet && c?.chat?.session_id === th.session && Date.now() - Date.parse(it.at) < 60_000) go({ art: it.art, m: S.route.m });
   }
-  if (fresh && live) loadArts();
+  if (fresh && live) { loadArts(); loadPages(); }
 }
+
+// ---------- Pages: everything published, in every channel ----------
+// Which version of each page has been opened here, so one that is new or published again can say so. The first
+// time, everything already there counts as seen.
+const SEEN = 'pages:seen';
+const seenKey = (a) => `${a.v ?? a.at ?? ''}`;
+function seenMap() { try { return JSON.parse(localStorage.getItem(SEEN) ?? 'null'); } catch { return null; } }
+function markSeen(a) {
+  if (!a?.art) return;
+  const m = S.pg.seen ?? {};
+  if (m[a.art] === seenKey(a)) return;
+  m[a.art] = seenKey(a);
+  S.pg.seen = m;
+  try { localStorage.setItem(SEEN, JSON.stringify(m)); } catch { /* storage is full or off */ }
+}
+const isNew = (a) => Boolean(S.pg.seen) && S.pg.seen[a.art] !== seenKey(a);
+const pagesHref = ({ inn = S.route.pages ? S.route.inn : null, art = null } = {}) => { const q = new URLSearchParams(); if (inn) q.set('in', inn); if (art) q.set('art', art); const s = q.toString(); return `/pages${s ? `?${s}` : ''}`; };
+async function loadPages() {
+  const d = await fetch('/api/artifacts').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!d) return;
+  const list = d.artifacts ?? [];
+  if (!S.pg.seen) { S.pg.seen = seenMap(); if (!S.pg.seen) { S.pg.seen = {}; for (const a of list) S.pg.seen[a.art] = seenKey(a); try { localStorage.setItem(SEEN, JSON.stringify(S.pg.seen)); } catch { /* off */ } } }
+  const same = S.pg.loaded && JSON.stringify(list) === JSON.stringify(S.pg.list);
+  S.pg.list = list;
+  S.pg.loaded = true;
+  if (!same) render();
+}
+// Where a page came from, in words and as a place to go: its task while that still exists, else its channel's chat.
+const pageTask = (a) => (a.from?.kind === 'task' ? taskByRef(a.from.ref) : null);
+const pageFrom = (a) => (a.from?.kind === 'task' ? a.from.name || 'A task' : 'The chat');
+const pageHome = (a) => { const t = pageTask(a); return href({ channel: a.from?.channel, pane: t ? 'tasks' : null, task: t ? refOf(t) : null, art: a.page ? a.art : null }); };
+// The pages shown: the channel picked, and the words typed (in a page's name, its channel, or what made it).
+function pagesShown() {
+  const words = S.pg.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const inn = S.route.inn;
+  return S.pg.list.filter((a) => (!inn || a.from?.channel === inn) && words.every((w) => `${a.title} #${a.from?.channel ?? ''} ${pageFrom(a)}`.toLowerCase().includes(w)));
+}
+const dayGroup = (iso, now = new Date()) => {
+  const d = new Date(iso);
+  const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86_400_000);
+  return !Number.isFinite(days) ? 'Earlier' : days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : days < 7 ? 'This week' : 'Earlier';
+};
+const pageWhen = (iso) => { const d = new Date(iso); return Date.now() - d < 48 * 3_600_000 ? age(iso) : d.toLocaleDateString([], { month: 'short', day: 'numeric' }); };
+// The grid. Each page's card is made once and kept: only what changed in it is touched, so a page already drawn
+// small isn't drawn again because another was published, the minute turned, or the list was narrowed by typing.
+const PG_W = 1200;
+const PG_FEW = 8;
+function drawPages() {
+  const bd = $('#pg-bd');
+  const shown = new Set(pagesShown().map((a) => a.art));
+  const open = S.route.art;
+  const cards = S.pg.cards;
+  const want = [];
+  let group = null;
+  const groupsShown = new Set();
+  for (const a of S.pg.list) {
+    const g = dayGroup(a.at);
+    if (g !== group) { want.push(`g:${g}`); group = g; }
+    want.push(a.art);
+    if (shown.has(a.art)) groupsShown.add(g);
+    let el = cards.get(a.art);
+    if (!el) {
+      el = document.createElement('a');
+      el.className = 'pc';
+      el.dataset.art = a.art;
+      el.innerHTML = '<span class="pth"></span><span class="pmt"><b><i class="nd" hidden></i><span class="pt"></span></b><small><span class="pw"></span><span class="pa"></span></small></span>';
+      cards.set(a.art, el);
+    }
+    const th = el.firstChild;
+    if (a.page) {
+      let f = th.querySelector('iframe');
+      if (!f) { th.className = 'pth'; th.innerHTML = '<iframe sandbox="allow-scripts" loading="lazy" tabindex="-1" aria-hidden="true" scrolling="no" title=""></iframe>'; f = th.firstChild; }
+      if (f.getAttribute('src') !== artSrc(a)) f.setAttribute('src', artSrc(a));
+      el.setAttribute('href', pagesHref({ art: open === a.art ? null : a.art }));
+      el.dataset.nav = '';
+      el.removeAttribute('target');
+    } else {
+      if (!th.classList.contains('flat')) { th.className = 'pth flat'; th.innerHTML = `${ic('out', 22)}<span>Opens on claude.ai</span>`; }
+      el.setAttribute('href', a.url);
+      el.target = '_blank';
+      el.rel = 'noopener noreferrer';
+      delete el.dataset.nav;
+    }
+    const fresh = isNew(a);
+    el.classList.toggle('new', fresh);
+    el.classList.toggle('sel', open === a.art || (S.pg.keys && S.pg.sel === a.art));
+    el.hidden = !shown.has(a.art);
+    el.querySelector('.nd').hidden = !fresh;
+    el.querySelector('.pt').textContent = a.title;
+    const sub = `#${a.from?.channel ?? ''} · ${pageFrom(a)}${a.page ? timesWords(a.n) : ''}`;
+    const who = el.querySelector('.pw');
+    if (who.textContent !== sub) { who.textContent = sub; who.title = sub; }
+    const when = pageWhen(a.at);
+    if (el.querySelector('.pa').textContent !== when) el.querySelector('.pa').textContent = when;
+    el.setAttribute('aria-label', `${a.title}${fresh ? ', new' : ''}, from ${pageFrom(a)} in #${a.from?.channel ?? ''}`);
+  }
+  for (const [id, el] of cards) if (!want.includes(id)) { el.remove(); cards.delete(id); }
+  for (const h of [...bd.querySelectorAll('.pgrp')]) if (!want.includes(`g:${h.textContent}`)) h.remove();
+  // In order, moving nothing that is already in its place: a frame that moves is drawn again.
+  let at = bd.firstElementChild;
+  for (const key of want) {
+    let el = key.startsWith('g:') ? [...bd.querySelectorAll('.pgrp')].find((h) => h.textContent === key.slice(2)) : cards.get(key);
+    if (!el) { el = document.createElement('div'); el.className = 'pgrp'; el.textContent = key.slice(2); }
+    if (key.startsWith('g:')) el.hidden = shown.size <= PG_FEW || !groupsShown.has(key.slice(2));
+    if (el === at) at = at.nextElementSibling; else bd.insertBefore(el, at);
+  }
+  const none = $('#pg-none');
+  none.hidden = shown.size > 0 || !S.pg.loaded;
+  if (!none.hidden) {
+    const q = S.pg.q.trim();
+    put('pg-none', !S.pg.list.length ? `<div class="hero">${ic('pages', 30)}<h1>No pages yet</h1><p>When a chat or a task publishes a page (a report, a dashboard, a small tool), it shows up here. Ask one for a page to try it.</p></div>` : `<div class="hero"><p>${q ? `No page called “${esc(q)}”${S.route.inn ? ` in #${esc(S.route.inn)}` : ''}.` : `Nothing published in #${esc(S.route.inn ?? '')} yet.`}</p></div>`);
+  }
+  bd.hidden = shown.size === 0;
+  bd.classList.toggle('few', shown.size <= PG_FEW);
+  // Which channels have pages, to narrow to one. Not worth a row for a single channel.
+  const by = new Map();
+  for (const a of S.pg.list) by.set(a.from?.channel, (by.get(a.from?.channel) ?? 0) + 1);
+  const order = allChannels().map((c) => c.name).filter((n) => by.has(n));
+  const chip = (name, n, on) => `<a class="chip${on ? ' on' : ''}" href="${esc(pagesHref({ inn: name }))}" data-nav aria-current="${on}">${name ? `#${esc(name)}` : 'All'} <i>${n}</i></a>`;
+  put('pg-chips', order.length > 1 || S.route.inn ? `${chip(null, S.pg.list.length, !S.route.inn)}${order.map((n) => chip(n, by.get(n), S.route.inn === n)).join('')}` : '');
+  sizePages();
+  if (open || S.pg.keys) cards.get(open ?? S.pg.sel)?.scrollIntoView({ block: 'nearest' });
+}
+// A page drawn small is the page at full width, scaled to its card.
+function sizePages() {
+  const th = $('#pg-bd .pc:not([hidden]) .pth');
+  if (th?.clientWidth) $('#pg-bd').style.setProperty('--ps', `${th.clientWidth / PG_W}`);
+}
+// The arrow keys move through the pages shown; with one open, the one beside the list follows.
+function pagesMove(key) {
+  const list = pagesShown();
+  if (!list.length) return;
+  const cols = S.route.art ? 1 : getComputedStyle($('#pg-bd')).gridTemplateColumns.split(' ').length;
+  const cur = list.findIndex((a) => a.art === (S.route.art ?? S.pg.sel));
+  const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols }[key];
+  const to = cur < 0 ? 0 : Math.max(0, Math.min(list.length - 1, cur + step));
+  S.pg.sel = list[to].art;
+  S.pg.keys = true;
+  if (S.route.art && list[to].art !== S.route.art) go(pagesHref({ art: list[to].art }), { replace: true }); else render();
+}
+function pagesOpen() {
+  const a = pagesShown().find((x) => x.art === S.pg.sel) ?? pagesShown()[0];
+  if (a) S.pg.cards.get(a.art)?.click();
+}
+
 // A page that can't be drawn here opens on claude.ai in a window of its own beside this one, the same window each
 // time, so it sits where the pane would. (A click with a key held, or the middle button, is the browser's.)
 function sideWindow(url) {
@@ -265,11 +412,12 @@ function artCard(it, task) {
 }
 // The pane a page opens in: its name, a way to claude.ai (where it is shared and commented on), and the page.
 function artHead(a) {
-  const back = href({ pane: S.route.pane, task: S.route.task, m: S.route.m });
-  return `<span class="ai">${ic('file', 16)}</span><span class="ttl">${esc(a?.title || 'Page')}</span>${a?.behind ? '<span class="sub">A newer version is on claude.ai</span>' : ''}<span class="sp"></span>${a ? `<a class="ib" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open on claude.ai, to share or comment">${ic('out', 16)}</a>` : ''}<a class="ib" href="${esc(back)}" data-nav aria-label="Close the page">${ic('x', 16)}</a>`;
+  const back = S.route.pages ? pagesHref() : href({ pane: S.route.pane, task: S.route.task, m: S.route.m });
+  const from = S.route.pages && a?.from ? `<a class="from" href="${esc(pageHome(a))}" data-nav aria-label="Go to ${a.from.kind === 'task' ? 'the task' : 'the chat'} that made it">${ic('chat', 13)}<span>${esc(pageFrom(a))} · #${esc(a.from.channel ?? '')}</span></a>` : '';
+  return `<span class="ai">${ic('file', 16)}</span><span class="ttl">${esc(a?.title || 'Page')}</span>${from}${a?.behind ? '<span class="sub">A newer version is on claude.ai</span>' : ''}<span class="sp"></span>${a ? `<a class="ib" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open on claude.ai, to share or comment">${ic('out', 16)}</a>` : ''}<a class="ib" href="${esc(back)}" data-nav aria-label="Close the page">${ic('x', 16)}</a>`;
 }
 function artBody(a) {
-  if (!a) return `<div class="hero"><p>${S.data && S.arts.channel === current()?.name ? 'That page isn’t in this channel.' : 'Opening…'}</p></div>`;
+  if (!a) return `<div class="hero"><p>${S.route.pages ? (S.pg.loaded ? 'That page isn’t here any more.' : 'Opening…') : S.data && S.arts.channel === current()?.name ? 'That page isn’t in this channel.' : 'Opening…'}</p></div>`;
   if (!a.page) return `<div class="hero"><h1>${esc(a.title || 'This page')}</h1><p>It can’t be drawn here: it opens on claude.ai.</p><a class="btn pri" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">Open on claude.ai</a></div>`;
   return `<iframe src="${esc(artSrc(a))}" ${FRAME} title="${esc(a.title || 'Page')}"></iframe>`;
 }
@@ -283,7 +431,7 @@ function pagesPop() {
     const task = a.from?.kind === 'task' && taskByRef(a.from.ref) ? a.from.ref : null;
     return `<a class="mi arow${S.route.art === a.art ? ' sel' : ''}" role="menuitem" href="${esc(href({ pane: task ? 'tasks' : null, task, art: a.art }))}" data-nav>${inner}</a>`;
   };
-  return `<div class="pop apop" role="menu"><div class="pop-h">Pages in ${current()?.everything ? 'every channel' : `#${esc(current()?.name ?? '')}`}</div>${S.arts.list.map(row).join('')}</div>`;
+  return `<div class="pop apop" role="menu"><div class="pop-h">Pages in ${current()?.everything ? 'every channel' : `#${esc(current()?.name ?? '')}`}</div>${S.arts.list.map(row).join('')}<div class="sepr"></div><a class="mi arow" role="menuitem" href="${esc(current()?.everything ? '/pages' : pagesHref({ inn: current()?.name }))}" data-nav><span class="ai">${ic('pages', 15)}</span><span class="tt"><b>All pages</b></span></a></div>`;
 }
 
 // ---------- pieces ----------
@@ -438,8 +586,9 @@ function sideHtml() {
     return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}" title="${esc(c.everything ? 'Everything' : c.name)}" aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
   };
   const v = S.data?.updates?.build?.version;
+  const fresh = S.pg.list.filter(isNew).length;
   return `<div class="side-top"><span class="brand">Channels</span></div>
-${ev ? `<div class="nav">${row(ev)}</div>` : ''}
+<div class="nav">${ev ? row(ev) : ''}<a class="row${S.route.pages ? ' sel' : ''}" href="/pages" data-nav title="Pages" aria-label="Pages${fresh ? `, ${fresh} new` : ''}"><span class="chi">${ic('pages', 16)}</span><span class="nm">Pages</span>${fresh ? '<span class="nd"></span>' : ''}</a></div>
 <div class="sect">Channels</div>
 <div class="nav grow">${openChannels().map(row).join('')}
 <button class="row" data-act="new-channel" title="New channel" aria-label="New channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
@@ -651,10 +800,15 @@ function render() {
     if (there) { there.scrollIntoView({ block: 'center' }); S.mDone = S.route.m; S.mAt = Date.now(); }
   } else if (stick && !S.route.m) feed.scrollTop = feed.scrollHeight;
   // A page: beside the chat, or in the chat's place when it is a task's (the task stays beside it).
-  const art = S.route.art && c ? artOf(S.route.art) : null;
-  const artOn = Boolean(S.route.art && c);
+  const P = S.route.pages;
+  const art = S.route.art && (c || P) ? artOf(S.route.art) : null;
+  const artOn = Boolean(S.route.art && (c || P));
+  if (art && artOn) markSeen(art);
   $('#art').hidden = !artOn;
-  $('#main').hidden = artOn && Boolean(S.route.task);
+  $('#main').hidden = P || (artOn && Boolean(S.route.task));
+  $('#pgs').hidden = !P;
+  $('#pgs').classList.toggle('narrow', P && artOn);
+  if (P) drawPages();
   if (artOn) { put('art-hd', artHead(art)); put('art-bd', artBody(art)); } else { put('art-hd', ''); put('art-bd', ''); }
   if (stick && !S.route.m) feed.scrollTop = feed.scrollHeight; // the chat is narrower or wider now: still at its end
   const pan = $('#pan');
@@ -697,7 +851,7 @@ function render() {
   drawJump('tfeed', 'tcol', S.route.task ?? null);
   if (S.layer?.kind === 'switch') drawLayer();
   const total = allChannels().filter((x) => !x.archived_at).reduce((n, x) => n + needCount(x), 0);
-  document.title = `${total ? `(${total}) ` : ''}${c ? (c.everything ? 'Everything' : `#${c.name}`) : 'Channels'}`;
+  document.title = `${total ? `(${total}) ` : ''}${P ? 'Pages' : c ? (c.everything ? 'Everything' : `#${c.name}`) : 'Channels'}`;
 }
 
 // What follows a change of address: the right conversations, the draft of the channel now shown, the task seen.
@@ -721,6 +875,7 @@ function routed() {
   // The chat goes to its end (or to the linked message) when it is another chat or another message: opening the
   // tasks beside it, or a task, leaves it where the person was reading.
   if (c && S.arts.channel !== c.name) { S.arts = { channel: c.name, list: [] }; loadArts(); }
+  if (S.route.pages) { loadPages(); if (S.route.art) S.pg.sel = S.route.art; }
   const key = `${c?.id ?? ''}|${S.route.m ?? ''}`;
   const moved = key !== S.feedKey;
   S.feedKey = key;
@@ -1113,7 +1268,8 @@ function shellMode(ta) {
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = MAC ? '⌘' : 'Ctrl ';
 const KEYS = [
-  ['Go to a channel or task', `${MOD}K`],
+  ['Go to a channel, task or page', `${MOD}K`],
+  ['In Pages: move, open, find', 'arrows, Enter, type'],
   ['Send', 'Enter'],
   ['A new line', 'Shift Enter'],
   ['Run a shell command', '! at the start of a message'],
@@ -1131,8 +1287,9 @@ function places(q) {
   const all = [
     ...[everything(), ...openChannels()].filter(Boolean).map((c) => ({ kind: 'channel', name: c.everything ? 'Everything' : c.name, c, to: { channel: c.name }, rank: needCount(c) ? 0 : 2 })),
     ...everyTask().filter((t) => !t.dismissed && !t.superseded_by).map((t) => ({ kind: 'task', name: t.name || 'Task', t, to: { channel: t.channel, pane: 'tasks', task: refOf(t) }, rank: needs(t) ? 1 : 3 })),
+    ...(words.length ? S.pg.list : []).map((a) => ({ kind: 'page', name: a.title, a, to: pagesHref({ inn: null, art: a.art }), rank: 4 })),
   ];
-  const hit = (p) => { const hay = `${p.name} ${p.t ? `#${p.t.channel}` : ''}`.toLowerCase(); return words.every((w) => hay.includes(w)); };
+  const hit = (p) => { const hay = `${p.name} ${p.t ? `#${p.t.channel}` : p.a ? `#${p.a.from?.channel ?? ''} page` : ''}`.toLowerCase(); return words.every((w) => hay.includes(w)); };
   const starts = (p) => (words.length && p.name.toLowerCase().startsWith(words[0]) ? 0 : 1);
   return all.filter(hit).sort((a, b) => starts(a) - starts(b) || a.rank - b.rank).slice(0, 40);
 }
@@ -1147,10 +1304,10 @@ function drawLayer() {
   }
   const list = places(L.q);
   L.i = Math.max(0, Math.min(L.i, list.length - 1));
-  const row = (p, i) => `<button class="sw-row${i === L.i ? ' on' : ''}" role="option" aria-selected="${i === L.i}" data-act="layer-pick" data-i="${i}">${p.kind === 'channel' ? chi(p.c, 20) : ringOf(p.t)}<span class="n">${p.kind === 'channel' && !p.c.everything ? '#' : ''}${esc(p.name)}</span>${p.kind === 'task' ? `<span class="w"><span class="${stateClass(p.t)}">${stateWords(p.t)}</span> · #${esc(p.t.channel)}</span>` : needCount(p.c) ? `<span class="w need">${needCount(p.c)} need${needCount(p.c) === 1 ? 's' : ''} you</span>` : ''}</button>`;
+  const row = (p, i) => `<button class="sw-row${i === L.i ? ' on' : ''}" role="option" aria-selected="${i === L.i}" data-act="layer-pick" data-i="${i}">${p.kind === 'channel' ? chi(p.c, 20) : p.kind === 'page' ? `<span class="st" style="display:inline-flex;color:var(--acc-ink)">${ic('file', 16)}</span>` : ringOf(p.t)}<span class="n">${p.kind === 'channel' && !p.c.everything ? '#' : ''}${esc(p.name)}</span>${p.kind === 'task' ? `<span class="w"><span class="${stateClass(p.t)}">${stateWords(p.t)}</span> · #${esc(p.t.channel)}</span>` : p.kind === 'page' ? `<span class="w">Page · #${esc(p.a.from?.channel ?? '')}</span>` : needCount(p.c) ? `<span class="w need">${needCount(p.c)} need${needCount(p.c) === 1 ? 's' : ''} you</span>` : ''}</button>`;
   const had = el.querySelector('#sw-q');
   if (!had) {
-    el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg goto" role="dialog" aria-modal="true" aria-label="Go to a channel or task"><input id="sw-q" placeholder="Go to a channel or task…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="sw-list"><div class="sw-list" id="sw-list" role="listbox"></div><div class="kbd"><span>↑↓ to move</span><span>Enter to open</span><span>Esc to close</span></div></div></div>`;
+    el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg goto" role="dialog" aria-modal="true" aria-label="Go to a channel, task or page"><input id="sw-q" placeholder="Go to a channel, task or page…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="sw-list"><div class="sw-list" id="sw-list" role="listbox"></div><div class="kbd"><span>↑↓ to move</span><span>Enter to open</span><span>Esc to close</span></div></div></div>`;
     el.querySelector('#sw-q').focus();
   }
   el.querySelector('#sw-list').innerHTML = list.length ? list.map(row).join('') : `<div class="sw-none">Nothing called “${esc(L.q.trim())}”.</div>`;
@@ -1294,6 +1451,7 @@ function start() {
   $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
 <main class="main" id="main"><header class="hd" id="hd"></header><div id="conn"></div><div class="feed" id="feed"><div class="col" id="col"></div></div><div class="jump-at"><button class="jump" id="feed-jump" data-act="jump" data-feed="feed" hidden></button></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
 <div class="cmp-wrap" id="cmp">${boxHtml('say', 'Message', 'model', 'stop', 'stop')}</div></main>
+<main class="pgs" id="pgs" aria-label="Pages" hidden><div class="pgs-hd"><span class="ttl">Pages</span><label class="find">${ic('search', 14)}<input id="pg-q" placeholder="Find a page" aria-label="Find a page" autocomplete="off" spellcheck="false"></label></div><div class="pchips" id="pg-chips"></div><div class="pgs-sc"><div class="pgs-bd" id="pg-bd"></div><div id="pg-none" hidden></div></div></main>
 <section class="art" id="art" aria-label="Page" hidden><div class="art-hd" id="art-hd"></div><div class="art-bd" id="art-bd"></div></section>
 <aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
 <div id="over"></div><div id="layer"></div><div id="lightbox"></div><div id="menu"></div><div id="tipl" class="tipl" role="status" hidden></div>`;
@@ -1311,6 +1469,7 @@ function start() {
       const a = artOf(artId);
       const inTask = Boolean(link.closest('#pan')) && S.route.task;
       if (a?.page) { e.preventDefault(); go({ pane: inTask ? 'tasks' : null, task: inTask ? S.route.task : null, art: artId }); return; }
+      if (a) { markSeen(a); if (S.route.pages) render(); }
       if (sideWindow(link.href)) { e.preventDefault(); if (S.overlay?.kind === 'pages') { S.overlay = null; render(); } return; }
     }
     const nav = e.target.closest('[data-nav]');
@@ -1498,6 +1657,18 @@ function start() {
     }
     if (e.key === 'Escape' && e.target.matches?.('#say, #tsay') && !S.overlay && !S.menu && !S.voice && !S.lightbox && !$(`#${e.target.id === 'say' ? 'stop' : 'tstop'}`).hidden) { e.preventDefault(); $(`#${e.target.id === 'say' ? 'stop' : 'tstop'}`).click(); return; }
     if (S.voice && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); S.voice.cancel(); return; }
+    if (S.route.pages && !S.overlay && !S.menu && !S.layer && !S.lightbox && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const q = $('#pg-q');
+      const typing = e.target === q;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (typing && q.value) { q.value = ''; S.pg.q = ''; render(); } else if (typing) q.blur(); else if (S.route.art) go(pagesHref()); else if (S.pg.q) { q.value = ''; S.pg.q = ''; render(); }
+        return;
+      }
+      if (e.key === 'Enter' && (typing || e.target === document.body) && !e.isComposing) { e.preventDefault(); if (typing) q.blur(); pagesOpen(); return; }
+      if ((e.key === 'ArrowDown' && typing) || (/^Arrow/.test(e.key) && !e.target.matches?.('input, textarea'))) { e.preventDefault(); if (typing) q.blur(); pagesMove(e.key); return; }
+      if (!typing && (e.key === '/' || (e.key.length === 1 && e.key !== ' ' && e.target === document.body))) { if (e.key === '/') e.preventDefault(); q.focus(); return; }
+    }
     // Escape closes the page that is open, when nothing else is in the way and you aren't writing.
     if (e.key === 'Escape' && S.route.art && !S.overlay && !S.menu && !S.layer && !S.lightbox && !e.target.matches?.('textarea, input')) { e.preventDefault(); go({ pane: S.route.pane, task: S.route.task, m: S.route.m }); return; }
     if (e.code === 'Space' && spaceDown(e)) return;
@@ -1514,6 +1685,10 @@ function start() {
     // Typing with the keyboard nowhere goes to the message box.
     if (e.key.length === 1 && e.key !== ' ' && !e.metaKey && !e.ctrlKey && !e.altKey && e.target === document.body && !S.overlay && !S.lightbox) { const box = boxFor(null); if (boxOpen(box)) $(`#${box}`).focus(); }
   }, true);
+  $('#pg-q').addEventListener('input', (e) => { S.pg.q = e.target.value; S.pg.sel = null; drawPages(); });
+  new ResizeObserver(sizePages).observe($('#pg-bd'));
+  loadPages();
+  setInterval(() => { if (!document.hidden) loadPages(); }, 15_000); // a page some other channel's task published shows up, and marks the sidebar
   addEventListener('popstate', () => { S.route = readRoute(); S.overlay = null; routed(); });
   S.route = readRoute();
   connect();

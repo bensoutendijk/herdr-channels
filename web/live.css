@@ -82,6 +82,15 @@ a.fact.pr:hover{background:var(--hover)}
 .art-bd iframe{flex:1;width:100%;height:100%;border:0;background:#0f1115;color-scheme:dark}
 .main[hidden]+.art{border-left:0}
 .aprev iframe{position:absolute;left:0;top:0;width:250%;height:250%;border:0;transform:scale(.4);transform-origin:0 0;pointer-events:none;background:#0f1115;color-scheme:dark}
+.pth iframe{position:absolute;left:0;top:0;width:1200px;height:750px;border:0;transform:scale(var(--ps,.25));transform-origin:0 0;pointer-events:none;background:#0f1115;color-scheme:dark}
+.pc:hover{border-color:var(--mut)}.pc.sel:hover{border-color:var(--acc-ink)}
+.find input{flex:1;min-width:0;border:0;background:none;color:var(--tx);font:inherit;font-size:13.5px;outline:0}
+.find:focus-within{border-color:var(--acc-ink)}
+.pchips .chip:hover{color:var(--tx)}
+.art-hd .from:hover{background:var(--hover)}
+.pgs.narrow+.art{border-left:0}
+#pg-none{flex:1;display:flex}
+.row .nd{margin-left:auto}
 .acard:hover{border-color:var(--mut)}.acard.on:hover{border-color:var(--acc-ink)}
 .acard .ai{width:28px;height:28px}
 .pan .acard{width:100%;max-width:100%}
