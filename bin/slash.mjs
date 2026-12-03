@@ -40,17 +40,41 @@ export const WEB = {
   'workflow-launch-exec': { no: TERMINAL },
 };
 
+// What would swap or end the session under the app is never typed into it, whatever Claude Code says it has: a
+// channel's chat is one long conversation, and a task keeps its own. Each name (aliases too) with why.
+const CLEAR = '/clear isn’t used in channels: this is one long conversation. Start a task for something separate.';
+const SWAP = 'would switch this session to another conversation, and the app would lose it. Open channels and tasks from the sidebar.';
+const END = 'would end this session. Stop interrupts a turn; a task is closed with its tick.';
+const SIGN = 'is done in a terminal on the computer the session runs on, never from here.';
+const MOVE = 'would move this session out from under the app.';
+export const NEVER = {
+  clear: CLEAR, reset: CLEAR, new: CLEAR,
+  resume: `/resume ${SWAP}`, continue: `/continue ${SWAP}`, branch: `/branch ${SWAP}`, fork: `/fork ${SWAP}`, rewind: `/rewind ${SWAP}`, checkpoint: `/checkpoint ${SWAP}`, undo: `/undo ${SWAP}`, teleport: `/teleport ${SWAP}`, tp: `/tp ${SWAP}`,
+  exit: `/exit ${END}`, quit: `/quit ${END}`, stop: `/stop ${END}`, restart: `/restart ${END}`,
+  logout: `/logout ${SIGN}`, login: `/login ${SIGN}`,
+  background: `/background ${MOVE}`, bg: `/bg ${MOVE}`, desktop: `/desktop ${MOVE}`, app: `/app ${MOVE}`, cd: `/cd ${MOVE}`, tui: `/tui ${MOVE}`,
+};
+// Claude Code also quits on these words typed bare.
+const BYE = /^(exit|quit|:q!?|:wq!?)$/i;
+// Why `text` must not reach a session as it stands, or null. Looked at whatever else the message carries (files, more
+// lines), since Claude Code reads a leading "/name" as the command either way.
+export function refusal(text) {
+  const t = `${text ?? ''}`.trim();
+  if (BYE.test(t)) return `“${t}” typed on its own quits Claude Code, so it wasn’t sent. Say it in a few more words if you meant it as a message.`;
+  const name = /^\/([\w:-]+)(?=\s|$)/.exec(t)?.[1]?.toLowerCase();
+  return name && Object.hasOwn(NEVER, name) ? NEVER[name] : null;
+}
+
 // The commands a session has, from the `initialize` answer, as the page lists them:
 //   { name, aliases, about, hint, from, own, form?, arg? }
 // `own` marks the person's own (their skills and commands: user, project, plugin, synced), listed first; `from` says
-// which of those. Commands with no place here (WEB's `no`) are left out, and so is /clear unless `clear` is true
-// (only a channel's chat can start afresh, and only when its store can follow it to the new session).
-export function commandList(answer, { clear = false } = {}) {
+// which of those. Commands with no place here (WEB's `no`, and NEVER's) are left out.
+export function commandList(answer) {
   const out = [];
   for (const c of answer?.commands ?? []) {
     if (!c || typeof c.name !== 'string' || !/^[A-Za-z0-9][\w:.-]*$/.test(c.name)) continue;
     const web = WEB[c.name] ?? {};
-    if (web.no || (c.name === 'clear' && !clear)) continue;
+    if (web.no || Object.hasOwn(NEVER, c.name)) continue;
     const end = `${c.descriptionEnding ?? ''}`;
     let about = `${c.menuDescription ?? c.description ?? ''}`;
     if (end && about.endsWith(end)) about = about.slice(0, -end.length);

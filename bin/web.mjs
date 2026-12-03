@@ -23,7 +23,7 @@ import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
 import { readLive } from './harness/claude.mjs';
 
 import * as P from './prompts.mjs';
-import { commandList, modelList, pickModel, serverList, slashOf, typeSlash, usageList, WEB as SLASH } from './slash.mjs';
+import { commandList, modelList, pickModel, refusal, serverList, slashOf, typeSlash, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
 import { createCatalog } from './catalog.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
@@ -264,6 +264,7 @@ export function threadReader({ detail = false, side = false } = {}) {
   };
   const items = [];
   const calls = new Map(); // tool_use id → its step, for the result that follows
+  const plans = new Map(); // tool_use id → the plan it put up, until it is answered
   let title = '';
   let working = false;
   let model = null;
@@ -395,6 +396,8 @@ export function threadReader({ detail = false, side = false } = {}) {
         for (const b of results) {
           started(b, r.toolUseResult && typeof r.toolUseResult === 'object' ? r.toolUseResult : {}, at);
           const said = textOf(b.content) || (typeof b.content === 'string' ? b.content : '');
+          const plan = plans.get(b.tool_use_id);
+          if (plan) plan.state = b.is_error ? 'declined' : 'approved';
           const m = STARTED.exec(said.trim());
           if (m) push({ t: 'started', id: `${id}-s`, at, ref: m[1], channel: m[2] });
           const pub = tracker.result(b, r, { at, cwd });
@@ -429,6 +432,15 @@ export function threadReader({ detail = false, side = false } = {}) {
       said(raw, kind, id, at);
       continue;
     }
+    // A request that failed for good: Claude Code says why in the session's own place, and the turn is over (it writes
+    // no end for it, so without this the page would show "Working" for ever).
+    if (r.isApiErrorMessage) {
+      working = false;
+      counted();
+      const said = textOf(content).trim();
+      if (said) push({ t: 'error', id, at, kind: typeof r.error === 'string' ? r.error : null, text: oneLine(said, 600) });
+      continue;
+    }
     working = true; // the session is speaking or working: a turn is under way until its end is recorded
     counted();
     for (const [i, b] of (Array.isArray(content) ? content : []).entries()) {
@@ -440,6 +452,13 @@ export function threadReader({ detail = false, side = false } = {}) {
         }
         tracker.use(b);
         inputs.set(b.id, b);
+        // The plan a session asks to start on is something to read, not a step of its work.
+        if (b.name === 'ExitPlanMode' && typeof b.input?.plan === 'string' && b.input.plan.trim()) {
+          const plan = { t: 'plan', id: `${id}-${i}`, at, text: cutTo(b.input.plan.trim(), 40_000), state: 'asked' };
+          plans.set(b.id, plan);
+          push(plan);
+          continue;
+        }
         if (TODO_TOOLS.has(b.name)) { todoUse(b); continue; }
         const step = stepOf(b.name, b.input ?? {});
         if (detail) step.detail = stepDetail(b.name, b.input ?? {});
@@ -651,7 +670,7 @@ function words(v, max = 100_000) { const t = `${v ?? ''}`.trim(); if (!t) throw 
 // A chat's held prompt as the page draws it: a question's options, or what a permission is for.
 export function promptView(p) {
   return {
-    id: p.id, kind: p.kind, tool: p.tool, at: p.asked_at, lines: P.promptLines(p),
+    id: p.id, kind: p.kind, tool: p.tool, at: p.asked_at, lines: P.promptLines(p), ...(P.planOf(p) === null ? {} : { plan: P.planOf(p) }),
     questions: p.kind === 'question' ? p.input.questions.map((q) => ({ question: `${q.question ?? ''}`, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: `${o.label ?? ''}`, description: `${o.description ?? ''}` })) })) : [],
   };
 }
@@ -717,7 +736,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   }
   // A task with no terminal of its own takes its skills as words through its channel, and none of Claude Code's own
   // commands: those are only run by typing them.
-  const listFor = (s, a) => commandList(a, { clear: !s.task && can('chat-follow') }).filter((c) => s.how !== 'words' || c.own);
+  const listFor = (s, a) => commandList(a).filter((c) => s.how !== 'words' || c.own);
   const commandsOf = async (s) => (s.how === 'none' || !s.cwd ? null : Promise.resolve(whatIn(s.cwd)).then((a) => (a ? listFor(s, a) : null)));
   // Whether "/name args" can run in that session, before anything is typed: { error } when it can't.
   async function slashCheck(s, sl) {
@@ -727,7 +746,6 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const cmd = list.find((c) => c.name === sl.name || c.aliases.includes(sl.name));
     const what = s.task ? 'task' : 'chat';
     if (!cmd) {
-      if (sl.name === 'clear') return { error: s.task ? '/clear isn’t for a task: a task keeps its conversation. Start a new task instead.' : '/clear can’t be followed here yet: the chat would start afresh and this page would lose it.' };
       if (s.how === 'words') return { error: `/${sl.name} can’t run in this task from here: it has no terminal of its own, so only its skills can be sent to it.` };
       return { error: SLASH[sl.name]?.no ? `/${sl.name} ${SLASH[sl.name].no}.` : `/${sl.name} isn’t a command this ${what} can run from here.` };
     }
@@ -1223,6 +1241,9 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       return send(res, 200, { id, name, size, kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file' });
     }
     const data = await body(req);
+    // Before anything else is done with it: words that would swap or end the session are answered, never typed.
+    const never = path === 'chat-send' || path === 'task-send' ? refusal(data.text) : path === 'task-start' ? refusal(data.brief) : null;
+    if (never) return send(res, 422, { error: never });
     if (Array.isArray(data.files) && data.files.length) {
       if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
       // A task on another machine reads the file there: it is put on that machine first, under the same name.
@@ -1252,8 +1273,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const text = path === 'chat-send' ? words(data.text) : null;
       // A slash command: checked against what the chat has, then typed and seen through.
       const sl = text && !data.files?.length ? slashOf(text) : null;
-      let cleared = false;
-      if (sl) { const ok = await slashCheck(await sessionOf({ channel }), sl); if (ok.error) return send(res, 422, { error: ok.error }); cleared = (ok.cmd?.name ?? sl.name) === 'clear'; }
+      if (sl) { const ok = await slashCheck(await sessionOf({ channel }), sl); if (ok.error) return send(res, 422, { error: ok.error }); }
       const chat = await chatOf(channel);
       if (path === 'chat-open') return send(res, 200, { ok: true, started: Boolean(chat.started) });
       // Nothing was running, so there is nothing to stop (asking for the chat has started it, ready for next time).
@@ -1269,14 +1289,6 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
           if (!sl) return hc(['send', chat.address, '--', text]);
           const typed = await typeSlash(hc, chat.address, text);
           if (!typed.ok) return { code: 1, out: '', err: typed.why, plain: true };
-          // /clear starts a new session in the same Claude Code: the store follows the chat to it.
-          if (cleared) {
-            for (let i = 0; i < 16; i++) {
-              const f = await run(['chat', channel, '--follow', '--json']);
-              try { if (f.code !== 0 || JSON.parse(f.out.trim().split('\n').pop()).changed) break; } catch { break; }
-              await new Promise((done) => setTimeout(done, 500));
-            }
-          }
           return { code: 0, out: '', err: '' };
         });
         lines.set(chat.address, mine);

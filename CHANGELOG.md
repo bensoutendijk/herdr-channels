@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.24.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.24.0...v2.24.1) (2026-12-03)
+
+### Bug Fixes
+
+* In the web app, approving a plan works and shows the plan, an API error no longer spins forever, and /clear or exit never reach a session ([#117](https://github.com/bensoutendijk/herdr-channels/issues/117)) ([d12e7cf](https://github.com/bensoutendijk/herdr-channels/commit/d12e7cf13e5d6b4f3f1b652eedf93ac7d3b8a9e5))
+
 ## [2.24.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.23.0...v2.24.0) (2026-12-03)
 
 ### Features

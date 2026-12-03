@@ -648,6 +648,17 @@ function mineHtml(it, { cls = '', attrs = '', cap = '', bar = true } = {}) {
   return `<div class="msg me${cls}" ${attrs} data-kind="me">${quote ? `<div class="quote"><span class="bar"></span>${ic('reply', 12)}<span class="qt">${esc(quote)}</span></div>` : ''}${filesHtml(it.files)}${text ? `<div class="bub">${bubbles(text, (s) => s).map((b) => b.html).join('')}</div>` : ''}${cap}${bar ? ACTBAR : ''}</div>`;
 }
 
+// What to do about an error that ends a turn, where there is something to do.
+const ERROR_HINTS = {
+  authentication_failed: 'Signing in is done in a terminal on that computer: run claude there, then /login.',
+  oauth_org_not_allowed: 'Signing in is done in a terminal on that computer: run claude there, then /login.',
+  billing_error: 'The account’s plan or credit needs attention, on claude.ai.',
+  rate_limit: 'Type /usage to see the limits and when they reset.',
+};
+
+// A plan the session asks to start on, as the form above the message box: the plan whole, then yes or no.
+const planDock = (plan, who, yes, no) => `<div class="dock" role="group" aria-label="${who} asks to start on a plan"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('file', 16)}</span><span>${who} has a plan. Start on it?</span></div><div class="plan-bd dock-plan">${bubbles(plan, (s) => s).map((b) => b.html).join('')}</div><div class="btns"><button class="btn pri" ${yes}>Start on the plan</button><button class="btn" ${no}>Keep planning</button><span class="help" style="flex:1;text-align:right">Or say what to change below.</span></div></div>`;
+
 // A conversation's items as HTML. `chat` is the channel whose chat this is (null for a task's own view).
 function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const known = chat ? tasksFor(chat) : [];
@@ -703,6 +714,14 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       else out.push(`<div class="msg wide shout" ${mark}><div class="code"><div class="code-hd"><span>${it.name ? `/${esc(it.name)}` : 'Command'}</span><button class="code-cp" data-act="code-copy">Copy</button></div><pre>${esc(it.text)}</pre></div></div>`);
     } else if (it.t === 'info') {
       out.push(`<div class="notice" ${mark}><span>${esc(it.text)}</span></div>`);
+    } else if (it.t === 'error') {
+      const last = items.slice(0, idx).findLast((i) => i.t === 'me' || i.t === 'relay');
+      const hint = ERROR_HINTS[it.kind] ?? '';
+      out.push(`<div class="err" ${mark} role="alert"><b>${ic('shield', 14)}It stopped on an error</b><span>${esc(it.text)}</span>${hint ? `<span class="mut">${esc(hint)}</span>` : ''}${last?.text && idx === items.length - 1 ? `<button class="btn" data-act="retry" data-box="${task ? 'tsay' : 'say'}" data-text="${esc(last.text)}">Put my message back</button>` : ''}</div>`);
+    } else if (it.t === 'plan') {
+      const waiting = it.state === 'asked' && (chat ? chatPrompt(chat)?.plan : task && S.reads.get(refOf(task))?.summary?.prompt?.plan);
+      if (waiting && idx === items.length - 1) return; // it is in the form above the message box
+      out.push(`<div class="plan" ${mark}><div class="plan-hd">${ic('file', 13)}<span>Plan</span><span class="sp"></span><span class="mut">${it.state === 'approved' ? 'Approved' : it.state === 'declined' ? 'Not approved' : 'Not answered yet'}</span></div><div class="plan-bd">${bubbles(it.text, links).map((b) => b.html).join('')}</div></div>`);
     } else if (it.t === 'stopped') {
       out.push(`<div class="notice">${ic('stopc', 13)}<span>You stopped this</span></div>`);
     } else if (it.t === 'asked') {
@@ -815,6 +834,7 @@ function promptHtml(t, summary) {
   const p = summary?.prompt;
   if (!p || (!needs(t) && !S.data?.web)) return ''; // a store on a server may not say a task needs you: its held prompt does
   const ref = refOf(t);
+  if (p.plan) return planDock(p.plan, 'This task', `data-act="approve" data-ref="${esc(ref)}" data-decision="allow"`, `data-act="approve" data-ref="${esc(ref)}" data-decision="deny"`);
   if (p.kind !== 'question') {
     return `<div class="dock"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>It asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-act="approve" data-ref="${esc(ref)}" data-decision="allow">Allow once</button><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Deny</button></div></div>`;
   }
@@ -834,6 +854,7 @@ function promptHtml(t, summary) {
 function chatDockHtml(c) {
   const p = chatPrompt(c);
   if (!p) return '';
+  if (p.plan) return planDock(p.plan, 'The chat', `data-act="chat-allow" data-id="${esc(p.id)}"`, `data-act="chat-deny" data-id="${esc(p.id)}"`);
   if (p.kind !== 'question') {
     return `<div class="dock" role="group" aria-label="The chat asks to go ahead"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>The chat asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-act="chat-allow" data-id="${esc(p.id)}">Allow once</button><button class="btn" data-act="chat-deny" data-id="${esc(p.id)}">Deny</button><span class="help" style="flex:1;text-align:right">Or say what to do instead below.</span></div></div>`;
   }
@@ -1738,6 +1759,8 @@ const ACTS = {
   },
   'work-toggle': (el) => { S.workOpen[el.dataset.key] = !S.workOpen[el.dataset.key]; if (S.workOpen[el.dataset.key] && !el.dataset.key.endsWith(':todos')) { const sid = el.dataset.key.split(':')[0]; for (const k of Object.keys(S.workOpen)) if (k !== el.dataset.key && k.startsWith(`${sid}:`) && !k.endsWith(':todos')) S.workOpen[k] = false; } render(); pollWork(); },
   'code-copy': (el) => copy(el.closest('.code').querySelector('pre').textContent),
+  // A message that ended on an error goes back in its box, to be sent again.
+  retry: (el) => editAgain(el.dataset.box, quoted(el.dataset.text).text),
   'layer-close': (el, e) => { if (el.dataset.force != null || e.target === el) closeLayer(); },
   'layer-pick': (el) => pickPlace(Number(el.dataset.i)),
   switcher: () => openLayer('switch'),

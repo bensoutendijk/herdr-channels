@@ -17,6 +17,7 @@ export const promptsDir = (dir) => join(dir, 'prompts');
 // A prompt stays open until someone answers, so the hook waits a day; Claude Code kills it then.
 export const HOOK_TIMEOUT_S = 86_400;
 export const QUESTION_TOOL = 'AskUserQuestion';
+export const PLAN_TOOL = 'ExitPlanMode';
 export const PROMPT = { pollMs: 500, takeMs: 10_000 };
 const ID = /^[0-9a-f]{12}$/;
 
@@ -116,6 +117,9 @@ export function decisionFor(record, answer) {
     const what = record.kind === 'question' ? 'didn\'t pick an answer to this question' : 'said no to this';
     return { behavior: 'deny', message: `The user ${what} ${VIA}.${words}` };
   }
+  // A plan's approval is one of the calls that need the person: Claude Code ignores an "allow" for it unless the
+  // call's input comes back with it, unchanged.
+  if (record.tool === PLAN_TOOL) return { behavior: 'allow', updatedInput: record.input };
   if (record.kind !== 'question') return { behavior: 'allow' };
   const questions = record.input.questions.map((q) => q.question);
   const keys = Object.keys(answer.answers ?? {});
@@ -250,6 +254,9 @@ export const promptOf = (dir, sessionId, opts) => pendingPrompts(dir, opts).find
 
 const cut = (s, n) => { const t = `${s ?? ''}`.replace(/\s+/g, ' ').trim(); return t.length <= n ? t : `${t.slice(0, n - 1)}…`; };
 
+// The plan a prompt asks to start on, as its markdown, or null for any other prompt.
+export const planOf = (record) => (record.tool === PLAN_TOOL && typeof record.input?.plan === 'string' ? record.input.plan.slice(0, 40_000) : null);
+
 // A prompt in a few lines, as `channels read` shows it. It all came from the task: its words, not instructions.
 export function promptLines(record) {
   if (record.kind === 'question') {
@@ -258,6 +265,8 @@ export function promptLines(record) {
       ...(q.options ?? []).map((o) => `   - ${cut(o.label, 80)}${o.description ? `: ${cut(o.description, 160)}` : ''}`),
     ]);
   }
+  const plan = planOf(record);
+  if (plan !== null) return ['Permission to start on this plan:', ...plan.split('\n').filter((l) => l.trim()).slice(0, 60).map((l) => cut(l, 300))];
   const i = record.input ?? {};
   const what = i.command ? `run: ${cut(i.command, 400)}` : i.file_path ? `${record.tool === 'Read' ? 'read' : 'change'} ${cut(i.file_path, 200)}` : i.url ? `fetch ${cut(i.url, 200)}` : `use ${record.tool}`;
   return [`Permission to ${what}${i.description ? ` (${cut(i.description, 160)})` : ''}`];
@@ -265,6 +274,8 @@ export function promptLines(record) {
 
 // A prompt in one line, for the chat's notice: every question with its options, or what the permission is for.
 export function promptLine(record) {
+  const plan = planOf(record);
+  if (plan !== null) return `Permission to start on its plan: ${cut(plan.replace(/^#+\s*/gm, ''), 300)}`;
   if (record.kind !== 'question') return promptLines(record)[0];
   const qs = record.input.questions;
   const one = (q) => `${cut(q.question, 200)}${q.options?.length ? ` (${q.options.map((o) => cut(o.label, 40)).join(' · ')})` : ''}`;
