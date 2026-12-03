@@ -658,7 +658,7 @@ ${done.length ? `<button class="grp" data-act="resolved" style="background:none;
 
 function promptHtml(t, summary) {
   const p = summary?.prompt;
-  if (!needs(t) || !p) return '';
+  if (!p || (!needs(t) && !S.data?.web)) return ''; // a store on a server may not say a task needs you: its held prompt does
   const ref = refOf(t);
   if (p.kind !== 'question') {
     return `<div class="dock"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>It asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-act="approve" data-ref="${esc(ref)}" data-decision="allow">Allow once</button><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Deny</button></div></div>`;

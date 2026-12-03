@@ -888,6 +888,10 @@ server whose own `channels`-style command keeps the channels, runs the chats and
 several computers), the web app runs there too, beside the store, and your computers open it in a
 browser. Nothing is installed on them.
 
+<p align="center">
+  <img src="docs/web-server.png" width="720" alt="The web app opened from a server. At the foot of the channel list, a server icon, the server's name studio and the word connected. The #storefront chat is in the middle. Beside it a task named Search is slow on big catalogs is open, Ready for review, marked with a laptop icon and the name laptop: its folder shop and branch search-speed, its brief, a folded line Ran a command, edited a file, and its answer, with a box to message the task.">
+</p>
+
 ```sh
 # on the server, from a clone of this repository
 node bin/channels.mjs web --command "hub channels" --store ~/.local/state/hub/channels \
