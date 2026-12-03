@@ -128,6 +128,30 @@ export function hasArtifactTool(text) {
   return said;
 }
 
+// The same, from a transcript read a line at a time (bin/catalog.mjs): `line(text)` takes each line, and `has()`
+// answers as hasArtifactTool does for the lines taken so far. `from` carries on from an earlier reading's answer.
+export function artifactTool(from = { shape: null, late: false }) {
+  let shape = null; // the last "api-request-shape" line, kept unread until asked
+  let said = from.shape ?? null;
+  let late = Boolean(from.late);
+  return {
+    line(line) {
+      if (line.startsWith('{"type":"api-request-shape"')) { shape = line; return; }
+      if (late || !line.includes('"deferred_tools_delta"')) return;
+      const names = /"addedNames":\[([^\]]*)\]/.exec(line)?.[1] ?? '';
+      if (/"Artifact"|"mcp__[\w-]*artifacts?__publish/.test(names) || /"pendingMcpServers":\[[^\]]*artifact/.test(line)) late = true;
+    },
+    // { shape, late }: what to carry on from; `has` is the answer.
+    state() {
+      if (shape) {
+        try { const tools = JSON.parse(shape).shape?.tools; if (Array.isArray(tools) && tools.length) said = tools.some((t) => t?.name === 'Artifact' || MCP.test(`${t?.name ?? ''}`)); } catch { /* being written */ }
+        shape = null;
+      }
+      return { shape: said, late, has: said || late ? true : said };
+    },
+  };
+}
+
 // Every publish in a transcript, oldest first, and whether the session can publish at all: `off` is why its last
 // publish was refused ({ why, text, at }, as refusalOf gives it), and `can` is whether it has a tool to publish with
 // (true, false, or null when nothing says). Only lines that can hold a publish are parsed.

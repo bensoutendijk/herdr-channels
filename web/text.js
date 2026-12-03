@@ -285,3 +285,21 @@ export function dayLine(iso, now = new Date()) {
   if (days === 1) return `Yesterday ${time}`;
   return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
+
+// A conversation the page holds (`had`: a run of its items to its end, as of `v`), with what the server says it
+// gained since (`d`: items changed in place, items added at the end, the ids of items taken out, and the facts
+// beside them when those changed). Null when `d` doesn't follow from what is held: the page then asks for a run.
+export function gained(had, d) {
+  if (!had || had.missing || had.epoch !== d.epoch || had.v < d.since) return null;
+  const { items, added, gone, since, ...rest } = d;
+  // Older news than what is held (a run asked for since): only where the conversation runs is taken from it.
+  if (d.v < had.v) return { ...had, away: d.away, unreached: d.unreached, catching: d.catching };
+  const list = gone.length ? had.items.filter((i) => !gone.includes(i.id)) : had.items.slice();
+  if (items.length || added.length) {
+    const at = new Map(list.map((i, n) => [i.id, n]));
+    // A changed item this page doesn't hold is older than its run: it comes with the older items, if they are asked for.
+    for (const it of items) { const n = at.get(it.id); if (n != null) list[n] = it; }
+    for (const it of added) { const n = at.get(it.id); if (n != null) list[n] = it; else list.push(it); }
+  }
+  return { ...had, ...rest, items: list };
+}

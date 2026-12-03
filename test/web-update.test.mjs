@@ -54,7 +54,7 @@ async function events(at, t) {
       for await (const chunk of res.body) {
         buf += Buffer.from(chunk).toString('utf8');
         for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
-          const m = /^event: (\S+)\ndata: (.*)$/s.exec(buf.slice(0, i));
+          const m = /^event: (\S+)\n(?:id: \S*\n)?data: (.*)$/s.exec(buf.slice(0, i)); // a list comes with its mark
           buf = buf.slice(i + 2);
           if (m) { got.push({ name: m[1], data: JSON.parse(m[2]) }); for (const w of waits.splice(0)) w(); }
         }

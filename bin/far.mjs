@@ -69,9 +69,14 @@ export function createFar({ dir, run, features = [], log = () => {}, now = Date.
       const s = of(ref);
       if (s.busy) return s.busy;
       if (now() - s.at < (s.trouble ? Math.max(ms, FAR.restMs) : ms)) return Promise.resolve();
-      s.busy = pull(ref).then(() => { s.trouble = null; }, (err) => { s.trouble = err.message; log(`far ${ref}: ${err.message}`); }).finally(() => { s.at = now(); s.busy = null; });
+      s.busy = pull(ref).then(() => { s.trouble = null; s.ok = true; }, (err) => { s.trouble = err.message; log(`far ${ref}: ${err.message}`); }).finally(() => { s.at = now(); s.busy = null; });
       return s.busy;
     },
+    // Whether `sync` would ask the task's machine now, rather than answer at once.
+    due(ref, { ms = FAR.syncMs } = {}) { const s = of(ref); return !s.busy && now() - s.at >= (s.trouble ? Math.max(ms, FAR.restMs) : ms); },
+    // Whether the mirror has been brought up to date at least once since this started: until then it is the
+    // conversation as some earlier run left it.
+    synced: (ref) => Boolean(state.get(ref)?.ok),
     // Whether a task has changed since its mirror was last brought up to date for `stamp` (what the list says of it).
     stale(ref, stamp) { return of(ref).stamp !== stamp; },
     stamped(ref, stamp) { of(ref).stamp = stamp; },
