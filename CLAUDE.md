@@ -17,6 +17,18 @@ the `pr-title` check refuses one that isn't:
 A PR's own commits can be titled freely: only the squash commit (the PR title) reaches main. Merge
 with "Squash and merge" so it does.
 
+## The web app covers what the terminal does
+
+[docs/web-coverage.md](docs/web-coverage.md) lists every part of Claude Code's terminal and how much of it the web
+app does. Any task that changes the web app (`web/`, `bin/web.mjs` and what they call), or that follows a Claude
+Code release that adds or changes a terminal feature, checks its work against that list and updates it, rows and
+counts, in the same PR:
+
+- A feature is not done while its row says otherwise. Try it in a sandbox, in a chat and in a task, before changing
+  the row; say "not tried" where you couldn't.
+- Nothing a person can type or click may silently do nothing. If it can't work, the page says so in a line.
+- A new terminal feature gets a row, even when the app does nothing with it yet.
+
 ## Screenshots with a contribution
 
 Every contribution (a PR, or a commit to a branch meant for one) is checked for whether it should come
