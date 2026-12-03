@@ -151,6 +151,9 @@ test('the server shows a conversation\'s artifacts, lists a channel\'s, and serv
   const all = (await (await fetch(`${at}/api/artifacts?channel=storefront`)).json()).artifacts;
   assert.deepEqual(all.map((a) => [a.title, a.page, a.from.kind]).sort(), [['Shop mock', false, 'task'], ['Where checkout loses people', true, 'chat']]);
   assert.equal((await fetch(`${at}/api/artifacts?channel=..`)).status, 400);
+  // Every channel's, for the pages browser: each says which channel and which chat or task it is from.
+  const every = (await (await fetch(`${at}/api/artifacts`)).json()).artifacts;
+  assert.deepEqual(every.map((a) => [a.title, a.from.channel, a.from.kind, a.from.name ?? null]).sort(), [['Shop mock', 'storefront', 'task', 'Mock the shop'], ['Where checkout loses people', 'storefront', 'chat', null]]);
   // The page, as a frame with an origin of its own asks for it.
   const page = await fetch(`${at}/artifact/${ART}/?v=1`, { headers: { origin: 'null' } });
   assert.equal(page.status, 200);
