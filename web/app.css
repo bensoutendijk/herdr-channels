@@ -82,6 +82,25 @@ display:flex;height:100vh;min-height:600px;background:var(--bg);color:var(--tx);
 .me .more{align-self:flex-end}
 .fade{max-height:66px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 40%,transparent);mask-image:linear-gradient(#000 40%,transparent)}
 
+.acard{align-self:flex-start;width:420px;max-width:92%;display:flex;flex-direction:column;border:1px solid var(--line2);border-radius:14px;background:var(--card);overflow:hidden;color:inherit;text-align:left;padding:0;flex:none}
+.acard.on{border-color:var(--acc-ink);box-shadow:0 0 0 1px var(--acc-ink)}
+.aprev{height:196px;background:#0f1115;border-bottom:1px solid var(--line);position:relative;overflow:hidden;display:block}
+.ameta{display:flex;align-items:center;gap:10px;padding:10px 12px}
+.ai{width:30px;height:30px;border-radius:8px;background:var(--sel);display:grid;place-items:center;color:var(--acc-ink);flex:none}
+.ameta .tt,.arow .tt{display:flex;flex-direction:column;min-width:0;line-height:1.3;flex:1}
+.ameta b{font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ameta small,.arow small{color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ameta .go{color:var(--mut);display:inline-flex}
+.art{flex:1.3;min-width:0;display:flex;flex-direction:column;border-left:1px solid var(--line);background:var(--panel)}
+.art-hd{height:52px;flex:none;display:flex;align-items:center;gap:10px;padding:0 10px 0 14px;border-bottom:1px solid var(--line);box-sizing:border-box}
+.art-hd .ttl{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.art-hd .sub{font-size:12px;color:var(--mut);white-space:nowrap}
+.art-bd{flex:1;min-height:0;overflow:hidden;background:#0f1115;display:flex}
+.apop{right:52px;top:46px;width:340px;max-height:70vh;overflow-y:auto}
+.arow b{font-weight:500;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arow .ag{color:var(--mut);font-size:12px;display:inline-flex;gap:4px;align-items:center;flex:none}
+.arow.sel{background:var(--hover)}
+
 .st{flex:none}
 .st-w{animation:spin 2.4s linear infinite}
 .st-w circle{fill:none;stroke:var(--acc-ink);stroke-width:2;stroke-dasharray:3.2 3.1;stroke-linecap:round}

@@ -801,6 +801,29 @@ channels web --port 5000
   <img src="docs/web-background-work.png" width="720" alt="The #storefront chat after its turn has ended. Above the message box a strip headed Still working in the background has three rows, each with a turning ring and how long it has run: the helper Hoodie pages, opened to show its three steps so far; the helper Tee pages; and the command Check the product pages, whose latest line says checked page 7 of 12.">
 
   <img src="docs/web-todo.png" width="720" alt="The #storefront chat with the strip above the message box showing a To do row, 1 of 4 done, Checking the tee pages, opened to the list: Check the hoodie pages ticked and struck through, Checking the tee pages with a turning ring, then Run the page check and Report still to do.">
+- **Pages a chat or task publishes (Claude artifacts).** When a chat or a task publishes a page with
+  Claude Code's Artifact tool, the page shows in the conversation as a card, already drawn, once for
+  each artifact and where it was last published. Click the card, a link to it in a message, or its row
+  under the pages button at the top of the channel (it appears once the channel has one), and the page
+  opens beside the conversation: beside the chat for the chat's page, and in the chat's place for a
+  task's, with the task still beside it. A page published while you are in the chat opens by itself
+  when nothing else is open there, and an open page redraws when it is published again. Escape, or
+  the ✕, closes it; the arrow opens it on claude.ai, where it is shared and commented on.
+
+  <img src="docs/web-artifact.png" width="720" alt="The #storefront chat in the web app, with a page open beside it: Checkout drop-off, one page, with three tiles (41% checkout conversion, 33 lost before shipping, $58 average order) and a bar for each step. Its header has the page's name, an arrow to open it on claude.ai and a close button. In the chat, under a line Wrote 2 files, a card shows the same page small, outlined because it is open, named Checkout drop-off, one page.">
+
+  <img src="docs/web-artifact-task.png" width="720" alt="A task named Cart badge: before and after open in the web app, Ready for review. In the chat's place is the page it published, Cart badge: before and after, three paragraphs and a table headed Before and After. In the task, under a line Wrote 2 files, used 3 tools, a card shows the page small, then a message saying it is published with a link to claude.ai.">
+
+  <img src="docs/web-artifact-list.png" width="720" alt="The #storefront chat with the pages button at the top pressed and its list open, Pages in #storefront: Cart badge: before and after, from the task of that name; Checkout drop-off, one page, from the chat; and Where checkout loses people, from the chat, marked opens on claude.ai with an arrow. In the chat below, the card of Checkout drop-off, one page shows the page small, and a later message links a task's page.">
+
+  claude.ai doesn't let another site show its pages in a frame, so the app draws the page itself
+  from the file the session published (it keeps a copy in the store's `artifacts` folder when it
+  sees the publish). The copy runs in a frame that can do what claude.ai lets a page do (its own
+  scripts, the same libraries and fonts) and can't reach the app, the store or the network. Three
+  kinds can't be drawn that way and open on claude.ai instead, in a window beside the app: an
+  artifact made from a type (a dashboard, a design canvas, a slide deck, a document), a page that
+  uses claude.ai's own data or connectors, and a page whose file was gone before the app saw it.
+  Pages of tasks on another machine aren't shown.
 - **When it can't reach the computer.** If `channels web` stops or the computer sleeps, a bar under
   the channel's name says so and the page keeps trying; it clears by itself when the server is back.
   A message sent meanwhile isn't lost: it stays in the box, with a line saying nothing was sent.

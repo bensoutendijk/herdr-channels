@@ -7,6 +7,8 @@
 //   /c/<channel>?m=<message>                  …scrolled to one message
 //   /c/<channel>?pane=tasks                   …with its task list open
 //   /c/<channel>?pane=tasks&task=<task id>    …with one task open beside it
+//   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
+//   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { ic, st } from './icons.js';
 import { age, blockHtml, blocksOf, dayLine, esc, linker, promptOptions, quoted, quoteOf } from './text.js';
 import { joinWords, listen, WHY } from './voice.js';
@@ -17,7 +19,9 @@ const S = {
   data: null, // the store's list
   threads: new Map(), // session id → { items, working, model, … }
   reads: new Map(), // task ref → { key, summary } (`channels read`, for a held prompt's options)
-  route: { channel: null, pane: null, task: null, m: null },
+  route: { channel: null, pane: null, task: null, m: null, art: null },
+  arts: { channel: null, list: [] }, // the pages published in the channel shown
+  artSeen: new Set(), // publishes already seen, so one that arrives while you watch can open by itself
   open: new Set(), // folded steps opened
   details: new Map(), // folded steps id → its steps in full (asked for when opened)
   pending: new Map(), // channel id, or a task's ref → [{ text, at }] sent and not yet in the transcript
@@ -71,11 +75,12 @@ const machineIcon = (m) => (m === 'cloud' ? 'cloud' : m === S.data?.machine ? 'l
 
 // ---------- addresses ----------
 const pathOf = (name) => (name === EVERYTHING ? '/everything' : `/c/${encodeURIComponent(name)}`);
-function href({ channel = S.route.channel, pane = null, task = null, m = null } = {}) {
+function href({ channel = S.route.channel, pane = null, task = null, m = null, art = null } = {}) {
   const q = new URLSearchParams();
   if (m) q.set('m', m);
   if (pane || task) q.set('pane', 'tasks');
   if (task) q.set('task', task);
+  if (art) q.set('art', art);
   const s = q.toString();
   return `${pathOf(channel)}${s ? `?${s}` : ''}`;
 }
@@ -84,7 +89,7 @@ function readRoute() {
   const m = /^\/c\/([^/]+)\/?$/.exec(u.pathname);
   const channel = u.pathname === '/everything' ? EVERYTHING : m ? decodeURIComponent(m[1]) : null;
   const task = u.searchParams.get('task');
-  return { channel, pane: u.searchParams.get('pane') === 'tasks' || task ? 'tasks' : null, task, m: u.searchParams.get('m') };
+  return { channel, pane: u.searchParams.get('pane') === 'tasks' || task ? 'tasks' : null, task, m: u.searchParams.get('m'), art: u.searchParams.get('art') };
 }
 function go(to, { replace = false } = {}) {
   const url = typeof to === 'string' ? to : href(to);
@@ -155,7 +160,7 @@ function connect() {
     // The address is acted on once what it names is known: after a reload that is now, not at the first draw.
     if (routeKey() !== S.routedKey) routed(); else render();
   });
-  src.addEventListener('thread', (e) => { const t = JSON.parse(e.data); S.threads.set(t.session, t); settlePending(); render(); });
+  src.addEventListener('thread', (e) => { const t = JSON.parse(e.data); S.threads.set(t.session, t); settlePending(); sawArts(t, true); render(); });
   src.addEventListener('trouble', (e) => trouble(JSON.parse(e.data).text));
   src.onopen = () => { if (S.source === src && S.offline) { S.offline = false; render(); } };
   src.onerror = () => {
@@ -201,6 +206,84 @@ function waits(p, th, max) {
   const later = th.items.filter((i) => Date.parse(i.at) >= p.at - 5000);
   if (later.some((i) => (i.t === 'me' || i.t === 'relay') && i.text.trim() === p.text.trim())) return false;
   return th.working || !later.some((i) => i.t === 'ai' || i.t === 'steps' || i.t === 'stopped');
+}
+
+// ---------- artifacts: the pages a chat or task publishes ----------
+// A page by its artifact's id, from the conversations open or the channel's list.
+function artOf(id) {
+  const c = current();
+  const t = S.route.task ? taskByRef(S.route.task) : null;
+  for (const s of [t?.session_id, c?.chat?.session_id]) {
+    const it = s ? S.threads.get(s)?.items.findLast((i) => i.t === 'artifact' && i.art === id) : null;
+    if (it) return it;
+  }
+  return S.arts.list.find((a) => a.art === id) ?? null;
+}
+async function loadArts() {
+  const c = current();
+  if (!c) return;
+  const d = await fetch(`/api/artifacts?channel=${encodeURIComponent(c.name)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (d && current()?.name === d.channel) { S.arts = { channel: d.channel, list: d.artifacts ?? [] }; render(); }
+}
+// What a conversation has published. A page published while you watch the chat opens beside it by itself, when
+// nothing else is open there; the channel's list is read again for anything new.
+function sawArts(th, live) {
+  let fresh = false;
+  for (const it of th.items ?? []) {
+    if (it.t !== 'artifact') continue;
+    const key = `${it.art}:${it.call}`;
+    if (S.artSeen.has(key)) continue;
+    S.artSeen.add(key);
+    fresh = true;
+    const c = current();
+    const quiet = !S.route.pane && !S.route.art && !S.overlay && !S.layer && !S.lightbox && !S.menu;
+    if (live && it.page && quiet && c?.chat?.session_id === th.session && Date.now() - Date.parse(it.at) < 60_000) go({ art: it.art, m: S.route.m });
+  }
+  if (fresh && live) loadArts();
+}
+// A page that can't be drawn here opens on claude.ai in a window of its own beside this one, the same window each
+// time, so it sits where the pane would. (A click with a key held, or the middle button, is the browser's.)
+function sideWindow(url) {
+  const w = Math.max(520, Math.round(screen.availWidth * 0.46));
+  const left = (screen.availLeft ?? 0) + screen.availWidth - w;
+  const win = window.open(url, 'channels-page', `popup,width=${w},height=${screen.availHeight},left=${left},top=${screen.availTop ?? 0}`);
+  win?.focus?.();
+  return Boolean(win);
+}
+const ARTLINK = /^https:\/\/claude\.ai\/(?:code\/)?artifact\/([A-Za-z0-9_-]{6,64})/;
+const timesWords = (n) => (n <= 1 ? '' : n === 2 ? ' · updated once' : n === 3 ? ' · updated twice' : ` · updated ${n - 1} times`);
+const FRAME = 'sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"';
+const artSrc = (a) => `/artifact/${encodeURIComponent(a.art)}/?v=${encodeURIComponent(a.v ?? '')}`;
+// A published page in a conversation: drawn small, and a click away from full size. One that can't be drawn here
+// is a link to claude.ai.
+function artCard(it, task) {
+  const on = S.route.art === it.art;
+  const meta = (sub, tail) => `<span class="ameta"><span class="ai">${ic('file', 16)}</span><span class="tt"><b>${esc(it.title || 'Untitled page')}</b><small>${sub}</small></span><span class="go">${ic(tail, 15)}</span></span>`;
+  if (!it.page) return `<a class="acard flat" id="m-${esc(it.id)}" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(it.title || 'the page')} on claude.ai">${meta('Opens on claude.ai', 'out')}</a>`;
+  const to = on ? href({ pane: task ? 'tasks' : null, task: task ? refOf(task) : null }) : href({ pane: task ? 'tasks' : null, task: task ? refOf(task) : null, art: it.art });
+  return `<a class="acard${on ? ' on' : ''}" id="m-${esc(it.id)}" href="${esc(to)}" data-nav aria-label="${on ? 'Close' : 'Open'} ${esc(it.title || 'the page')}"><span class="aprev"><iframe src="${esc(artSrc(it))}" sandbox="allow-scripts" loading="lazy" tabindex="-1" aria-hidden="true" scrolling="no" title=""></iframe></span>${meta(`Page${timesWords(it.n)}`, 'right')}</a>`;
+}
+// The pane a page opens in: its name, a way to claude.ai (where it is shared and commented on), and the page.
+function artHead(a) {
+  const back = href({ pane: S.route.pane, task: S.route.task, m: S.route.m });
+  return `<span class="ai">${ic('file', 16)}</span><span class="ttl">${esc(a?.title || 'Page')}</span>${a?.behind ? '<span class="sub">A newer version is on claude.ai</span>' : ''}<span class="sp"></span>${a ? `<a class="ib" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open on claude.ai, to share or comment">${ic('out', 16)}</a>` : ''}<a class="ib" href="${esc(back)}" data-nav aria-label="Close the page">${ic('x', 16)}</a>`;
+}
+function artBody(a) {
+  if (!a) return `<div class="hero"><p>${S.data && S.arts.channel === current()?.name ? 'That page isn’t in this channel.' : 'Opening…'}</p></div>`;
+  if (!a.page) return `<div class="hero"><h1>${esc(a.title || 'This page')}</h1><p>It can’t be drawn here: it opens on claude.ai.</p><a class="btn pri" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">Open on claude.ai</a></div>`;
+  return `<iframe src="${esc(artSrc(a))}" ${FRAME} title="${esc(a.title || 'Page')}"></iframe>`;
+}
+// The channel's pages, from its header: each with who published it, newest first.
+function pagesPop() {
+  const row = (a) => {
+    const who = a.from?.kind === 'task' ? a.from.name : 'The chat';
+    const sub = `${esc(who)}${current()?.everything && a.from?.channel ? ` · #${esc(a.from.channel)}` : ''}${a.page ? '' : ' · opens on claude.ai'}`;
+    const inner = `<span class="ai">${ic('file', 15)}</span><span class="tt"><b>${esc(a.title)}</b><small>${sub}</small></span><span class="ag">${a.page ? esc(age(a.at)) : ic('out', 13)}</span>`;
+    if (!a.page) return `<a class="mi arow" role="menuitem" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+    const task = a.from?.kind === 'task' && taskByRef(a.from.ref) ? a.from.ref : null;
+    return `<a class="mi arow${S.route.art === a.art ? ' sel' : ''}" role="menuitem" href="${esc(href({ pane: task ? 'tasks' : null, task, art: a.art }))}" data-nav>${inner}</a>`;
+  };
+  return `<div class="pop apop" role="menu"><div class="pop-h">Pages in ${current()?.everything ? 'every channel' : `#${esc(current()?.name ?? '')}`}</div>${S.arts.list.map(row).join('')}</div>`;
 }
 
 // ---------- pieces ----------
@@ -307,6 +390,8 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'started' || it.t === 'notice') {
       const t = it.t === 'started' ? taskByRef(it.ref) : it.task ? taskByRef(it.task) : null;
       if (t) out.push(labelFor({ ...t, channel: t.channel }));
+    } else if (it.t === 'artifact') {
+      out.push(artCard(it, task));
     } else if (it.t === 'stopped') {
       out.push(`<div class="notice">${ic('stopc', 13)}<span>You stopped this</span></div>`);
     } else if (it.t === 'asked') {
@@ -370,6 +455,7 @@ function headHtml() {
   const on = S.route.pane === 'tasks';
   return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${c.everything ? '' : ic('down', 14)}</button>${c.archived_at ? '<span class="chip">Archived</span><button class="btn" data-act="restore" style="margin-left:8px">Restore</button>' : ''}
 <span class="sp"></span>
+${S.arts.channel === c.name && S.arts.list.length ? `<button class="ib${S.overlay?.kind === 'pages' ? ' on' : ''}" data-act="pages" aria-haspopup="menu" aria-label="Pages in this channel, ${S.arts.list.length}">${ic('pages', 17)}</button>${S.overlay?.kind === 'pages' ? pagesPop() : ''}` : ''}
 <a class="ib${on ? ' on' : ''}" href="${esc(href({ pane: on ? null : 'tasks' }))}" data-nav aria-label="Tasks${n ? `, ${n} need you` : ''}" style="position:relative;display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;color:inherit">${ic('panel', 17)}${n ? `<span class="badge" style="position:absolute;top:-2px;right:-4px">${n}</span>` : ''}</a>
 ${S.overlay?.kind === 'channel-menu' && !c.everything ? `<div class="pop" style="left:14px;top:46px;width:230px" role="menu"><button class="mi" data-act="edit-channel">${ic('gear', 15)}<span>Channel settings</span></button><button class="mi" data-act="copy-link">${ic('link', 15)}<span>Copy link</span></button>${c.archived_at ? '' : `<div class="sepr"></div><button class="mi" data-act="archive">${ic('archive', 15)}<span>Archive channel</span></button>`}</div>` : ''}`;
 }
@@ -559,6 +645,13 @@ function render() {
     const there = document.getElementById(`m-${S.route.m}`);
     if (there) { there.scrollIntoView({ block: 'center' }); S.mDone = S.route.m; S.mAt = Date.now(); }
   } else if (stick && !S.route.m) feed.scrollTop = feed.scrollHeight;
+  // A page: beside the chat, or in the chat's place when it is a task's (the task stays beside it).
+  const art = S.route.art && c ? artOf(S.route.art) : null;
+  const artOn = Boolean(S.route.art && c);
+  $('#art').hidden = !artOn;
+  $('#main').hidden = artOn && Boolean(S.route.task);
+  if (artOn) { put('art-hd', artHead(art)); put('art-bd', artBody(art)); } else { put('art-hd', ''); put('art-bd', ''); }
+  if (stick && !S.route.m) feed.scrollTop = feed.scrollHeight; // the chat is narrower or wider now: still at its end
   const pan = $('#pan');
   const open = S.route.pane === 'tasks' && Boolean(c);
   pan.hidden = !open;
@@ -619,9 +712,10 @@ function routed() {
   const tsay = $('#tsay');
   if (tsay.dataset.task !== (S.route.task ?? '')) { tsay.dataset.task = S.route.task ?? ''; tsay.value = S.route.task ? localStorage.getItem(`draft:t:${S.route.task}`) ?? '' : ''; grow(tsay); }
   if (t?.unread) post('task-seen', { ref: refOf(t) });
-  if (t && t.session_id && !S.threads.has(t.session_id)) fetch(`/api/thread?session=${t.session_id}`).then((r) => r.json()).then((d) => { if (d.session) { S.threads.set(d.session, d); render(); } }).catch(() => {});
+  if (t && t.session_id && !S.threads.has(t.session_id)) fetch(`/api/thread?session=${t.session_id}`).then((r) => r.json()).then((d) => { if (d.session) { S.threads.set(d.session, d); sawArts(d, false); render(); } }).catch(() => {});
   // The chat goes to its end (or to the linked message) when it is another chat or another message: opening the
   // tasks beside it, or a task, leaves it where the person was reading.
+  if (c && S.arts.channel !== c.name) { S.arts = { channel: c.name, list: [] }; loadArts(); }
   const key = `${c?.id ?? ''}|${S.route.m ?? ''}`;
   const moved = key !== S.feedKey;
   S.feedKey = key;
@@ -656,7 +750,7 @@ async function say(text, files = []) {
   if (held) { if (!(await post('chat-answer', held.kind === 'question' ? { id: held.id, said: words } : { id: held.id, decision: 'deny', said: words }))) back(); return; }
   const mine = { text: words, at: Date.now(), files };
   S.pending.set(c.id, [...(S.pending.get(c.id) ?? []), mine]);
-  if (S.route.m && current()?.id === c.id) go({ pane: S.route.pane, task: S.route.task }, { replace: true }); // back to following the chat
+  if (S.route.m && current()?.id === c.id) go({ pane: S.route.pane, task: S.route.task, art: S.route.art }, { replace: true }); // back to following the chat
   render();
   const f = $('#feed');
   f.scrollTop = f.scrollHeight;
@@ -685,7 +779,7 @@ async function tell(ref, text, files = []) {
 // ---------- what goes with a message: files, a reply, words spoken ----------
 // A message box's things are kept by what it writes to: a channel's chat, or a task.
 const keyOf = (box) => (box === 'say' ? (current() ? `c:${current().id}` : null) : S.route.task ? `t:${S.route.task}` : null);
-const boxOpen = (box) => { const w = $(`#${box}`)?.closest('.cmp-wrap'); return Boolean(w) && !w.hidden && !(box === 'tsay' && $('#pan').hidden); };
+const boxOpen = (box) => { const w = $(`#${box}`)?.closest('.cmp-wrap'); return Boolean(w) && !w.hidden && !(box === 'tsay' && $('#pan').hidden) && !(box === 'say' && $('#main').hidden); };
 const sizeWords = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 const fileUrl = (f) => f.url ?? (f.id ? `/api/file/${encodeURIComponent(f.id)}` : null);
 function note(box, text) { if (text) S.notes[box] = text; else delete S.notes[box]; render(); }
@@ -1012,7 +1106,7 @@ const KEYS = [
   ['Stop what is running', 'Esc in the message box'],
   ['Open or close the tasks', `${MOD}.`],
   ['The menu for a message, channel or task', 'right-click, or press and hold'],
-  ['Close a menu, dialog or picture', 'Esc'],
+  ['Close a menu, dialog, picture or page', 'Esc'],
   ['These keys', `${MOD}/`],
 ];
 // Everywhere there is to go, best match first: channels, then tasks that need you, then the rest.
@@ -1124,6 +1218,7 @@ const ACTS = {
   resolved: () => { S.resolvedOpen = !S.resolvedOpen; render(); },
   'new-channel': () => { S.overlay = { kind: 'new-channel' }; render(); $('#nc-name')?.focus(); },
   'channel-menu': () => { S.overlay = S.overlay?.kind === 'channel-menu' ? null : { kind: 'channel-menu' }; render(); },
+  pages: () => { S.overlay = S.overlay?.kind === 'pages' ? null : { kind: 'pages' }; render(); if (S.overlay) loadArts(); },
   // A click on the dimmed ground closes a dialog; a drag that began inside it and ended outside doesn't.
   'close-overlay': (el, e) => { if (el.dataset.force != null || (e.target === el && S.pressedGround)) { S.overlay = null; render(); } },
   'copy-link': async () => { await navigator.clipboard?.writeText(location.origin + pathOf(S.route.channel)).catch(() => {}); S.overlay = null; render(); },
@@ -1181,8 +1276,9 @@ const boxHtml = (box, label, model, stop, stopAct) => `<form class="cmp" data-fo
 
 function start() {
   $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
-<main class="main"><header class="hd" id="hd"></header><div id="conn"></div><div class="feed" id="feed"><div class="col" id="col"></div></div><div class="jump-at"><button class="jump" id="feed-jump" data-act="jump" data-feed="feed" hidden></button></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
+<main class="main" id="main"><header class="hd" id="hd"></header><div id="conn"></div><div class="feed" id="feed"><div class="col" id="col"></div></div><div class="jump-at"><button class="jump" id="feed-jump" data-act="jump" data-feed="feed" hidden></button></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
 <div class="cmp-wrap" id="cmp">${boxHtml('say', 'Message', 'model', 'stop', 'stop')}</div></main>
+<section class="art" id="art" aria-label="Page" hidden><div class="art-hd" id="art-hd"></div><div class="art-bd" id="art-bd"></div></section>
 <aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
 <div id="over"></div><div id="layer"></div><div id="lightbox"></div><div id="menu"></div><div id="tipl" class="tipl" role="status" hidden></div>`;
   const app = $('#app');
@@ -1191,16 +1287,26 @@ function start() {
     const item = e.target.closest('[data-menu]');
     if (item) { const it = S.menu?.items[Number(item.dataset.menu)]; closeMenu(); it?.run(); return; }
     if (closeMenu() && !e.target.closest('[data-act="msg-more"]')) return;
+    // A link to an artifact, wherever it is (its card, the channel's list, a message that names it): the page opens
+    // beside the conversation when it can be drawn here, else claude.ai opens in a window beside this one.
+    const link = e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey ? e.target.closest('a[href^="https://claude.ai/"]') : null;
+    const artId = link ? ARTLINK.exec(link.getAttribute('href'))?.[1] : null;
+    if (artId && !link.closest('.art')) {
+      const a = artOf(artId);
+      const inTask = Boolean(link.closest('#pan')) && S.route.task;
+      if (a?.page) { e.preventDefault(); go({ pane: inTask ? 'tasks' : null, task: inTask ? S.route.task : null, art: artId }); return; }
+      if (sideWindow(link.href)) { e.preventDefault(); if (S.overlay?.kind === 'pages') { S.overlay = null; render(); } return; }
+    }
     const nav = e.target.closest('[data-nav]');
     if (nav && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(nav.getAttribute('href')); return; }
     const el = e.target.closest('[data-act]');
     if (el && ACTS[el.dataset.act]) { if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault(); ACTS[el.dataset.act](el, e); return; }
-    if (S.overlay?.kind === 'channel-menu' || S.overlay?.kind === 'task-menu') { S.overlay = null; render(); }
+    if (S.overlay?.kind === 'channel-menu' || S.overlay?.kind === 'task-menu' || S.overlay?.kind === 'pages') { S.overlay = null; render(); }
   });
   app.addEventListener('mousedown', (e) => { S.pressedGround = Boolean(e.target.classList?.contains('scrim')); });
   // Reading back to the end of a chat opened at one message goes back to following it.
   $('#feed').addEventListener('scroll', () => {
-    if (S.route.m && S.mDone === S.route.m && nearBottom($('#feed')) && Date.now() - (S.mAt ?? 0) > 800) go({ pane: S.route.pane, task: S.route.task }, { replace: true });
+    if (S.route.m && S.mDone === S.route.m && nearBottom($('#feed')) && Date.now() - (S.mAt ?? 0) > 800) go({ pane: S.route.pane, task: S.route.task, art: S.route.art }, { replace: true });
   }, { passive: true });
   app.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1262,7 +1368,7 @@ function start() {
     // keyCode 229 is Safari's Enter that accepts an IME's suggestion: it is still composing.
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && e.target.matches?.('#say, #tsay')) { e.preventDefault(); e.target.form.requestSubmit(); }
     if (e.key === 'Escape' && S.overlay) {
-      const opener = S.overlay.kind === 'channel-menu' ? '.hd-title' : S.overlay.kind === 'task-menu' ? '[data-act="task-menu"]' : null;
+      const opener = S.overlay.kind === 'channel-menu' ? '.hd-title' : S.overlay.kind === 'task-menu' ? '[data-act="task-menu"]' : S.overlay.kind === 'pages' ? '[data-act="pages"]' : null;
       S.overlay = null;
       render();
       if (opener) $(opener)?.focus();
@@ -1376,6 +1482,8 @@ function start() {
     }
     if (e.key === 'Escape' && e.target.matches?.('#say, #tsay') && !S.overlay && !S.menu && !S.voice && !S.lightbox && !$(`#${e.target.id === 'say' ? 'stop' : 'tstop'}`).hidden) { e.preventDefault(); $(`#${e.target.id === 'say' ? 'stop' : 'tstop'}`).click(); return; }
     if (S.voice && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); S.voice.cancel(); return; }
+    // Escape closes the page that is open, when nothing else is in the way and you aren't writing.
+    if (e.key === 'Escape' && S.route.art && !S.overlay && !S.menu && !S.layer && !S.lightbox && !e.target.matches?.('textarea, input')) { e.preventDefault(); go({ pane: S.route.pane, task: S.route.task, m: S.route.m }); return; }
     if (e.code === 'Space' && spaceDown(e)) return;
     // Up in an empty box brings back the last thing you said there, to change and send again.
     if (e.key === 'ArrowUp' && e.target.matches?.('#say, #tsay') && !e.target.value) {
