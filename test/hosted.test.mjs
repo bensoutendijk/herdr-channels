@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { readStore, updateStore } from '../bin/channels.mjs';
-import { attendChat, messageId, moveChat, permissionModeOf, releaseChat, NO_HOST } from '../bin/hosted.mjs';
+import { LOCAL, readStore, updateStore } from '../bin/channels.mjs';
+import { attendChat, messageId, moveChat, moveIdle, permissionModeOf, releaseChat, NO_HOST } from '../bin/hosted.mjs';
 import { createApp, parseThread } from '../bin/web.mjs';
 
 const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
@@ -77,6 +77,24 @@ test('a chat moves to the host with what it needs to run, and back', async (t) =
   assert.deepEqual(await releaseChat({ dir, deps, name: 'storefront', client: host }), { released: true, session_id: id });
   assert.equal(channel().chat.runs_on, undefined);
   assert.equal(existsSync(lock), false, 'a terminal chat’s own listener can take the channel');
+});
+
+test('a terminal chat moves by itself once it is free, and one given back stays', async (t) => {
+  const { dir, deps, channel } = setup(t);
+  updateStore(dir, (s) => { s.channels[0].chat = { machine: LOCAL, session_id: SID, started_at: '2026-01-05T10:00:00.000Z' }; });
+  const said = [];
+  const host = fakeHost();
+  const tried = new Map();
+  await moveIdle({ dir, deps, client: host, tried, log: (m) => said.push(m), now: 1000 });
+  assert.equal(channel().chat.runs_on, 'host');
+  assert.deepEqual(said, ['#storefront: its chat moved here from its terminal']);
+
+  await releaseChat({ dir, deps, name: 'storefront', client: host });
+  await moveIdle({ dir, deps, client: host, tried, log: (m) => said.push(m), now: 999_000 });
+  assert.equal(channel().chat.runs_on, undefined, 'given back on purpose');
+  await moveChat({ dir, deps, name: 'storefront', client: host });
+  assert.equal(channel().chat.runs_on, 'host');
+  assert.equal(channel().chat.keep, undefined);
 });
 
 test('a hosted chat starts in the permission mode the person’s settings name', (t) => {

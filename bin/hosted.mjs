@@ -18,7 +18,7 @@ import { hostClient } from './host/client.mjs';
 import { killLeft } from './host/procs.mjs';
 import { readJournal, writeJournal } from './host/store.mjs';
 
-export const ATTEND = { specMs: 60_000, stopMs: 30_000 };
+export const ATTEND = { specMs: 60_000, stopMs: 30_000, moveMs: 30_000 };
 export const isHosted = (c) => c?.chat?.runs_on === 'host';
 export const NO_HOST = 'The session host isn’t running on this computer. Installing channels again (node install.mjs) starts it.';
 
@@ -90,6 +90,7 @@ export async function moveChat({ dir, deps, name, client = hostClient(dir) }) {
   updateStore(dir, (s) => {
     const x = s.channels.find((y) => y.id === c.id);
     x.chat = { ...(x.chat ?? { machine: LOCAL, session_id: id, started_at: new Date().toISOString() }), runs_on: 'host' };
+    delete x.chat.keep;
   });
   const back = (why) => {
     updateStore(dir, (s) => { const x = s.channels.find((y) => y.id === c.id); x.chat = was; });
@@ -122,7 +123,8 @@ export async function releaseChat({ dir, deps, name, force = false, client = hos
       writeJournal(dir, journal);
     }
   }
-  updateStore(dir, (s) => { const x = s.channels.find((y) => y.id === c.id); if (x?.chat) delete x.chat.runs_on; });
+  // Given back on purpose: it stays in its terminal until it is moved or messaged from the web app again.
+  updateStore(dir, (s) => { const x = s.channels.find((y) => y.id === c.id); if (x?.chat) { delete x.chat.runs_on; x.chat.keep = 'terminal'; } });
   // The helper's lock on the channel goes with it: the terminal chat's own listener gives up when it finds one held.
   rmSync(listenLock(dir, c.id), { force: true });
   return { released: true, session_id: id };
@@ -132,6 +134,23 @@ const listenLock = (dir, id) => join(dir, `listen-${id}.pid`);
 function dropOwnLock(dir, id) {
   const file = listenLock(dir, id);
   try { if (existsSync(file) && Number(readFileSync(file, 'utf8')) === process.pid) rmSync(file, { force: true }); } catch { /* gone */ }
+}
+
+// Every chat still in a terminal moves to the host as soon as it is free, with nothing to send it. `tried` keeps when
+// each was last looked at: a busy one is looked at again after ATTEND.moveMs.
+export async function moveIdle({ dir, deps, client, tried, log, now = Date.now() }) {
+  const waiting = readStore(dir).channels.filter((c) => !c.archived_at && c.chat && c.chat.machine === LOCAL && !isHosted(c)
+    && c.chat.keep !== 'terminal' && chatHarnessOf(c) === DEFAULT_HARNESS);
+  for (const c of waiting) {
+    if (now - (tried.get(c.id)?.at ?? -Infinity) < ATTEND.moveMs) continue;
+    let r;
+    try { r = await moveChat({ dir, deps, name: c.name, client }); } catch (err) { r = { hosted: false, why: err.message }; }
+    const why = r.hosted ? null : r.why;
+    // Said once, not every half minute.
+    if (r.hosted) log(`#${c.name}: its chat moved here from its terminal`);
+    else if (tried.get(c.id)?.why !== why) log(`#${c.name}: not moved yet: ${why}`);
+    tried.set(c.id, { at: now, why });
+  }
 }
 
 // `channels chat <name>` on a chat the host runs: it opens no second one. It waits, so that a terminal made for the
@@ -198,6 +217,7 @@ export async function attendChat({ dir, deps, channel: c, client, seen, log, now
 export async function attend({ dir, deps, client = hostClient(dir), once = false, log = (m) => console.error(m) }) {
   const build = readBuild(dir)?.id ?? null;
   const seen = new Map();
+  const tried = new Map();
   let over = false;
   const stop = () => { over = true; };
   for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.once(sig, stop);
@@ -207,11 +227,12 @@ export async function attend({ dir, deps, client = hostClient(dir), once = false
     try { channels = readStore(dir).channels.filter((c) => !c.archived_at && isHosted(c)); } catch (err) { log(err.message); }
     // A chat given back since the last look: its listener's lock is let go.
     for (const id of seen.keys()) if (!channels.some((c) => c.id === id)) { dropOwnLock(dir, id); seen.delete(id); }
-    if (channels.length && (await client.running())) {
+    if (await client.running()) {
+      try { await moveIdle({ dir, deps, client, tried, log }); } catch (err) { log(err.message); }
       for (const c of channels) {
         try { await attendChat({ dir, deps, channel: c, client, seen, log }); } catch (err) { log(`#${c.name}: ${err.message}`); }
       }
-      if (cloudOn()) probeAttachLater({ dir, deps })?.catch(() => {});
+      if (channels.length && cloudOn()) probeAttachLater({ dir, deps })?.catch(() => {});
     }
     if (once) break;
     await deps.sleep(LISTEN.pollMs);
