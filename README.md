@@ -1117,6 +1117,10 @@ the Herdr layout does: **Move to** needs `move-task`, **Restore** needs `restore
 task needs `task-terminal`. The chats, and the tasks that run on the server itself, read from the
 server's own files, exactly as on one computer.
 
+A command that lists `session-host` runs [the session host](#the-session-host) (`bin/host/main.mjs --dir <the --store folder>`)
+for the chats and tasks it marks `runs_on: "host"` in `list --json`. The page writes to those, stops them, switches their model
+and answers their prompts through the host; the command moves them there (`<command> host move`), never the page.
+
 A task on another of the store's machines (its `machine` in `list --json` isn't the server's) is
 read through the command, when it lists these features. Each is one command that prints one line
 of JSON (`bin/far.mjs`):

@@ -776,6 +776,9 @@ export function chatAnswer(record, data) {
 // is open, so the first page to open waits for neither (what `channels web` runs with).
 export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null }) {
   const can = (f) => !features || features.includes(f);
+  // This command's own store moves a chat to the host when it is written to. A store with its own command says
+  // itself which chats are hosted (runs_on): the page never moves one there.
+  const ownHost = !features;
   // What a session has (its commands and models), by the folder it runs in: asked once, kept a minute, and asked
   // again behind what is shown.
   const asked = new Map(); // cwd → { at, answer, going }
@@ -1284,6 +1287,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const c = (JSON.parse(await knowing((d) => (d.channels ?? []).some((x) => x.name === channel))).channels ?? []).find((x) => x.name === channel);
     if (!c || (c.harness?.chat ?? c.chat?.harness ?? 'claude') !== 'claude') return null;
     const mine = c.chat?.runs_on === 'host';
+    if (!mine && !ownHost) return null;
     const done = (body, code = 200) => ({ code, body });
     await hostNow();
     // Opening a channel starts nothing and moves nothing.
@@ -1565,7 +1569,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const m = models.find((x) => x.name === data.model);
       if (!m) return send(res, 422, { error: 'That isn’t a model this session offers.' });
       // A channel with no chat yet starts one on the host first.
-      if (!s.hosted && !s.task && host && !s.channel.chat?.session_id) {
+      if (!s.hosted && !s.task && host && ownHost && !s.channel.chat?.session_id) {
         await hostNow();
         if (hostUp) {
           const r = await run(['host', 'move', s.channel.name, '--json']);
@@ -1852,7 +1856,7 @@ export async function web({ dir = null, run, hc, home, port = WEB.port, open = f
   const running = { version: cloneVersion(CODE) ?? version, ...codeOf() };
   let restart = null;
   const asked = new Promise((done) => { restart = () => done(RESTART); });
-  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, warm: true, host: !features && dir ? hostClient(dir) : null, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir), keepUpdating: Boolean(process.env.CHANNELS_WEB_SERVICE) });
+  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, warm: true, host: (!features || features.includes('session-host')) && dir ? hostClient(dir) : null, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir), keepUpdating: Boolean(process.env.CHANNELS_WEB_SERVICE) });
   await new Promise((done, fail) => { app.once('error', fail); app.listen(port, listen, done); });
   const at = `http://${listen === '127.0.0.1' ? 'localhost' : listen}:${port}`;
   const v = running.version ? ` ${running.version}` : '';

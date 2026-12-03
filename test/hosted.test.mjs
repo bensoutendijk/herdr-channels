@@ -222,7 +222,7 @@ test('what channels itself said to a chat is a notice or a plain line, never the
   assert.equal(items[0].task, 'studio/0f4a3c1e');
 });
 
-async function web(t, { host, move }) {
+async function web(t, { host, move, features = null }) {
   const home = mkdtempSync(join(tmpdir(), 'hosted-web-'));
   const dir = join(home, 'store');
   mkdirSync(join(home, 'web'), { recursive: true });
@@ -237,7 +237,7 @@ async function web(t, { host, move }) {
   };
   const typed = [];
   const hc = async (args) => { typed.push(args); return { code: 0, out: '❯ \n', err: '' }; };
-  const make = (port) => createApp({ dir, run, hc, home, root: join(home, 'web'), port, host });
+  const make = (port) => createApp({ dir, run, hc, home, root: join(home, 'web'), port, host, features });
   const probe = make(0);
   await new Promise((done) => probe.listen(0, '127.0.0.1', done));
   const { port } = probe.address();
@@ -287,4 +287,21 @@ test('a message to a terminal chat moves it first, or is typed into its terminal
   assert.equal(typed.status, 200);
   assert.match(typed.note, /it is working\. Your message went to its terminal\.$/);
   assert.deepEqual(stays.typed.at(-1), ['send', 't7', '--', 'Hello']);
+});
+
+test('a store with its own command: hosted chats go through the host, and the page moves none there', async (t) => {
+  const features = ['session-host'];
+  const mine = fakeHost({ sessions: [session()] });
+  const hostedOne = await web(t, { host: mine, features });
+  assert.equal((await hostedOne.post('chat-send', { channel: 'storefront', text: 'Hello' })).status, 200);
+  assert.equal(mine.calls.find((c) => c[0] === 'send')[2].from, 'person');
+  assert.deepEqual(hostedOne.typed, []);
+
+  const other = fakeHost();
+  const terminal = await web(t, { host: other, features, move: { hosted: true, session_id: SID } });
+  const sent = await terminal.post('chat-send', { channel: 'storefront', text: 'Hello' });
+  assert.deepEqual([sent.status, sent.note], [200, undefined]);
+  assert.equal(terminal.ran.some((a) => a[0] === 'host'), false);
+  assert.deepEqual(terminal.typed.at(-1), ['send', 't7', '--', 'Hello']);
+  assert.deepEqual(other.calls, []);
 });
