@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.24.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.23.0...v2.24.0) (2026-12-03)
+
+### Features
+
+* A / menu in the web app: a chat's or task's own skills and commands, and a model picker ([#115](https://github.com/bensoutendijk/herdr-channels/issues/115)) ([dc660b0](https://github.com/bensoutendijk/herdr-channels/commit/dc660b09b2eca425dd466131cd68e5f07ca80bb8))
+
 ## [2.23.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.22.1...v2.23.0) (2026-12-03)
 
 ### Features
