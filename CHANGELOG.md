@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.18.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.17.2...v2.18.0) (2026-12-03)
+
+### Features
+
+* The web app shows a session's to-do list, helpers, commands left running and workflows above the message box ([#108](https://github.com/bensoutendijk/herdr-channels/issues/108)) ([11acab2](https://github.com/bensoutendijk/herdr-channels/commit/11acab2c7ea4d860aa282d1e003985a1d195875f))
+
 ## [2.17.2](https://github.com/bensoutendijk/herdr-channels/compare/v2.17.1...v2.17.2) (2026-12-03)
 
 ### Bug Fixes
