@@ -762,6 +762,12 @@ channels web --port 5000
   has restarted.
 
   <img src="docs/web-chat-question.png" width="720" alt="The #storefront chat in the web app with a form above the message box: How long should an order be held for pickup?, the options 3 days (Frees shelf space sooner.) and 7 days (Fewer missed pickups.), a Send button, and the message box saying Or answer in your own words.">
+- **Pictures and notifications.** Pictures a session makes or reads (a screenshot, a chart, an image
+  file) show as thumbnails under its work. While the page is open but not in front of you, something
+  that newly needs you, a task with new replies or a finished chat turn is a notification from your
+  browser, which asks your leave at your first message.
+
+  <img src="docs/web-pictures.png" width="720" alt="The #design chat in the web app: a message asking it to look at an image, the folded line Read a file with a thumbnail of the image under it, and a question above the message box, which parts of the screen should be tidied, with Sidebar and Task panel ticked in their boxes, Header not, the words Pick one or more, and a Send button.">
 - **Plans.** When the chat or a task asks to start on a plan, the plan shows whole above the message
   box, with **Start on the plan** and **Keep planning**; typed words say what to change. It stays in
   the conversation, marked approved or not.

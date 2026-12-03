@@ -303,3 +303,22 @@ export function gained(had, d) {
   }
   return { ...had, ...rest, items: list };
 }
+
+// What a list of channels has waiting on the person, each under a key that stays the same while it waits: a chat's
+// held prompt, a task that needs them, a task with new replies. Each with the words and the place for a notification.
+export function waitsOf(data, { chatPrompt, needs, refOf }) {
+  const out = new Map();
+  for (const c of data?.channels ?? []) {
+    if (c.archived_at || c.everything) continue;
+    const p = chatPrompt(c);
+    if (p) out.set(`chat:${p.id}`, { title: `#${c.name} needs you`, body: `${p.lines?.[0] ?? 'The chat is waiting.'}`.slice(0, 160), to: { channel: c.name } });
+    for (const t of c.tasks ?? []) {
+      if (t.dismissed || t.superseded_by) continue;
+      const ref = refOf(t);
+      const to = { channel: c.name, pane: 'tasks', task: ref };
+      if (needs(t)) out.set(`needs:${ref}`, { title: `${t.name || 'A task'} needs you`, body: `#${c.name}`, to });
+      else if (t.unread) out.set(`new:${ref}`, { title: `${t.name || 'A task'} has new replies`, body: `#${c.name}`, to });
+    }
+  }
+  return out;
+}

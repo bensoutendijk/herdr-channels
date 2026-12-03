@@ -12,7 +12,7 @@
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { ic, st } from './icons.js';
-import { age, blockHtml, blocksOf, dayLine, esc, gained, linker, promptOptions, quoted, quoteOf, running } from './text.js';
+import { age, blockHtml, blocksOf, dayLine, esc, gained, linker, promptOptions, quoted, quoteOf, running, waitsOf } from './text.js';
 import { joinWords, listen, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -176,6 +176,7 @@ function connect() {
   src.addEventListener('state', (e) => {
     S.data = JSON.parse(e.data);
     S.hash = e.lastEventId || '';
+    tellOutside();
     settle();
     connect();
     look();
@@ -183,7 +184,7 @@ function connect() {
     // The address is acted on once what it names is known: after a reload that is now, not at the first draw.
     if (routeKey() !== S.routedKey) routed(); else render();
   });
-  src.addEventListener('thread', (e) => { const t = takeThread(JSON.parse(e.data)); if (!t) return; settlePending(); sawArts(t, true); render(); });
+  src.addEventListener('thread', (e) => { const d = JSON.parse(e.data); const was = S.threads.get(d.session)?.working; const t = takeThread(d); if (!t) return; tellDone(was, t); settlePending(); sawArts(t, true); render(); });
   src.addEventListener('trouble', (e) => trouble(JSON.parse(e.data).text));
   src.addEventListener('hello', (e) => { S.ver = JSON.parse(e.data); freshen(); render(); });
   // The server is starting again on a new version: it answers again in a moment, which isn't "not answering".
@@ -632,6 +633,9 @@ function factsHtml(th) {
   return `<div class="facts">${folder ? `<span class="fact" title="${esc(th.cwd)}">${ic('repo', 13)}${esc(folder)}</span>` : ''}${th.branch ? `<span class="fact">${ic('branch', 13)}${esc(th.branch)}</span>` : ''}${(th.prs ?? []).map((p) => `<a class="fact pr" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${ic('out', 12)}${esc(p.repo.split('/')[1])} #${p.number}</a>`).join('')}</div>`;
 }
 
+// The pictures a run of work made or read, shown whether or not the work is opened.
+const picsHtml = (session, pics) => `<div class="thumbs left">${pics.map((p) => { const url = `/api/picture?session=${session}&use=${encodeURIComponent(p.use)}&n=${p.n}`; return `<button class="thumb" data-act="zoom" data-url="${esc(url)}" data-name="${esc(p.name)}" aria-label="Open ${esc(p.name)}" title="${esc(p.name)}"><img src="${esc(url)}" alt="${esc(p.name)}" loading="lazy"></button>`; }).join('')}</div>`;
+
 // A message's own buttons, shown while the pointer is on it. Its menu has the rest.
 const ACTBAR = `<div class="acts"><button class="ib sm" data-act="msg-reply" aria-label="Reply" title="Reply">${ic('reply', 15)}</button><button class="ib sm" data-act="msg-copy" aria-label="Copy" title="Copy">${ic('copy', 14)}</button><button class="ib sm" data-act="msg-more" aria-label="More" title="More">${ic('more', 15)}</button></div>`;
 // The files that went with a message: pictures as thumbnails that open large, the rest as files to open.
@@ -689,6 +693,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'steps') {
       const open = S.open.has(it.id);
       out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}">${ic(open ? 'down' : 'right', 13)}<span>${esc(it.line || `${it.steps.length} steps`)}</span></button>`);
+      if (it.pics?.length && th.session) out.push(`<div class="msg pics">${picsHtml(th.session, it.pics)}</div>`);
       if (open) {
         const full = S.details.get(it.id);
         if (th.session && (!full || full.length !== it.steps.length)) wantSteps(th.session, it.id);
@@ -843,10 +848,12 @@ function promptHtml(t, summary) {
   const pick = pickOf(ref);
   const step = Math.min(pick.step, qs.length - 1);
   const q = qs[step];
-  const chosen = pick.answers[step] ?? null;
+  const chosen = pick.answers[step] ?? (q.multi ? [] : null);
+  const on = (label) => (q.multi ? chosen.includes(label) : chosen === label);
+  const any = q.multi ? chosen.length > 0 : Boolean(chosen);
   return `<div class="dock" role="group" aria-label="Question ${step + 1} of ${qs.length}"><div class="dock-hd"><span style="flex:1">${esc(q.question)}</span>${qs.length > 1 ? `<span class="help" style="font-weight:400">${step + 1} of ${qs.length}</span>` : ''}</div>
-<div>${q.options.map((o) => `<button class="qopt${chosen === o.label ? ' on' : ''}" data-act="choose" data-ref="${esc(ref)}" data-label="${esc(o.label)}"><span class="mark"></span><span>${esc(o.label)}${o.description ? `<span class="d">${esc(o.description)}</span>` : ''}</span></button>`).join('')}</div>
-<div class="btns" style="justify-content:flex-end"><span class="help" style="flex:1">Or answer in your own words below.</span><button class="btn pri" data-act="answer" data-ref="${esc(ref)}" ${chosen ? '' : 'disabled'}>${step + 1 < qs.length ? 'Next' : 'Send'}</button></div></div>`;
+<div>${q.options.map((o) => `<button class="qopt${on(o.label) ? ' on' : ''}" data-act="choose" data-ref="${esc(ref)}" data-label="${esc(o.label)}"><span class="mark${q.multi ? ' box' : ''}"></span><span>${esc(o.label)}${o.description ? `<span class="d">${esc(o.description)}</span>` : ''}</span></button>`).join('')}</div>
+<div class="btns" style="justify-content:flex-end"><span class="help" style="flex:1">${q.multi ? 'Pick one or more. ' : ''}Or answer in your own words below.</span><button class="btn pri" data-act="answer" data-ref="${esc(ref)}" ${any ? '' : 'disabled'}>${step + 1 < qs.length ? 'Next' : 'Send'}</button></div></div>`;
 }
 
 // The chat's own prompt, docked above the message box: its question as a form, one question at a time, or what it
@@ -1103,6 +1110,32 @@ function grow(ta) {
   ta.style.height = `${Math.min(240, ta.scrollHeight)}px`;
   if (stick && feed && !(ta.id === 'say' && S.route.m)) feed.scrollTop = feed.scrollHeight;
 }
+
+// ---------- told outside the page ----------
+// While the page isn't being looked at, what newly needs the person, or has new replies, is a notification of the
+// system's: pressing it brings the page to it. Leave to send them is asked once, at the first message sent.
+let waited = null;
+function tellOutside() {
+  const now = waitsOf(S.data, { chatPrompt, needs, refOf });
+  const fresh = waited ? [...now].filter(([key]) => !waited.has(key)) : [];
+  waited = now;
+  for (const [key, w] of fresh.slice(0, 3)) notify(key, w);
+}
+function notify(key, w) {
+  if ((document.visibilityState === 'visible' && document.hasFocus()) || globalThis.Notification?.permission !== 'granted') return;
+  try {
+    const n = new Notification(w.title, { body: w.body, tag: key, icon: '/icon.svg' });
+    n.onclick = () => { window.focus(); go(w.to); n.close(); };
+  } catch { /* a browser that only notifies from a worker */ }
+}
+// A chat the page holds that finished its turn while the page wasn't looked at.
+function tellDone(was, thread) {
+  if (!was || thread.working) return;
+  const c = openChannels().find((x) => x.chat?.session_id === thread.session) ?? (everything()?.chat?.session_id === thread.session ? everything() : null);
+  const said = thread.items?.at(-1);
+  if (c) notify(`done:${thread.session}`, { title: `#${c.name} replied`, body: `${said?.text ?? ''}`.replace(/\s+/g, ' ').slice(0, 160), to: { channel: c.name } });
+}
+const askToTell = () => { try { if (globalThis.Notification?.permission === 'default') Notification.requestPermission()?.catch?.(() => {}); } catch { /* none here */ } };
 
 // ---------- doing ----------
 async function say(text, files = []) {
@@ -1810,7 +1843,8 @@ const ACTS = {
     const qs = questionsOf(S.reads.get(ref)?.summary);
     const p = pickOf(ref);
     p.step = Math.max(0, Math.min(p.step, qs.length - 1));
-    p.answers[p.step] = el.dataset.label;
+    const label = el.dataset.label;
+    if (qs[p.step].multi) { const had = p.answers[p.step] ?? []; p.answers[p.step] = had.includes(label) ? had.filter((x) => x !== label) : [...had, label]; } else p.answers[p.step] = label;
     S.picks.set(ref, p);
     render();
   },
@@ -1819,9 +1853,10 @@ const ACTS = {
     const qs = questionsOf(S.reads.get(ref)?.summary);
     const p = pickOf(ref);
     p.step = Math.max(0, Math.min(p.step, qs.length - 1));
-    if (!p.answers[p.step]) return;
+    if (!p.answers[p.step]?.length) return;
     if (p.step + 1 < qs.length) { p.step++; S.picks.set(ref, p); render(); return; }
-    await tell(ref, qs.length > 1 ? p.answers.map((a, i) => `${i + 1}. ${a}`).join('\n') : p.answers[0]);
+    const said = p.answers.map((a) => (Array.isArray(a) ? a.join(', ') : a));
+    await tell(ref, qs.length > 1 ? said.map((a, i) => `${i + 1}. ${a}`).join('\n') : said[0]);
   },
   'chat-allow': (el) => post('chat-answer', { id: el.dataset.id, decision: 'allow' }),
   'chat-deny': (el) => post('chat-answer', { id: el.dataset.id, decision: 'deny' }),
@@ -1903,7 +1938,7 @@ function start() {
   app.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target.dataset.form;
-    if (form === 'say' || form === 'tsay') submit(form);
+    if (form === 'say' || form === 'tsay') { askToTell(); submit(form); }
     if (form === 'add-task') {
       const c = current();
       const inp = e.target.elements.brief;
