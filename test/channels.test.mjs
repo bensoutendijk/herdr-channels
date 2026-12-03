@@ -147,6 +147,9 @@ function setup(t) {
     CHANNELS_CLAUDE: join(home, 'bin', 'claude'), CHANNELS_HC: join(home, 'bin', 'hc'), HC_TERMINAL_ID: '', CHANNELS_TASKS: 'bg',
     // No managed settings: this Mac's own policy (which may approve the plugin) must not reach the tests.
     CHANNELS_FEED_POLICY: join(home, 'no-policy'),
+    // A queued message is left where it is (no `channels deliver` of its own outliving the test), and a message
+    // pushed into a task just started isn't looked for in a transcript the stand-in feed never writes.
+    CHANNELS_NO_DELIVER: '1', CHANNELS_FEED_CONFIRM_MS: '0',
     // As if run from inside a Claude Code session: these must not reach a task.
     CLAUDECODE: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CONFIG_DIR: join(home, '.claude'), ...extra,
   });
@@ -325,22 +328,38 @@ test('with the channel feed approved, start turns it on for the task, and send h
   assert.deepEqual(others().map((c) => c.args), [['--bg', '--resume', OLD]], 'a bare resume: no prompt, no flags, no stop');
   assert.equal(pushed.at(-1).content, '#design chat — Use green');
 
-  // The feed doesn't take it: a plain refusal, and nothing else is tried (no typing, no stop, no resume with it).
+  // The feed doesn't take it: the message stays queued, the chat is told it delivers itself, and nothing else is
+  // tried (no typing, no stop, no resume with it).
   live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
   const before = others().length;
-  r = await send(['Use', 'red'], { take: false, more: { CHANNELS_FEED_WAIT_MS: '150' } });
-  assert.equal(r.code, 1);
-  assert.match(r.err, /channel didn't take the message, so it wasn't delivered/);
+  r = await send(['Use', 'red'], { take: false, more: { CHANNELS_FEED_WAIT_MS: '150', CHANNELS_SEND_WAIT_MS: '400' } });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^Queued for testmac\/aaaaaaaa-1111\S*\. It can't take the message this moment: its channel hasn't taken the message yet.*The message is queued and reaches it by itself, as a channel event from the user via #design chat, as soon as it can take it\. There is nothing to send again/);
+  assert.doesNotMatch(r.out + r.err, /send (it )?again (in|once|then)|Nothing was sent/);
   assert.equal(others().length, before);
   assert.deepEqual(lines('hc-sends.jsonl'), []);
-  assert.deepEqual(readdirSync(inbox), [], 'the message is taken back');
+  assert.deepEqual(readdirSync(inbox).filter((f) => !f.startsWith('.')).map((f) => f.replace(/^.*\./, '')), ['queued'], 'the message waits in its inbox');
+  // `channels deliver` (started by the send, and by the minute's tick) hands it over once its feed takes it, in order
+  // with one sent since, and each once.
+  r = await send(['And', 'pink'], { take: false, more: { CHANNELS_FEED_WAIT_MS: '150', CHANNELS_SEND_WAIT_MS: '0' } });
+  assert.match(r.out, /^Queued for/);
+  const was = pushed.length;
+  const feed = setInterval(() => {
+    for (const f of readdirSync(inbox).filter((x) => x.endsWith('.json'))) { pushed.push(JSON.parse(readFileSync(join(inbox, f), 'utf8'))); renameSync(join(inbox, f), join(inbox, f.replace(/\.json$/, '.pushed'))); }
+  }, 20);
+  const d = await new Promise((done) => { const c = spawn(process.execPath, [cli, 'deliver', OLD, '--json'], { env: env(extra) }); let o = ''; c.stdout.on('data', (b) => { o += b; }); c.on('exit', () => done(o)); });
+  clearInterval(feed);
+  assert.equal(JSON.parse(d).delivered, true);
+  assert.deepEqual(pushed.slice(was).map((m) => m.content), ['#design chat — Use red', '#design chat — And pink']);
+  assert.deepEqual(readdirSync(inbox).filter((f) => !f.startsWith('.')), [], 'nothing left behind');
+  assert.equal(others().length, before, 'still neither stopped nor resumed');
 });
 
 // Where the channel-messages plugin isn't approved (an org-managed Mac), a Claude Code task runs in a hidden Herdr
 // terminal of its own with the feed as a development channel (bin/harness/claude-terminal.mjs). Every message reaches
 // it through the feed, as one channel line, idle or mid-turn; a stopped one starts again in its terminal with no prompt.
 test('without the plugin approved, a task runs in a hidden terminal with the feed as a dev channel, and every send goes through the feed', async (t) => {
-  const { home, dir, projects, ok, run, lines, transcript, store, env } = setup(t);
+  const { home, dir, projects, ok, run, lines, transcript, store, env, job, live, running } = setup(t);
   t.after(() => { for (const pid of (existsSync(join(home, 'term-pids')) ? readFileSync(join(home, 'term-pids'), 'utf8') : '').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } } });
   const policy = join(home, 'policy-none');
   mkdirSync(policy, { recursive: true });
@@ -445,6 +464,24 @@ test('without the plugin approved, a task runs in a hidden terminal with the fee
   const shown = JSON.parse(ok(['terminal', sid, '--json'], undefined, extra));
   assert.deepEqual(shown, { terminal: task.terminal, address: 'tt1', started: false });
   assert.match(run(['terminal', 'ffffffff']).stderr, /isn't a Claude Code task that runs in a terminal of its own/);
+
+  // Half-stopped: its terminal is gone, but a background process of the same session runs, idle (the job it once
+  // moved from, woken again from Claude Code's own list). Its channel isn't on there, and a second claude on the
+  // session would be a copy: that process is stopped, then the task starts again in its terminal and takes the message.
+  for (const pid of readFileSync(join(home, 'term-pids'), 'utf8').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } }
+  rmSync(join(home, `hc-term-${task.terminal}`));
+  job('eeee1111', { sessionId: sid, state: 'done', name: 'Make the header sticky', cwd: join(projects, 'app') });
+  const stray = live(sid, { status: 'idle', jobId: 'eeee1111', kind: 'bg' });
+  writeFileSync(join(home, 'hc-screen-warning'), WARNING);
+  const runs = lines('hc-runs.jsonl').length;
+  r = await send(['One', 'more', 'thing'], { CHANNELS_STOP_WAIT_MS: '3000' });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^Sent to .*it had stopped and was woken for it/);
+  assert.equal(running(stray), false, 'the background process that held it was stopped');
+  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args.includes('--resume') || c.args[0] === 'stop').map((c) => c.args), [['stop', 'eeee1111']], 'stopped, never resumed in the background');
+  assert.equal(lines('hc-runs.jsonl').length, runs + 1, 'started again in its terminal');
+  assert.equal(pushed.at(-1), '#design chat — One more thing');
+  assert.deepEqual(lines('hc-sends.jsonl'), [], 'never typed in');
 });
 
 test('start runs `claude --bg` in the projects folder or a project, without the calling session\'s variables, and records the task', (t) => {
@@ -612,20 +649,22 @@ test('send moves a background task into a hidden terminal with the feed, on the 
   saved.channels[0].tasks[0].launch = { mode: 'auto', model: 'opus', env: { MY_FLAG: '1' }, args: ['--effort', 'high'] };
   writeFileSync(join(dir, 'channels.json'), JSON.stringify(saved));
   const flags = ['-n', 'Fix the total', '--permission-mode', 'auto', '--model', 'opus', '--effort', 'high', '--settings', '{"env":{"MY_FLAG":"1"},"outputStyle":"Proactive"}'];
-  // Mid-turn, and showing a prompt: refused, neither stopped nor moved.
+  // Mid-turn, and showing a prompt: the message is queued, and the task neither stopped nor moved.
   job('aaaaaaaa', { sessionId: OLD, state: 'working', name: 'Fix the total', cwd: join(home, 'projects', 'app'), respawnFlags: flags });
   let pid = live(OLD, { status: 'busy', jobId: 'aaaaaaaa', kind: 'bg' });
-  let r = run(['send', OLD, 'Use', 'blue'], '', extra);
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /is working as a background session without the channel\. Nothing was sent: send it after it finishes, and it moves onto the channel then\./);
+  let r = run(['send', OLD, 'First', 'this'], '', extra);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^Queued for testmac\/aaaaaaaa-1111\S*\. It can't take the message this moment: it is mid-turn as a background session without the channel; it gets the message when that turn ends\. The message is queued and reaches it by itself/);
   live(OLD, { status: 'waiting', waitingFor: 'permission for Bash', jobId: 'aaaaaaaa', kind: 'bg' });
-  r = run(['send', OLD, 'Use', 'blue'], '', extra);
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /shows a prompt as a background session without the channel/);
+  r = run(['send', OLD, 'Then', 'this'], '', extra);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^Queued for .*it shows a prompt as a background session without the channel/);
+  assert.deepEqual(readdirSync(join(dir, 'feed', OLD)).filter((f) => !f.startsWith('.')).map((f) => f.replace(/^.*\./, '')), ['queued', 'queued']);
   assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg'), []);
   assert.deepEqual(lines('hc-runs.jsonl'), []);
 
-  // Its turn over: moved, and the message goes through the feed once its development-channel warning is answered.
+  // Its turn over: moved, and the messages go through the feed once its development-channel warning is answered,
+  // the queued ones first.
   job('aaaaaaaa', { sessionId: OLD, state: 'done', name: 'Fix the total', cwd: join(home, 'projects', 'app'), respawnFlags: flags });
   pid = live(OLD, { status: 'idle', jobId: 'aaaaaaaa', kind: 'bg' });
   writeFileSync(join(home, 'hc-screen-warning'), ' WARNING: Loading development channels\n ❯ 1. I am using this for local development\n   2. Exit\n');
@@ -646,7 +685,7 @@ test('send moves a background task into a hidden terminal with the feed, on the 
   assert.deepEqual(claudeArgs.slice(0, 8), ['--resume', OLD, '-n', 'Fix the total', '--permission-mode', 'auto', '--model', 'opus']);
   assert.ok(claudeArgs.includes('--dangerously-load-development-channels') && !claudeArgs.includes('--'), 'the feed as its channel, no prompt');
   assert.deepEqual(lines('hc-keys.jsonl').map((k) => k.keys), [['enter']], 'its warning was answered');
-  assert.deepEqual(lines('feed-pushed.jsonl'), [{ session: OLD, content: '#design chat — Use blue' }]);
+  assert.deepEqual(lines('feed-pushed.jsonl').map((x) => x.content), ['#design chat — First this', '#design chat — Then this', '#design chat — Use blue']);
   const task = store().channels[0].tasks[0];
   assert.deepEqual([task.terminal, task.launch, task.job, task.moved_from_job], ['task-aaaaaaaa1111', { mode: 'auto', model: 'opus', env: { MY_FLAG: '1' }, args: ['--effort', 'high'] }, null, 'aaaaaaaa']);
   assert.deepEqual(claudeArgs.slice(-2), ['--effort', 'high'], 'its own flags');

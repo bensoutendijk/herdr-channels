@@ -94,7 +94,12 @@ export async function launch({ deps, dir, cwd, sessionId, claudeBin, resume = fa
   const there = await getTerm(deps, term);
   // One still starting (another send or the panel started it a moment ago) is waited for, its prompts answered.
   if (there) {
-    if (readLive(deps.home).get(sessionId)) return { terminal: term, address: there.address, already: true };
+    if (readLive(deps.home).get(sessionId)) {
+      // Up, unless a startup prompt is still on its screen (something else started it a moment ago): answered here.
+      const r = await deps.run(deps.hc, ['read', there.address], { timeout: 15_000 });
+      if (r.code === 0 && startupPrompt(r.out)) await answerStartup({ deps, address: there.address, sessionId, readLive, wait: { ...TERM, upMs: 20_000, quietMs: 0 } });
+      return { terminal: term, address: there.address, already: true };
+    }
     try {
       await answerStartup({ deps, address: there.address, sessionId, readLive, wait: { ...TERM, upMs: 20_000 } });
       return { terminal: term, address: there.address, already: true };

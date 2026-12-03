@@ -636,8 +636,33 @@ the task's view, `← channel: #design chat — …` with the user's words as th
 task notices reach the chat. It
 arrives whether the task is idle or in the middle of a turn, and the task isn't stopped; a task that
 has stopped is started again for it (with no prompt), and the line is its first input. A task gets
-messages only this way, never as text typed into it; if the line doesn't get through, `send` says
-so and nothing else is tried. This uses a Claude Code channel, the task's own feed, and how a task
+messages only this way, never as text typed into it, as its prompt on a resume, or in a copy.
+
+A message always arrives. It is queued in the task's inbox first (`feed/<session>/` in the store) and
+handed over once the task is up with its channel on. Usually that is at once, and `send` answers
+`Sent to …`. When the task can't take it this moment, `send` answers `Queued for …` with the reason,
+and the message is delivered by itself as soon as the task can take it, in the order sent: `send`
+starts `channels deliver <session>` for that, which stays until the queue is empty, and the minute's
+tick starts one for anything still waiting (after a restart, say). Nothing has to be sent again. What
+makes a message wait:
+
+- the task is mid-turn, or shows a prompt, as a background session without the channel (see below):
+  it gets the message when that turn ends;
+- such a session has background work running (a command, a subagent): the work gets two minutes to
+  finish (`CHANNELS_BG_WORK_MS`), then the session moves all the same, and a second line tells the task
+  that what it had running was stopped;
+- a Claude Code process of the task is still ending, or its terminal didn't start: tried again every few
+  seconds;
+- its channel doesn't take the line: offered again, and after two misses the task, its turn over, is
+  restarted on the same session.
+
+A task in a terminal of its own whose terminal is gone while another process still runs its session
+(the background job it once moved from, woken again from Claude Code's own list) is put right the same
+way: that process is stopped once its turn is over, and the task starts again in its terminal. A
+message pushed into a task that just started is looked for in its transcript, and pushed once more if
+Claude Code dropped it while starting.
+
+This uses a Claude Code channel, the task's own feed, and how a task
 runs depends on whether the Mac's managed settings approve that channel:
 
 - **Not approved** (the default, and what an organization-managed Mac gets): each Claude Code task
@@ -656,8 +681,8 @@ the channel where tasks now run in hidden terminals (one started before they did
 terminal of its own, on the same session, the first time a message comes for it or a Refresh restarts
 it: its own background process is stopped (and, should it outlive `claude stop`, ended), and the same
 conversation goes on in the terminal, with its name, permission mode and model. It moves once its turn
-is over; while it works, shows a prompt, or waits on background work it started, `send` says so and
-sends nothing. A task that can't get the channel at all (`CHANNELS_TASKS=bg` where the plugin isn't
+is over; while it works or shows a prompt, a message for it waits in its inbox and is delivered when
+the turn ends (see above). A task that can't get the channel at all (`CHANNELS_TASKS=bg` where the plugin isn't
 approved) isn't sent anything either, and `send` says why. `CHANNELS_TASKS=bg` or `terminal` in the environment of `channels` picks one regardless. To
 approve the plugin, as an admin of the Mac:
 
@@ -1299,6 +1324,9 @@ again with `file` opens it again; `move-task` leaves it resolved.
 | `CHANNELS_CLAUDE` | `claude` | The Claude Code executable |
 | `CHANNELS_HC` | `hc` | The herdr-core executable |
 | `CHANNELS_STOP_WAIT_MS` | `30000` | How long `send` waits for a stopped task's processes to exit |
+| `CHANNELS_SEND_WAIT_MS` | `20000` | How long `send` itself keeps trying before it answers `Queued for …` and leaves the message to `channels deliver` |
+| `CHANNELS_BG_WORK_MS` | `120000` | How long background work gets to finish before a background session without the channel is moved to take a waiting message |
+| `CHANNELS_FEED_CONFIRM_MS` | `12000` | How long a message pushed into a task that just started may take to show in its transcript before it is pushed once more |
 | `CHANNELS_REMOTE_CONTROL` | off | `1` turns on [Remote Control](#remote-control) for the chats and tasks `channels` starts; `install.mjs --remote-control` sets it |
 | `CHANNELS_OPEN` | `open` | What `channels link --open` opens a link with |
 | `CHANNELS_CLOUD` | off | `1` turns on [cloud tasks](#cloud-tasks); `install.mjs --cloud` sets it |

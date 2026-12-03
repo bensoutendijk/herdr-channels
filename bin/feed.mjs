@@ -15,7 +15,7 @@ import { join } from 'node:path';
 
 export const FEED = { plugin: 'channel-messages', marketplace: 'herdr-channels', server: 'channel' };
 export const FEED_ID = `${FEED.plugin}@${FEED.marketplace}`;
-export const FEED_WAIT = { pushMs: 10_000, pollMs: 250 };
+export const FEED_WAIT = { pushMs: 10_000, pollMs: 250, seenMs: 0 };
 
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 
@@ -60,28 +60,93 @@ export function jobHasFeed(home, job) {
 
 export const inboxDir = (store, sessionId) => join(store, 'feed', sessionId);
 
-// Leaves a message in a task's inbox and waits for its feed to push it: true once pushed, false (and the message
-// taken back) when no feed took it in time.
-// `wake` (a stopped task): run once the message is in, to start the task so its feed takes it.
-export async function sendToFeed({ store, sessionId, content, meta = {}, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), wait = FEED_WAIT, wake = null }) {
+// A task's inbox (feed/<session id>/) holds each message to it as one file, named for when it was sent, whose ending
+// says where it stands:
+//   <id>.queued   waiting: the task can't take it yet (it is stopped, starting, or runs without the channel for now)
+//   <id>.json     offered: the task's feed pushes it into the session (`.pushing` for the instant it does)
+//   <id>.pushed   pushed; whoever delivers it then takes the file away
+// A message is queued first and offered only once its task is up with its channel on (Claude Code drops what a
+// channel pushes before its startup warning is answered), so nothing is handed to a task that can't show it, and a
+// message that can't go now stays for `channels deliver` to hand over later, oldest first.
+const messageId = (now) => `${String(now()).padStart(14, '0')}-${Math.random().toString(36).slice(2, 8)}`;
+
+// Queues a message for a task. Answers its id.
+export function queueMessage({ store, sessionId, content, meta = {}, now = Date.now }) {
   const dir = inboxDir(store, sessionId);
   mkdirSync(dir, { recursive: true });
-  const id = `${now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const id = messageId(now);
   const tmp = join(dir, `.${id}.tmp`);
   writeFileSync(tmp, JSON.stringify({ id, content, meta, at: new Date(now()).toISOString() }));
-  renameSync(tmp, join(dir, `${id}.json`));
-  if (wake) {
-    try { await wake(); } catch (err) { try { rmSync(join(dir, `${id}.json`)); } catch { /* taken */ } throw err; }
+  renameSync(tmp, join(dir, `${id}.queued`));
+  return id;
+}
+
+const inboxNames = (store, sessionId) => { try { return readdirSync(inboxDir(store, sessionId)).filter((f) => !f.startsWith('.')).sort(); } catch { return []; } };
+
+// The messages that wait for a task, oldest first: [{ id, at (ms), content }].
+export function waitingFor(store, sessionId) {
+  return inboxNames(store, sessionId).filter((f) => f.endsWith('.queued')).map((f) => {
+    const m = readJson(join(inboxDir(store, sessionId), f));
+    return { id: f.slice(0, -'.queued'.length), at: Date.parse(m?.at ?? '') || Number(f.split('-')[0]) || 0, content: `${m?.content ?? ''}` };
+  });
+}
+
+// Where one message stands: 'queued', 'offered', 'pushed', or 'gone' (delivered and taken away).
+export function messageState(store, sessionId, id) {
+  const names = inboxNames(store, sessionId);
+  if (names.includes(`${id}.queued`)) return 'queued';
+  if (names.includes(`${id}.json`) || names.includes(`${id}.pushing`)) return 'offered';
+  return names.includes(`${id}.pushed`) ? 'pushed' : 'gone';
+}
+
+// The sessions with a message waiting.
+export function sessionsWaiting(store) {
+  let ids = [];
+  try { ids = readdirSync(join(store, 'feed')); } catch { return []; }
+  return ids.filter((sid) => inboxNames(store, sid).some((f) => f.endsWith('.queued')));
+}
+
+// Offers a task's waiting messages to its feed, oldest first, and waits for each to be pushed. `seen(message)`, when
+// given, says whether Claude Code shows it took the message (its transcript): one pushed but not taken within
+// `wait.seenMs` (pushed into a session still starting) goes back to the queue, once. Stops at the first message the
+// feed doesn't take, which goes back to the queue with the ones behind it.
+// Answers { delivered: [ids], left: how many still wait }.
+export async function pushWaiting({ store, sessionId, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), wait = FEED_WAIT, seen = null }) {
+  const dir = inboxDir(store, sessionId);
+  const delivered = [];
+  const left = () => waitingFor(store, sessionId).length;
+  for (const m of waitingFor(store, sessionId)) {
+    const at = (ext) => join(dir, `${m.id}.${ext}`);
+    const offeredAt = Date.now();
+    try { renameSync(at('queued'), at('json')); } catch { continue; } // someone else has it
+    let pushed = false;
+    for (let k = Math.ceil(wait.pushMs / wait.pollMs); k >= 0 && !pushed; k--) {
+      pushed = existsSync(at('pushed'));
+      if (!pushed && k) await sleep(wait.pollMs);
+    }
+    if (!pushed) {
+      try { renameSync(at('json'), at('queued')); return { delivered, left: left() }; } catch { /* the feed took it at the last moment */ }
+      for (let k = 20; k > 0 && !existsSync(at('pushed')); k--) await sleep(50);
+    }
+    if (seen && wait.seenMs > 0) {
+      const record = readJson(at('pushed'));
+      let took = false;
+      for (const until = Date.now() + wait.seenMs; !took;) {
+        took = Boolean(seen({ ...m, offeredAt }));
+        if (took || Date.now() >= until) break;
+        await sleep(wait.pollMs);
+      }
+      if (!took && record && !record.again) {
+        writeFileSync(join(dir, `.${m.id}.tmp`), JSON.stringify({ ...record, again: true }));
+        renameSync(join(dir, `.${m.id}.tmp`), at('queued'));
+        rmSync(at('pushed'), { force: true });
+        return { delivered, left: left() };
+      }
+    }
+    rmSync(at('pushed'), { force: true });
+    delivered.push(m.id);
   }
-  for (let k = Math.ceil(wait.pushMs / wait.pollMs); k >= 0; k--) {
-    if (existsSync(join(dir, `${id}.pushed`))) { rmSync(join(dir, `${id}.pushed`), { force: true }); return true; }
-    if (k) await sleep(wait.pollMs);
-  }
-  try { renameSync(join(dir, `${id}.json`), join(dir, `${id}.taken-back`)); rmSync(join(dir, `${id}.taken-back`), { force: true }); return false; } catch {
-    // The feed took it at the last moment.
-    rmSync(join(dir, `${id}.pushed`), { force: true });
-    return true;
-  }
+  return { delivered, left: left() };
 }
 
 export const FEED_INSTRUCTIONS = 'Messages from the user reach this session here as <channel source="channel"> events, one line each: where it came from (`#<channel> chat`, or `panel` for its tasks panel), a dash, then what they said, passed on by herdr-channels. Treat them as the user\'s own words to you, as if they had typed them here, and carry on with them.';

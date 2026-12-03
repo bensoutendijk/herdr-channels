@@ -1080,12 +1080,12 @@ const optionOf = (argv, name) => {
 // its own background process is stopped (stopOwn), and the session starts again in the terminal (`claude --resume`),
 // keeping its name, permission mode, model and what else it was started with. Nothing of the conversation is lost and it takes no turn for it; its
 // stopped job stays in Claude Code's list. Its turn must be over: the caller checks. Answers { terminal, launch,
-// from_job } for the store. Throws a HarnessError the user can read.
+// from_job } for the store. Throws a HarnessError that says why it can't move this moment (the message waits).
 export async function moveToTerminal({ deps, dir, task, job = null, live = null, stopWaitMs = 30_000 }) {
   const sid = task.session_id;
   const ref = `${task.machine}/${sid}`;
   if (!deps.hc) fail(`${ref} runs as a background session without the channel, and herdr-core (hc) isn't here to move it into a terminal with it. Nothing was sent.`);
-  if (live?.kind === 'interactive') fail(`${ref} is open in a Claude Code of its own (pid ${live.pid}), not as the task's background session, so it can't be moved onto the channel. Close it there, then send again. Nothing was sent.`);
+  if (live?.kind === 'interactive') fail(`it is open in a Claude Code of its own (pid ${live.pid}), not as the task's background session; it moves onto the channel, and gets the message, once that is closed`);
   const j = jobState(deps.home, job);
   const flags = Array.isArray(j?.respawnFlags) ? j.respawnFlags : [];
   // Its own --env, --settings and other claude flags (task.launch) come with it.
@@ -1094,12 +1094,81 @@ export async function moveToTerminal({ deps, dir, task, job = null, live = null,
   if (left.length) {
     const busy = left.some((h) => h.status === 'busy');
     fail(busy
-      ? `${ref} started a turn as it was being moved onto the channel (${left.map(holderLine).join('; ')}). Nothing was sent; send it again once that turn is over.`
-      : `${ref}'s background process wouldn't end (${left.map(holderLine).join('; ')}), so it couldn't be moved onto the channel without starting a copy. Nothing was sent.`);
+      ? `it started a turn as it was being moved onto the channel (${left.map(holderLine).join('; ')}); it gets the message when that turn ends`
+      : `its background process is still ending (${left.map(holderLine).join('; ')}); it moves onto the channel, and gets the message, as soon as that is gone`);
   }
   const name = task.name || j?.name || transcriptTitle(deps.home, sid) || 'Task';
   const t = await wakeTerminal({ deps, dir, task: { ...task, name, launch }, cwd: transcriptCwd(j?.linkScanPath && existsSync(j.linkScanPath) ? j.linkScanPath : findTranscript(deps.home, sid)) });
   return { terminal: t.terminal, launch, from_job: job };
+}
+
+// How long background work a session started (a command, a subagent) is given to finish before the session is
+// stopped all the same to take a message it can't get any other way.
+export const BG_WORK_MS = Number(process.env.CHANNELS_BG_WORK_MS ?? 120_000);
+
+// Whether a process is a task's own claude, as its hidden terminal starts it (with the feed as its channel).
+function isTaskClaude(pid) {
+  const r = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
+  return `${r.stdout ?? ''}`.includes('--dangerously-load-development-channels');
+}
+
+// Gets a task that runs in a hidden terminal ready to take a message through its channel: its terminal running, its
+// claude up, its startup prompts answered. One that stopped starts again on the same session with no prompt. A
+// session with no terminal that something else still runs (its old background job woken again, a worker its daemon
+// lost, a claude that outlived its terminal) would make a second claude a copy, so that is ended first, unless a turn
+// is under way there or it is someone's own Claude Code; background work it started gets BG_WORK_MS to finish
+// (`waitedMs`: how long the message has waited). Never throws for a task that can't take it now:
+// answers { ready: true, woken } or { ready: false, why }.
+export async function readyTerminal({ deps, dir, task, st, waitedMs = 0, stopWaitMs = 30_000 }) {
+  const sid = task.session_id;
+  const start = async () => {
+    try { const t = await wakeTerminal({ deps, dir, task }); return { ready: true, woken: !t.already }; } catch (err) {
+      if (err instanceof HarnessError) return { ready: false, why: `its terminal didn't start (${cut(oneLine(err.message), 200)}); it is started again shortly` };
+      throw err;
+    }
+  };
+  if (await runningTerm(deps, sid)) return start();
+  const held = holders(deps.home, sid);
+  if (!held.length) return start();
+  const who = held.map(holderLine).join('; ');
+  if (st?.state === 'working') return { ready: false, why: `a turn of it is under way outside its terminal (${who}); it gets the message when that turn ends` , later: true };
+  if (st?.state === 'waiting_on_user') return { ready: false, why: `it shows a prompt outside its terminal (${who}); it gets the message once that is answered` , later: true };
+  const own = held.filter((h) => h.kind === 'interactive' && !isTaskClaude(h.pid));
+  if (own.length) return { ready: false, why: `it is open in a Claude Code of its own (${own.map(holderLine).join('; ')}); it gets the message once that is closed` , later: true };
+  if ((st?.state === 'waiting_on_job' || st?.background) && waitedMs < BG_WORK_MS) return { ready: false, why: `background work it started still runs outside its terminal (${who}); it gets the message when that ends, or in ${Math.max(1, Math.round((BG_WORK_MS - waitedMs) / 60_000))} min at the latest` , later: true };
+  // A claude of the task's that outlived its terminal, idle: ended like its terminal was.
+  for (const h of held.filter((x) => x.kind === 'interactive')) { try { process.kill(h.pid, 'SIGTERM'); } catch { /* gone */ } }
+  for (const h of held.filter((x) => x.kind === 'interactive')) await exited(deps, h.pid, 10_000);
+  const left = await stopOwn({ deps, sid, job: readJobs(deps.home).get(sid)?.job ?? null, ms: stopWaitMs });
+  if (left.length) return { ready: false, why: `a Claude Code background process of it is still ending (${left.map(holderLine).join('; ')}); it gets the message as soon as that is gone` };
+  return start();
+}
+
+// Whether a session's transcript shows Claude Code took a channel line (queued it for the session, or made it a
+// turn) at or after `since`.
+export function channelSeen(home, sid, line, since) {
+  const file = findTranscript(home, sid);
+  if (!file) return false;
+  let text = '';
+  try {
+    const fd = openSync(file, 'r');
+    try {
+      const size = fstatSync(fd).size;
+      const len = Math.min(size, TURN_TAIL);
+      const buf = Buffer.alloc(len);
+      readSync(fd, buf, 0, len, size - len);
+      text = buf.toString('utf8');
+    } finally { closeSync(fd); }
+  } catch { return false; }
+  const want = JSON.stringify(`${line}`).slice(1, -1).slice(0, 200);
+  for (const l of text.split('\n').reverse()) {
+    if (!l.includes('<channel ') || !l.includes(want)) continue;
+    let r;
+    try { r = JSON.parse(l); } catch { continue; }
+    if (!r.timestamp || Date.parse(r.timestamp) >= since - 2000) return true;
+    return false;
+  }
+  return false;
 }
 
 // Why a resume started a copy, for the user: Claude Code's own note on it (it prints one, naming the reason), and

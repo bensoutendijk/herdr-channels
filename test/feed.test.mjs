@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { FEED_ID, feedApproved, feedFlags, feedInstalled, feedServer, inboxDir, jobHasFeed, sendToFeed } from '../bin/feed.mjs';
+import { FEED_ID, feedApproved, feedFlags, feedInstalled, feedServer, inboxDir, jobHasFeed, messageState, pushWaiting, queueMessage, sessionsWaiting, waitingFor } from '../bin/feed.mjs';
 import { plainWords, relayLine } from '../bin/channels.mjs';
 
 const temp = (t) => { const d = mkdtempSync(join(tmpdir(), 'feed-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
@@ -56,14 +56,35 @@ test('a message left for a task is pushed by its feed server as one channel even
   assert.deepEqual(lines[0].result.capabilities.experimental, { 'claude/channel': {} });
   assert.match(lines[0].result.instructions, /the user's own words/);
   input.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-  const ok = await sendToFeed({ store: home, sessionId: SID, content: '#design chat — Use blue.', meta: { from: 'user', via: '#design chat' }, wait: { pushMs: 2000, pollMs: 20 } });
-  assert.equal(ok, true);
-  const events = lines.filter((l) => l.method === 'notifications/claude/channel');
-  assert.deepEqual(events.map((e) => e.params), [{ content: '#design chat — Use blue.', meta: { from: 'user', via: '#design chat' } }]);
+  // Queued first: the feed leaves a queued message alone until it is offered.
+  const fast = { pushMs: 2000, pollMs: 20, seenMs: 0 };
+  const id = queueMessage({ store: home, sessionId: SID, content: '#design chat — Use blue.', meta: { from: 'user', via: '#design chat' } });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(messageState(home, SID, id), 'queued');
+  assert.deepEqual(lines.filter((l) => l.method === 'notifications/claude/channel'), []);
+  assert.deepEqual(sessionsWaiting(home), [SID]);
+  // Offered, oldest first, and each pushed once.
+  queueMessage({ store: home, sessionId: SID, content: '#design chat — And green.', meta: { from: 'user', via: '#design chat' }, now: () => Date.now() + 5 });
+  assert.deepEqual(waitingFor(home, SID).map((m) => m.content), ['#design chat — Use blue.', '#design chat — And green.']);
+  const r = await pushWaiting({ store: home, sessionId: SID, wait: fast });
+  assert.deepEqual([r.delivered.length, r.left], [2, 0]);
+  const events = () => lines.filter((l) => l.method === 'notifications/claude/channel').map((e) => e.params);
+  assert.deepEqual(events(), [{ content: '#design chat — Use blue.', meta: { from: 'user', via: '#design chat' } }, { content: '#design chat — And green.', meta: { from: 'user', via: '#design chat' } }]);
+  assert.equal(messageState(home, SID, id), 'gone');
   assert.deepEqual(readdirSync(inboxDir(home, SID)), [], 'nothing left behind');
-  // No feed for a session: the message is taken back, and the caller sends it another way.
-  assert.equal(await sendToFeed({ store: home, sessionId: 'bbbbbbbb-2222-4222-8222-222222222222', content: 'x', wait: { pushMs: 60, pollMs: 20 } }), false);
-  assert.deepEqual(readdirSync(inboxDir(home, 'bbbbbbbb-2222-4222-8222-222222222222')), []);
+  assert.deepEqual(sessionsWaiting(home), []);
+  // Pushed into a session that doesn't show it took it (one still starting drops it): back in the queue, once; the
+  // second push stands.
+  queueMessage({ store: home, sessionId: SID, content: 'x', meta: {} });
+  const unseen = { ...fast, seenMs: 60 };
+  assert.deepEqual(await pushWaiting({ store: home, sessionId: SID, wait: unseen, seen: () => false }), { delivered: [], left: 1 });
+  assert.equal((await pushWaiting({ store: home, sessionId: SID, wait: unseen, seen: () => false })).left, 0);
+  assert.equal(events().filter((e) => e.content === 'x').length, 2);
+  // No feed for a session: the message stays queued for the next try.
+  const OTHER = 'bbbbbbbb-2222-4222-8222-222222222222';
+  queueMessage({ store: home, sessionId: OTHER, content: 'y' });
+  assert.deepEqual(await pushWaiting({ store: home, sessionId: OTHER, wait: { pushMs: 60, pollMs: 20, seenMs: 0 } }), { delivered: [], left: 1 });
+  assert.deepEqual(readdirSync(inboxDir(home, OTHER)).map((f) => f.replace(/^.*\./, '')), ['queued']);
 });
 
 test('a message reaches its task as one plain line: where it came from, then the words, with no speaker label', () => {
