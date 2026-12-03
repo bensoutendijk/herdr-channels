@@ -17,9 +17,10 @@ import { fileURLToPath } from 'node:url';
 import { findTranscript, readLive } from './harness/claude.mjs';
 
 import * as P from './prompts.mjs';
+import { commandList, modelList, pickModel, serverList, slashOf, typeSlash, usageList, WEB as SLASH } from './slash.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishesIn, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
-export const WEB = { port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
+export const WEB = { commandsMs: 60_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const CODE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(CODE, 'web');
 // What a server exits with to be started again on the code that is installed now (see `web` below).
@@ -95,8 +96,11 @@ export function stepDetail(name, input = {}) {
 // A message that reached a task from its channel carries a line saying how: "#storefront panel — words" or
 // "#storefront chat — words" (the feed's line), or "From the user via #storefront's tasks panel: words". Answers
 // { via: 'panel' | 'chat', channel, text } with that line taken off, or null for any other message.
+// A skill sent to a task that has no terminal of its own goes as words, with this line after it; the page shows the
+// command alone.
+export const AS_SKILL = '(A slash command from the web app: run that skill now with the Skill tool, with the words after its name as its arguments.)';
 export function relayOf(words) {
-  const s = `${words ?? ''}`;
+  const s = `${words ?? ''}`.replace(`\n\n${AS_SKILL}`, '');
   let m = /^(?:#([\w.-]+) )?(chat|panel) — ([\s\S]*)$/.exec(s);
   if (m) return { via: m[2], channel: m[1] ?? null, text: m[3].trim() };
   m = /^From the user via (?:#([\w.-]+)'s|an?) (tasks panel|chat|channel chat): ([\s\S]*)$/.exec(s);
@@ -161,6 +165,9 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 //   { t: 'relay', id, at, via, text }          the person's words, passed on to a task by a chat or the panel
 //   { t: 'asked', id, at, questions }          a question the session put with its question tool
 //   { t: 'stopped', id, at }                   the person stopped the turn here
+//   { t: 'me', …, cmd: { name, args } }        a slash command the person ran ("/compact", "/release-notes v2")
+//   { t: 'out', id, at, name, text, md }       what a command printed (`md`: it is markdown)
+//   { t: 'info', id, at, text }                a line from Claude Code itself ("Conversation compacted")
 //   { t: 'artifact', id, at, art, url, title, n, page, call }   a page it published to claude.ai (bin/artifacts.mjs):
 //                                              once for each artifact, where it was last published, `n` times so far
 // and `working`: whether a turn is under way (something was said to it after its last turn ended).
@@ -263,6 +270,42 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
     push({ t: 'shell', id, at, text: `!${m[1].trim()}`, command: m[1].trim(), out: printed(m[2], m[3]), ...(m[3].trim() && !m[2].trim() ? { failed: true } : {}) });
     return true;
   };
+  // A slash command as Claude Code records it: the command, then what it printed (nothing, for a skill: its turn
+  // follows). Both come as the person's own lines or as system lines, by the command. Answers whether `raw` was one.
+  let ranCmd = null; // the command whose output is still to come
+  let lastOut = null;
+  let compacted = null;
+  const ran = (raw, id, at, r = {}) => {
+    const text = `${raw ?? ''}`.trim();
+    if (text.startsWith('<local-command-caveat>')) return true;
+    const name = /<command-name>\/?([^<\s]+)<\/command-name>/.exec(text)?.[1];
+    if (name) {
+      const args = (/<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1] ?? '').trim();
+      // A compaction the person asked for is theirs: the line that marks it goes under their command.
+      if (name === 'compact' && compacted && items[items.length - 1] === compacted) items.pop();
+      ranCmd = { name, args };
+      push({ t: 'me', id, at, text: `/${name}${args ? ` ${args}` : ''}`, cmd: ranCmd });
+      return true;
+    }
+    const out = /^<local-command-(stdout|stderr)>([\s\S]*)<\/local-command-\1>$/.exec(text);
+    if (out) {
+      const cmd = ranCmd?.name ?? null;
+      let words = out[2].replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').replace(/[ \t]*\((?:ctrl|shift|alt|esc)[^)\n]*\)/gi, '').replace(/\s+$/, '').replace(/^\n+/, '');
+      if (words === '(no content)') words = '';
+      if (cmd === 'compact' && /^Compacted\b/.test(words)) words = 'Conversation compacted';
+      if (cmd === 'clear' && !words) words = 'New conversation started';
+      const set = /^Set model to `?([^`\n]+?)`?(?: (?:for|and) |$)/.exec(words);
+      if (set) model = set[1];
+      lastOut = null;
+      if (words) { lastOut = { t: 'out', id, at, name: cmd, text: cutTo(words, 12_000), ...(out[1] === 'stderr' ? { failed: true } : {}) }; push(lastOut); }
+      return true;
+    }
+    // The same output again for the session to read, as markdown: that is the one a page shows.
+    if (r.isMeta && r.rowSource === 'local' && !r.turnCompanion && lastOut && items[items.length - 1] === lastOut && text && !text.startsWith('<')) { lastOut.text = cutTo(text, 12_000); lastOut.md = true; return true; }
+    // A skill's own words follow its command, for the session: its turn has begun.
+    if (r.isMeta && r.turnCompanion && ranCmd) { working = true; return true; }
+    return false;
+  };
   const said = (raw, kind, id, at) => {
     if (kind === 'channel' || raw.startsWith('<channel ')) {
       const m = EVENT.exec(raw);
@@ -298,7 +341,9 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
     else if (r.type === 'agent-name' && r.agentName) title = r.agentName;
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
     else if (r.type === 'system' && r.subtype === 'turn_duration' && (side || !r.isSidechain)) working = false;
-    else if (r.type === 'system' && r.subtype === 'compact_boundary' && (side || !r.isSidechain)) census = { ids: new Set([...jobs.values()].filter((j) => j.state === 'running' && !j.fg).map((j) => j.id)), listed: false, at: r.timestamp ?? null };
+    else if (r.type === 'system' && r.subtype === 'local_command' && (side || !r.isSidechain)) ran(r.content, r.uuid || `${items.length}`, r.timestamp ?? null, r);
+    else if (r.type === 'system' && r.subtype === 'compact_boundary' && (side || !r.isSidechain)) { census = { ids: new Set([...jobs.values()].filter((j) => j.state === 'running' && !j.fg).map((j) => j.id)), listed: false, at: r.timestamp ?? null }; compacted = { t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: 'Conversation compacted' }; push(compacted); }
+    else if (r.type === 'system' && r.subtype === 'informational' && r.level === 'warning' && typeof r.content === 'string' && (side || !r.isSidechain) && /^(Unknown (command|skill)|Args from unknown)/.test(r.content)) { if (/^Unknown/.test(r.content)) push({ t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: oneLine(r.content, 200) }); }
     else if (r.type === 'attachment' && r.attachment?.type === 'task_status' && (side || !r.isSidechain)) {
       const a = r.attachment;
       const job = jobs.get(`${a.taskId ?? ''}`);
@@ -357,6 +402,7 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
       }
       const kind = r.origin?.kind;
       if (noted(textOf(content), at)) continue;
+      if (kind !== 'channel' && ran(textOf(content), id, at, r)) continue;
       const raw = clean(textOf(content));
       if (kind === 'channel' || raw.startsWith('<channel ')) { said(raw, 'channel', id, at); continue; }
       if (r.isMeta || r.isCompactSummary || r.isVisibleInTranscriptOnly || (kind && kind !== 'human')) continue;
@@ -592,7 +638,69 @@ export function chatAnswer(record, data) {
 // reads what is on disk now: when an update has changed the server's code, `restart()` is called once nothing is
 // being answered, and when it has changed the page's, the open pages are told (they reload themselves). `managed`
 // is where an organization's Claude Code settings are looked for (tests pass their own).
-export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false }) {
+// `ask(cwd, wants)` asks a headless Claude Code started in `cwd` (bin/slash.mjs, askClaude); `chatCwd` is the folder
+// a chat runs in before it has said anything.
+export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, ask = null, chatCwd = null }) {
+  const can = (f) => !features || features.includes(f);
+  // What a session has (its commands and models), by the folder it runs in: asked once, kept a minute, and asked
+  // again behind what is shown.
+  const asked = new Map(); // cwd → { at, answer, going }
+  const whatIn = async (cwd) => {
+    if (!ask) return null;
+    const had = asked.get(cwd) ?? {};
+    const fresh = had.answer && Date.now() - had.at < WEB.commandsMs;
+    if (!fresh && !had.going) {
+      had.going = ask(cwd, ['initialize']).then((a) => { asked.set(cwd, { at: Date.now(), answer: a.initialize ?? null }); return a.initialize ?? null; }).catch((err) => { log(`commands in ${cwd}: ${err.message}`); asked.set(cwd, { ...had, going: null }); return had.answer ?? null; });
+      asked.set(cwd, had);
+    }
+    return had.answer ?? had.going;
+  };
+  // The session the page speaks of: a channel's chat, or a task, with the folder it runs in and how a command
+  // reaches it: 'terminal' (typed into its own terminal), or 'none'.
+  async function sessionOf({ channel, ref }) {
+    const data = JSON.parse(listText ?? await list());
+    if (ref != null) {
+      need(ref, REF, 'a task');
+      const t = (data.channels ?? []).flatMap((c) => c.tasks ?? []).find((x) => (x.id ?? `${x.machine}/${x.session_id}`) === ref);
+      if (!t) throw new Error('That task is gone.');
+      const local = t.machine === data.machine;
+      const file = local && t.session_id ? findTranscript(home, t.session_id) : null;
+      const cwd = file ? parseThread(readFileSync(file, 'utf8'), { keep: 1 }).cwd : null;
+      const how = !local ? 'none' : t.terminal && can('task-terminal') ? 'terminal' : 'words';
+      return { task: t, ref, cwd: cwd && existsSync(cwd) ? cwd : null, how, why: !local ? `This task runs on ${t.machine}: commands can’t reach it from here.` : null };
+    }
+    const c = (data.channels ?? []).find((x) => x.name === need(channel, NAME, 'a channel'));
+    if (!c) throw new Error('That channel is gone.');
+    const file = c.chat?.session_id ? findTranscript(home, c.chat.session_id) : null;
+    const cwd = (file ? parseThread(readFileSync(file, 'utf8'), { keep: 1 }).cwd : null) ?? chatCwd ?? home;
+    const codex = (c.chat?.harness ?? 'claude') !== 'claude';
+    return { channel: c, cwd: cwd && existsSync(cwd) ? cwd : null, how: codex ? 'none' : 'terminal', why: codex ? 'This chat doesn’t run on Claude Code: it has no slash commands here.' : null };
+  }
+  // A task with no terminal of its own takes its skills as words through its channel, and none of Claude Code's own
+  // commands: those are only run by typing them.
+  const listFor = (s, a) => commandList(a, { clear: !s.task && can('chat-follow') }).filter((c) => s.how !== 'words' || c.own);
+  const commandsOf = async (s) => (s.how === 'none' || !s.cwd ? null : Promise.resolve(whatIn(s.cwd)).then((a) => (a ? listFor(s, a) : null)));
+  // Whether "/name args" can run in that session, before anything is typed: { error } when it can't.
+  async function slashCheck(s, sl) {
+    if (s.how === 'none') return { error: s.why };
+    const list = await commandsOf(s).catch(() => null);
+    if (!list) return s.how === 'words' ? { error: 'Claude Code didn’t say which skills this task has. Ask it in words.' } : {}; // Claude Code couldn't say: it is typed, and watched
+    const cmd = list.find((c) => c.name === sl.name || c.aliases.includes(sl.name));
+    const what = s.task ? 'task' : 'chat';
+    if (!cmd) {
+      if (sl.name === 'clear') return { error: s.task ? '/clear isn’t for a task: a task keeps its conversation. Start a new task instead.' : '/clear can’t be followed here yet: the chat would start afresh and this page would lose it.' };
+      if (s.how === 'words') return { error: `/${sl.name} can’t run in this task from here: it has no terminal of its own, so only its skills can be sent to it.` };
+      return { error: SLASH[sl.name]?.no ? `/${sl.name} ${SLASH[sl.name].no}.` : `/${sl.name} isn’t a command this ${what} can run from here.` };
+    }
+    if (cmd.arg && !sl.args) return { error: `/${cmd.name} needs ${cmd.hint || 'an argument'}: typed bare, it opens a screen that only works in a terminal.` };
+    if (cmd.form && !sl.args) return { error: `/${cmd.name} has a view of its own here: pick it from the / menu.` };
+    return { cmd };
+  }
+  // A task's own terminal, started when it had stopped: its address, or null.
+  async function taskAddress(ref) {
+    const t = await run(['terminal', ref, '--json']);
+    try { return t.code === 0 ? JSON.parse(t.out.trim().split('\n').pop()).address ?? null : null; } catch { return null; }
+  }
   const clients = new Set(); // { res, threads: Map<session, { file, sig }> }
   const since = new Date().toISOString();
   let pageNow = running?.page ?? null; // the page's code on disk, as last looked
@@ -912,6 +1020,22 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const { list: artifacts, off } = await artifactsOf(channel);
       return send(res, 200, { ...(channel === null ? {} : { channel }), artifacts, off });
     }
+    if (req.method === 'GET' && (path === 'commands' || path === 'mcp')) {
+      // What a session has: its commands and models, or its MCP servers as a session started there now finds them.
+      const s = await sessionOf({ channel: url.searchParams.get('channel'), ref: url.searchParams.get('ref') });
+      if (path === 'mcp') {
+        if (!ask || !s.cwd) return send(res, 200, { servers: [], how: s.how, error: 'Claude Code isn’t here to ask.' });
+        const a = await ask(s.cwd, ['mcp_status']).catch((err) => ({ error: err.message }));
+        return send(res, 200, a.error ? { servers: [], how: s.how, error: a.error } : { servers: serverList(a.mcp_status), how: s.how });
+      }
+      const a = s.how === 'none' || !s.cwd ? null : await Promise.resolve(whatIn(s.cwd)).catch(() => null);
+      return send(res, 200, { how: s.how, why: s.why ?? null, commands: a ? listFor(s, a) : [], models: a && s.how === 'terminal' ? modelList(a) : [] });
+    }
+    if (req.method === 'GET' && path === 'usage') {
+      if (!ask) return send(res, 200, { limits: [], error: 'Claude Code isn’t here to ask.' });
+      const a = await ask(chatCwd ?? home, ['get_usage']).catch((err) => ({ error: err.message }));
+      return send(res, 200, a.error ? { limits: [], error: a.error } : { limits: usageList(a.get_usage), plan: a.get_usage?.subscription_type ?? null });
+    }
     if (req.method === 'GET' && path === 'describe') {
       const channel = url.searchParams.get('channel') ?? '';
       if (!NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
@@ -966,9 +1090,25 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       }
       data.text = withFiles(data.text, files);
     }
+    if (path === 'chat-model' || path === 'task-model') {
+      // The model, for this session only: picked in the session's own picker, as a person would in its terminal.
+      const s = await sessionOf(path === 'task-model' ? { ref: data.ref } : { channel: data.channel });
+      if (s.how !== 'terminal') return send(res, 422, { error: s.why ?? 'The model can’t be switched from here.' });
+      const models = s.cwd ? modelList(await Promise.resolve(whatIn(s.cwd)).catch(() => null)) : [];
+      const m = models.find((x) => x.name === data.model);
+      if (!m) return send(res, 422, { error: 'That isn’t a model this session offers.' });
+      const address = s.task ? await taskAddress(s.ref) : (await chatOf(s.channel.name)).address;
+      if (!address) return send(res, 422, { error: 'The session has no terminal to switch it in.' });
+      const r = await pickModel(hc, address, m.name);
+      return r.ok ? send(res, 200, { ok: true }) : send(res, 422, { error: r.why });
+    }
     if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open') {
       const channel = need(data.channel, NAME, 'a channel');
       const text = path === 'chat-send' ? words(data.text) : null;
+      // A slash command: checked against what the chat has, then typed and seen through.
+      const sl = text && !data.files?.length ? slashOf(text) : null;
+      let cleared = false;
+      if (sl) { const ok = await slashCheck(await sessionOf({ channel }), sl); if (ok.error) return send(res, 422, { error: ok.error }); cleared = (ok.cmd?.name ?? sl.name) === 'clear'; }
       const chat = await chatOf(channel);
       if (path === 'chat-open') return send(res, 200, { ok: true, started: Boolean(chat.started) });
       // Nothing was running, so there is nothing to stop (asking for the chat has started it, ready for next time).
@@ -979,11 +1119,26 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
         // One message at a time into a chat, each after the one before it, and the first only once a chat just
         // started shows its prompt. "--" keeps words that open with a dash from being read as an option.
         const before = lines.get(chat.address) ?? Promise.resolve();
-        const mine = before.catch(() => {}).then(async () => { if (chat.started) await ready(chat.address); return hc(['send', chat.address, '--', text]); });
+        const mine = before.catch(() => {}).then(async () => {
+          if (chat.started) await ready(chat.address);
+          if (!sl) return hc(['send', chat.address, '--', text]);
+          const typed = await typeSlash(hc, chat.address, text);
+          if (!typed.ok) return { code: 1, out: '', err: typed.why, plain: true };
+          // /clear starts a new session in the same Claude Code: the store follows the chat to it.
+          if (cleared) {
+            for (let i = 0; i < 16; i++) {
+              const f = await run(['chat', channel, '--follow', '--json']);
+              try { if (f.code !== 0 || JSON.parse(f.out.trim().split('\n').pop()).changed) break; } catch { break; }
+              await new Promise((done) => setTimeout(done, 500));
+            }
+            listText = null;
+          }
+          return { code: 0, out: '', err: '' };
+        });
         lines.set(chat.address, mine);
         try { r = await mine; } finally { if (lines.get(chat.address) === mine) lines.delete(chat.address); }
       }
-      if (r.code !== 0) return send(res, 502, { error: oneLine(r.err || r.out || 'The chat didn\'t take it.', 300) });
+      if (r.code !== 0) return send(res, r.plain ? 422 : 502, { error: oneLine(r.err || r.out || 'The chat didn\'t take it.', 300) });
       lookList();
       return send(res, 200, { ok: true, started: Boolean(chat.started) });
     }
@@ -1009,6 +1164,21 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       }
       const r = await run(['send', data.ref, '--by', 'user', '-'], { input: shellWords(command, printed) });
       return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
+    }
+    if (path === 'task-send' && !data.files?.length && slashOf(`${data.text ?? ''}`)) {
+      // A slash command for a task: typed into the task's own terminal, where Claude Code runs it.
+      const sl = slashOf(data.text);
+      const s = await sessionOf({ ref: data.ref });
+      const ok = await slashCheck(s, sl);
+      if (ok.error) return send(res, 422, { error: ok.error });
+      if (s.how === 'words') {
+        const r = await run(['send', s.ref, '--by', 'user', '-'], { input: `${words(data.text)}\n\n${AS_SKILL}` });
+        return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
+      }
+      const address = await taskAddress(s.ref);
+      if (!address) return send(res, 422, { error: 'This task’s terminal didn’t start, so the command wasn’t run.' });
+      const typed = await typeSlash(hc, address, words(data.text));
+      return typed.ok ? send(res, 200, { ok: true }) : send(res, 422, { error: typed.why });
     }
     if (path === 'task-stop') {
       // Stops a task's turn, as Escape does in its terminal. Only a task that runs in a terminal of its own.
@@ -1080,11 +1250,11 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
 // with RESTART once nothing is being answered. The first then starts it again, on the new code, at the same address.
 // The open pages see the address answer again a moment later and, when the page's own code changed, reload
 // themselves (web/app.js: what is typed is kept).
-export async function web({ dir = null, run, hc, home, port = WEB.port, open = false, opener = null, origins = [], far = null, features = null, promptDir = dir, listen = '127.0.0.1', again = false, version = null }) {
+export async function web({ dir = null, run, hc, home, port = WEB.port, open = false, opener = null, origins = [], far = null, features = null, promptDir = dir, listen = '127.0.0.1', again = false, version = null, ask = null, chatCwd = null }) {
   const running = { version: cloneVersion(CODE) ?? version, ...codeOf() };
   let restart = null;
   const asked = new Promise((done) => { restart = () => done(RESTART); });
-  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir) });
+  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir) });
   await new Promise((done, fail) => { app.once('error', fail); app.listen(port, listen, done); });
   const at = `http://${listen === '127.0.0.1' ? 'localhost' : listen}:${port}`;
   const v = running.version ? ` ${running.version}` : '';

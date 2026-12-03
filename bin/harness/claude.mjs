@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promptSettings } from '../prompts.mjs';
 import { feedFlags } from '../feed.mjs';
 import { launch as launchTerminal, newSessionId, runningTerm, terminalArgs, termJobOf, termName } from './claude-terminal.mjs';
@@ -307,6 +307,38 @@ export function findTranscript(home, id) {
     if (existsSync(file)) return file;
   }
   return null;
+}
+
+// The session a session became when the person ran /clear in it: Claude Code starts a new one in the same process,
+// and the new one's transcript opens by naming the one it came from ({"type":"derived-from", … "via":"clear"}).
+// Answers the newest such session's id (following one /clear after another), or null when it was never cleared.
+export function clearedTo(home, id) {
+  let now = id;
+  for (let hops = 0; hops < 50; hops++) {
+    const file = findTranscript(home, now);
+    if (!file) break;
+    let born = 0;
+    try { born = statSync(file).birthtimeMs; } catch { break; }
+    let next = null;
+    for (const name of readdirSync(dirname(file))) {
+      if (!name.endsWith('.jsonl') || name === `${now}.jsonl`) continue;
+      const other = join(dirname(file), name);
+      let st;
+      try { st = statSync(other); } catch { continue; }
+      if (st.mtimeMs < born) continue;
+      let head = '';
+      try { const fd = openSync(other, 'r'); try { const buf = Buffer.alloc(Math.min(st.size, 16_384)); readSync(fd, buf, 0, buf.length, 0); head = buf.toString('utf8'); } finally { closeSync(fd); } } catch { continue; }
+      const line = head.split('\n').find((l) => l.startsWith('{"type":"derived-from"'));
+      if (!line) continue;
+      let from = null;
+      try { from = JSON.parse(line); } catch { continue; }
+      if (!(from.sessions ?? []).some((s) => s?.id === now && s.via === 'clear')) continue;
+      if (!next || st.birthtimeMs > next.at) next = { id: name.slice(0, -6), at: st.birthtimeMs };
+    }
+    if (!next) break;
+    now = next.id;
+  }
+  return now === id ? null : now;
 }
 
 const textOf = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') : '');

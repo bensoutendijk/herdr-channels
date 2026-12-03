@@ -92,7 +92,8 @@ import * as P from './prompts.mjs';
 import { checkRelease, CLONE, readInstall, releaseStatus, update as updateClone, UpdateRefused, updateInBackground } from './release.mjs';
 import { cloudId, cloudUrl, listCloudSessions, probeAttach, sendToCloudSession, startCloudSession } from './cloud.mjs';
 import * as claude from './harness/claude.mjs';
-import { alive, cleanEnv, exited, findTranscript, installedClaude, promptDraft, readJson, readLive, readTranscript, remoteOn, remoteUrl, renameJob } from './harness/claude.mjs';
+import { askClaude } from './slash.mjs';
+import { alive, cleanEnv, clearedTo, exited, findTranscript, installedClaude, promptDraft, readJson, readLive, readTranscript, remoteOn, remoteUrl, renameJob } from './harness/claude.mjs';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from './harness/index.mjs';
 import { FEED_WAIT, feedApproved, feedServer, inboxDir, jobHasFeed, messageState, pushWaiting, queueMessage, sessionsWaiting, waitingFor } from './feed.mjs';
 import { BackendError, loadBackend, otherMachines } from './backends/index.mjs';
@@ -495,7 +496,7 @@ function taskRow(t, sessionId, name, remote = null) {
 
 // Channels in the user's order. A channel's position (1 is the top) counts the channels that aren't archived; an
 // archived channel has none. The herdr mod moves a channel with that number.
-export const FEATURES = ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal', 'refresh-tasks', 'everything'];
+export const FEATURES = ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal', 'refresh-tasks', 'everything', 'chat-follow'];
 
 // The harnesses this command can run tasks on, for the mod and the chat: each one's id, label, whether it is on here,
 // its version when installed, and what it offers (caps). Claude Code first.
@@ -2806,6 +2807,8 @@ export async function tick({ dir, deps, now = Date.now(), ensure = ensureChat })
   }
   try {
     const beat = readJson(tickFile(dir));
+    // A chat the person cleared in its terminal is followed to its new session.
+    for (const c of readStore(dir).channels ?? []) { if (c.chat && !c.archived_at) { try { followChat({ dir, deps, name: c.name }); } catch { /* next tick */ } } }
     const runs = updateStore(dir, (store) => R.claimDue(store, now, { ...WORDS, bootedAt: Date.now() - uptime() * 1000 }));
     for (const x of runs) tickLog(dir, R.claimLine(x));
     // The run ledger: runs past their deadline end (unreported, undelivered, or their tasks' outcome). A gap since
@@ -3002,12 +3005,28 @@ function chatEnded(dir, channelId, code, loop) {
 const writeChatInfo = (dir, channelId, info) => writeAtomic(chatFile(dir, channelId), `${JSON.stringify(info)}\n`);
 const dropChatInfo = (dir, channelId) => { try { if (readJson(chatFile(dir, channelId))?.pid === process.pid) rmSync(chatFile(dir, channelId), { force: true }); } catch { /* gone */ } };
 
+// /clear in a chat starts a new session in the same Claude Code: the channel's chat is that session from then on, so
+// what reads the chat (the web app, a restart's --resume, its held prompts) reads the conversation the person sees.
+// Answers { session_id, changed }.
+export function followChat({ dir, deps, name }) {
+  const c = channelOf(readStore(dir), name);
+  const was = c.chat?.session_id ?? null;
+  if (!was || (c.chat.harness || DEFAULT_HARNESS) !== DEFAULT_HARNESS || c.chat.machine !== LOCAL) return { session_id: was, changed: false };
+  const now = clearedTo(deps.home, was);
+  if (!now) return { session_id: was, changed: false };
+  updateStore(dir, (store) => { const x = channelOf(store, name); if (x.chat?.session_id === was) { x.chat.session_id = now; x.chat.cleared_from = was; } });
+  const info = readJson(chatFile(dir, c.id));
+  if (info?.session_id === was) writeAtomic(chatFile(dir, c.id), `${JSON.stringify({ ...info, session_id: now })}\n`);
+  return { session_id: now, changed: true };
+}
+
 // The channel's chat, every time the mod needs its tab. On Claude Code: the first time a new session id is recorded as
 // the chat before claude starts; after that the same session resumes, or starts again under the same id when it never
 // got a transcript (opened, nothing typed). On Codex: see codexChat. A chat whose harness the channel no longer asks
 // for is kept aside (`chat_was`), and comes back when the channel asks for that harness again. The listener runs
 // beside it for as long as it runs.
 async function chat({ dir, deps, name }) {
+  try { followChat({ dir, deps, name }); } catch { /* no such channel yet, or nothing to follow: below says so */ }
   const { id, recorded, channelId, harness } = updateStore(dir, (store) => {
     const c = channelOf(store, name);
     const want = chatHarnessOf(c);
@@ -3533,7 +3552,7 @@ export function parseArgs(args) {
   const pos = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--json' || a === '--all' || a === '--once' || a === '--hook' || a === '--bg' || a === '--off' || a === '--on' || a === '--take' || a === '--open' || a === '--cloud' || a === '--auto' || a === '--check' || a === '--status' || a === '--empty' || a === '--none' || a === '--stop') opts[a.slice(2)] = true;
+    if (a === '--json' || a === '--all' || a === '--once' || a === '--hook' || a === '--bg' || a === '--off' || a === '--on' || a === '--take' || a === '--open' || a === '--cloud' || a === '--auto' || a === '--check' || a === '--status' || a === '--empty' || a === '--none' || a === '--stop' || a === '--follow') opts[a.slice(2)] = true;
     else if (a === '--no-remote-control') opts.noRemoteControl = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (VALUED.has(a) || REPEATED.has(a) || (a.includes('=') && (VALUED.has(a.split('=')[0]) || REPEATED.has(a.split('=')[0])))) {
@@ -3723,8 +3742,13 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       return 0;
     }
     if (sub === 'chat') {
-      if (pos.length !== 1) fail('channels chat <channel> [--bg [--json]]');
+      if (pos.length !== 1) fail('channels chat <channel> [--bg [--json]] | chat <channel> --follow [--json]');
       if (channelName(pos[0]) === EVERYTHING) ensureEverything(dir);
+      if (opts.follow) {
+        const r = followChat({ dir, deps, name: channelName(pos[0]) });
+        console.log(opts.json ? JSON.stringify(r) : r.changed ? `#${pos[0]}'s chat was cleared: it is session ${r.session_id} now.` : `#${pos[0]}'s chat is the session it was.`);
+        return 0;
+      }
       if (opts.bg) {
         const r = await ensureChat({ dir, deps, channel: channelName(pos[0]) });
         console.log(opts.json ? JSON.stringify(r) : `#${pos[0]}'s chat ${r.started ? 'started' : 'is running'} in terminal ${r.address}.`);
@@ -4115,6 +4139,9 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       try {
         const code = await web({ dir: store, origins, ...more, ...(opts.listen ? { listen: opts.listen } : {}),
           home: deps.home, port, open: Boolean(opts.open), again: process.env.CHANNELS_WEB_SERVE === 'again', version: opts.command != null ? null : readBuild(dir)?.version ?? null,
+          // What a session can run (its slash commands, models, MCP servers): a headless Claude Code says.
+          ask: (cwd, wants) => askClaude(deps.claude, cwd, wants, { env: cleanEnv(process.env) }),
+          chatCwd: opts.command != null ? null : deps.projects,
           run,
           hc: (args) => deps.run(deps.hc, args, { timeout: 50_000 }),
           opener: (url) => { deps.run(deps.open, [url]).catch(() => {}); },

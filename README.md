@@ -80,6 +80,7 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | `bin/cloud.mjs` | [Cloud tasks](#cloud-tasks): every call to Claude Code's private sessions API, standalone |
 | `bin/release.mjs` | [Versions and updates](#updating): the installed version, the check against GitHub Releases, `channels update` |
 | `bin/web.mjs`, `web/` | [The web app](#the-web-app): the server behind `channels web`, and the page it serves (plain JavaScript and CSS, no build step) |
+| `bin/slash.mjs` | The web app's `/` menu: asking Claude Code what a session can run, and typing a command into its terminal |
 | `bin/far.mjs` | [The web app on a server](#the-web-app-on-a-server): reading tasks on a store's other machines through the store's own command |
 | `install.mjs` | Installer for the command, mod and layout |
 | `test/` | Tests for the command and the installer |
@@ -779,6 +780,20 @@ channels web --port 5000
   an empty box brings back your last message.
 
   <img src="docs/web-message-menu.png" width="720" alt="The #storefront chat. A message of the person's has a picture above it, a green thumbnail reading BLUE 42, and asks what two words are written in the image; the chat read the file and answered BLUE 42. A menu is open on that answer: Reply to this message, Copy message, Copy link to message. Below, a message that replies to it shows the quoted words BLUE 42 above Say only: got it.">
+- **Skills and commands.** Type `/` at the start of a message (or press the / button) for the
+  skills and commands that chat or task has: your own skills and commands, the project's, the
+  plugins', and Claude Code's own, each with what it is for. The list is Claude Code's, asked for
+  in the folder the session works in. Keep typing to narrow it, ↑ ↓ to move, Enter or Tab to pick,
+  Escape to close. A picked command waits in the box for its arguments; Enter runs it in the
+  session, and what it prints shows in the conversation. The model named in the message box is a
+  button: it switches the model for that chat or task only. `/mcp` opens the session's connectors
+  and MCP servers, to reconnect one or turn it on or off, and `/usage` the plan's limits. A
+  command that only draws a screen in a terminal is left out of the list or asks for its argument
+  (`/effort high`), and one typed anyway is answered with why it can't run here. `/clear` starts
+  the chat afresh, and the channel follows it to the new conversation. A task that has no terminal
+  of its own takes its skills, and none of Claude Code's own commands.
+
+  <img src="docs/web-slash.png" width="720" alt="The #demo chat in the web app with /co typed in the message box. Above the box a list of commands, each with what it is for: /code-review, lit, then /compact, /config, /context, /usage, and others whose names hold co, one of them marked synced. Its foot says arrows to move, Enter or tab to pick, esc to close. In the chat behind it, a /clear the person ran. The message box has a / button, lit, and the model, Sonnet 5.5, with a small arrow.">
 - **Talking.** Hold Space in an empty message box (or with the keyboard nowhere) and talk; let go
   to finish, Escape throws it away. The microphone button does the same by clicks. The words are
   made by the browser's own speech recognition (in Chrome that is the browser maker's service, so
