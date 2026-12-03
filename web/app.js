@@ -10,7 +10,7 @@
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { ic, st } from './icons.js';
-import { age, blockHtml, blocksOf, dayLine, esc, linker, promptOptions, quoted, quoteOf } from './text.js';
+import { age, blockHtml, blocksOf, dayLine, esc, linker, promptOptions, quoted, quoteOf, running } from './text.js';
 import { joinWords, listen, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -1195,10 +1195,7 @@ function startVoice(box, held = false) {
 }
 
 // ---------- beside the turn: the session's to-do list, its helpers, commands left running, workflows ----------
-const elapsed = (at) => {
-  const s = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 1000));
-  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
-};
+const elapsed = (at) => running(at);
 // What a conversation has running now: the jobs its transcript started, less those seen to have ended since.
 function runningOf(sid, th) {
   const live = S.live.get(sid) ?? {};

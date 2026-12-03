@@ -803,7 +803,10 @@ channels web --port 5000
   the whole list), each helper it started (what it is doing now, how long it has run, and its steps
   when opened), each command left running (its latest line, and its output when opened) and each
   workflow (its phases and the helpers in each). They stay after the turn ends, under "Still
-  working in the background", until each one finishes. Afterwards a helper's step in the folded
+  working in the background", until each one finishes. One drops off as soon as it has ended,
+  however that happened: it finished, the session stopped it, or the session was restarted or its
+  process went away and took it along (nothing a session leaves running outlives its process).
+  One that has run for more than a day counts in days ("2d 4h"). Afterwards a helper's step in the folded
   line opens onto what it did and what it reported.
 
   <img src="docs/web-background-work.png" width="720" alt="The #storefront chat after its turn has ended. Above the message box a strip headed Still working in the background has three rows, each with a turning ring and how long it has run: the helper Hoodie pages, opened to show its three steps so far; the helper Tee pages; and the command Check the product pages, whose latest line says checked page 7 of 12.">

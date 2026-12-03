@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, shellRun, shellWords, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
+import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, runOf, settleJobs, shellRun, shellWords, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
-import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf } from '../web/text.js';
+import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf, running } from '../web/text.js';
 import { joinWords, listen } from '../web/voice.js';
 import { hold } from '../bin/prompts.mjs';
 
@@ -557,6 +557,65 @@ test('what a session runs beside its turn: its to-do list, helpers, a command le
   assert.deepEqual(live.wwww3333, { doing: '1 of 2 helpers done', phases: [{ title: 'Review', agents: [{ id: 'r1', label: 'review:cart', doing: '', steps: 0, state: 'done' }] }, { title: 'Verify', agents: [{ id: 'v1', label: 'verify:cart', doing: 'Ran Run the cart tests', steps: 1, state: 'running' }] }] });
   // A file outside a session's own output folder is never read, whatever a transcript names.
   assert.equal(jobsLive(file, { jobs: jobs.map((j) => (j.kind === 'command' ? { ...j, out: join(home, `${SID}.jsonl`) } : j)) }, 'bbbb2222').bbbb2222.out, '');
+});
+
+test('what a session left running drops off when it has ended, however the end is (or is not) written', (t) => {
+  const at = (n) => `2026-01-05T10:${String(n).padStart(2, '0')}:00.000Z`;
+  const bg = (id, task, n, what = 'Wait for the resend') => [
+    line({ type: 'assistant', uuid: `a-${id}`, timestamp: at(n), message: { content: [use(id, 'Bash', { command: 'until check; do sleep 20; done', description: what, run_in_background: true })] } }),
+    line({ type: 'user', uuid: `r-${id}`, timestamp: at(n), toolUseResult: { backgroundTaskId: task }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'Command running in background' }] } }),
+  ];
+  const states = (lines) => Object.fromEntries(parseThread(lines.join('\n')).jobs.map((j) => [j.id, j.state]));
+  const start = [user('Go.'), ...bg('b1', 'bone', 1), ...bg('b2', 'btwo', 2)];
+  assert.deepEqual(states(start), { bone: 'running', btwo: 'running' });
+
+  // The session stopped it itself: Claude Code writes the tool's answer and no notice.
+  const stop = (id, task, extra = {}) => [
+    line({ type: 'assistant', uuid: `a-${id}`, timestamp: at(3), message: { content: [use(id, 'TaskStop', { task_id: task })] } }),
+    line({ type: 'user', uuid: `r-${id}`, timestamp: at(3), toolUseResult: { message: `Successfully stopped task: ${task}`, task_id: task, task_type: 'local_bash' }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'stopped', ...extra }] } }),
+  ];
+  assert.deepEqual(states([...start, ...stop('s1', 'bone')]), { bone: 'stopped', btwo: 'running' });
+  assert.deepEqual(states([...start, ...stop('s1', 'bone', { is_error: true })]), { bone: 'running', btwo: 'running' }); // it couldn't be stopped
+
+  // Its end was queued as the process went down, and never said.
+  const queued = line({ type: 'queue-operation', operation: 'enqueue', timestamp: at(4), content: '<task-notification>\n<task-id>btwo</task-id>\n<status>failed</status>\n<summary>x</summary>\n</task-notification>' });
+  const q = parseThread([...start, turnEnd, queued].join('\n'));
+  assert.deepEqual(q.jobs.map((j) => j.state), ['running', 'failed']);
+  assert.equal(q.working, false); // a notice is no one speaking
+
+  // The session was resumed in a new process: Claude Code says so of one command, and it is true of them all.
+  const resumed = line({ type: 'user', uuid: 'n1', timestamp: at(9), origin: { kind: 'task-notification' }, message: { role: 'user', content: "<task-notification>\n<task-id>btwo</task-id>\n<status>stopped</status>\n<summary>Background shell command didn't finish before the previous session ended</summary>\n</task-notification>" } });
+  assert.deepEqual(states([...start, resumed, ...bg('b3', 'bthree', 10)]), { bone: 'stopped', btwo: 'stopped', bthree: 'running' });
+
+  // The conversation was compacted: what Claude Code then lists as running still is, the rest has ended.
+  const compact = line({ type: 'system', subtype: 'compact_boundary', timestamp: at(5) });
+  const listed = (task, status = 'running') => line({ type: 'attachment', uuid: `t-${task}`, timestamp: at(5), attachment: { type: 'task_status', taskId: task, taskType: 'local_bash', status } });
+  assert.deepEqual(states([...start, compact, listed('btwo')]), { bone: 'stopped', btwo: 'running' });
+  assert.deepEqual(states([...start, compact, listed('btwo', 'completed')]), { bone: 'stopped', btwo: 'done' });
+  assert.deepEqual(states([...start, compact]), { bone: 'running', btwo: 'running' }); // no list: nothing is known
+  assert.deepEqual(states([...start, compact, listed('btwo'), said({ type: 'text', text: 'On.' }), ...bg('b4', 'bfour', 12)]), { bone: 'stopped', btwo: 'running', bfour: 'running' });
+
+  // Nothing written at all: the process the session runs in now started after the command did, or there is none.
+  const jobs = () => parseThread(start.join('\n')).jobs;
+  assert.deepEqual(settleJobs(jobs(), null).map((j) => j.state), ['running', 'running']); // another machine's: can't say
+  assert.deepEqual(settleJobs(jobs(), { alive: true, since: Date.parse(at(0)) }).map((j) => j.state), ['running', 'running']);
+  assert.deepEqual(settleJobs(jobs(), { alive: true, since: Date.parse(at(2)) - 30_000 }).map((j) => [j.state, Boolean(j.lost)]), [['stopped', true], ['running', false]]);
+  assert.deepEqual(settleJobs(jobs(), { alive: false, since: null }).map((j) => j.state), ['stopped', 'stopped']);
+  const home = mkdtempSync(join(tmpdir(), 'run-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  assert.equal(runOf(home, SID), null); // no Claude Code records here
+  mkdirSync(join(home, '.claude', 'sessions'), { recursive: true });
+  assert.deepEqual(runOf(home, SID), { alive: false, since: null });
+  writeFileSync(join(home, '.claude', 'sessions', `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: SID, startedAt: 1234 }));
+  assert.deepEqual(runOf(home, SID), { alive: true, since: 1234 });
+
+  // A long wait reads in days, not hundreds of hours.
+  const now = Date.parse('2026-01-22T00:00:00.000Z');
+  assert.equal(running('2026-01-21T23:59:18.000Z', now), '42s');
+  assert.equal(running('2026-01-21T23:54:53.000Z', now), '5m 07s');
+  assert.equal(running('2026-01-21T20:55:00.000Z', now), '3h 05m');
+  assert.equal(running('2026-01-05T09:10:00.000Z', now), '16d 14h');
+  assert.equal(running('nonsense', now), '');
 });
 
 test('a message that opens with "!" is a shell command: it is drawn as one, and a task takes it either way', async (t) => {
