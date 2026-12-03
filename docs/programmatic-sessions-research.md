@@ -1,218 +1,229 @@
-# The web app without the terminal: research
+# The web app without the terminal: research and plan
 
-Could `channels web` run its chats and tasks through Claude Code's programmatic interface, in place of typing
-into terminals and reading transcripts? Tried for real on 2026-12-03 with Claude Code 2.1.335 and
-`@anthropic-ai/claude-agent-sdk` 0.3.335 on macOS (plus one session on a Linux server over ssh), signed in to a
-claude.ai Max subscription. The prototype was a throwaway kept outside this repo. Nothing in the product changed.
+Could `channels web` run every chat and task through Claude Code's programmatic interface, with no terminal and
+no Herdr layout anywhere? Tried for real on 2026-12-03 with Claude Code 2.1.335 and
+`@anthropic-ai/claude-agent-sdk` 0.3.335, on macOS and on a Linux home server, signed in to a claude.ai
+subscription. The prototype was a throwaway kept outside this repo. Nothing in the product changed.
 
-**Recommendation: a hybrid.** Let the web app run its own sessions through a small session host, and hand a
-session over to a terminal and back when Herdr is wanted: the page then gets real events and requests instead of
-typing and guessing, but a terminal can't watch a session the host holds.
+The decision this follows: the Herdr app UI is to be retired completely. An earlier version of this page
+recommended a hybrid that handed sessions to a terminal and back; that part is dropped.
 
-- **Biggest gain:** what the session is doing and asking arrives as structured events and requests: streaming
-  text, running or idle, background work, questions, approvals, auto-mode blocks.
-- **Biggest loss:** the session lives inside the program that started it. No terminal can watch it at the same
-  time, and a server that restarts can't pick a running one back up.
+## The answer
 
-## Which interface
+**The full move holds**, for Claude Code. A session host, a service of its own, runs every chat and task, passes
+their messages itself, and brings every session back after it is killed.
 
-The **Claude Agent SDK** (`query()` with streaming input). Underneath it is
-`claude -p --input-format stream-json --output-format stream-json` plus a control protocol over the same pipe,
-which the `/` menu already speaks by hand (`bin/slash.mjs`). The SDK is the documented way to use it. It ships
-its own 400 MB copy of Claude Code, but takes the installed one (`pathToClaudeCodeExecutable`), which is what
-was tested. This repo has no npm dependencies today, so adopting it is the first.
+- **Gained:** what a session does and asks arrives as events and requests. No hidden terminals, no typing into
+  screens, no channel approval, no startup click.
+- **Lost:** sessions in the Claude apps (Remote Control), Code Mode, the terminal-only screens, and any terminal
+  to watch or take over a session.
+- **Size:** about 5,000 lines of product code before tests, in 8–10 pull requests, plus changes in the hub (the
+  home server's software that reaches sessions for a chat app). A rough guess.
+- **Not yet shown:** a Codex chat with no terminal, a real reboot, and the host on an organization account.
 
-Three things a session needs here are **not** in the documented surface: Remote Control
-(`enableRemoteControl`), channel events (`enableChannel`) and the Artifact tool (`CLAUDE_CODE_ARTIFACT=1`).
-All three work, and any release can change them.
+## Why there are hidden terminals today
 
-## A long-lived conversation
+Read in the code. A work laptop whose organization has not approved the channel plugin is one reason, not the only
+one.
+
+| Reason | Where | With a host |
+| --- | --- | --- |
+| A task there needs the feed as a **development** channel. `claude --bg` loads only approved channels (`--bg`, `--resume` and `/background` restart in a worker that drops the development flag), so the task runs as a plain `claude` in a hidden terminal | `bin/harness/claude-terminal.mjs`, `start` in `bin/harness/claude.mjs` | Gone: no channel at all |
+| **Every chat, on every machine,** runs in a hidden herdr-core terminal. That is how text reaches it and how its own development-channel warning is answered | `channels chat --bg`, the listener in `bin/channels.mjs` | Gone |
+| The web app sends, stops and interrupts by typing; a refresh reads the prompt for a draft | `bin/web.mjs`, `bin/channels.mjs` | Gone: calls and events |
+| A **Code Mode** task runs only in the foreground | `codeMode` in `bin/harness/claude.mjs` | **Lost** (below) |
+| A **Codex chat**, and a Codex task when Codex's service can't be reached | `bin/harness/codex.mjs` | Needs the chat driven through Codex's app server, as its tasks are. **Not tried** |
+
+So the work laptop's hidden windows are not needed under a host: nothing there depends on a channel.
+
+## Messages, passed by the host
+
+Tried: a prototype host ran a chat and a task. A session sends with a command that talks to the host over a local
+socket, as `channels send` is used today. A message to the task mid-turn was followed, and when the task finished
+the host told the chat, which reported it as unchecked.
+
+**How it looks to the model.** The host can label a message's origin (`human`, `channel`, `peer`,
+`task-notification`, or none). In all five cases the model saw the same thing, and the transcript kept only the
+`human` label:
+
+- idle: an ordinary user message;
+- mid-turn: "The user sent a new message while you were working: …".
+
+So the host has to say who a message is from **in its first words** (`#shop chat — …` for the person's relayed
+words, `[from <task>] …` for a task, `[from channels, not the user] …` for the host). Two consequences:
+
+- The person's words are followed mid-turn. Today a channel event mid-turn is framed "This is NOT from your user",
+  and a session can decline it.
+- Anything that is **not** the person's words must wait until the receiving session is idle. Otherwise a task's
+  report arrives under "The user sent a new message". The prototype did not build the wait.
+
+## Nothing lost: persistence
+
+### Design
+
+1. **The host is its own service**, apart from the web server: a LaunchAgent on macOS, a systemd user unit with
+   lingering on Linux, restarted whenever it exits. The web server is only its client, so a web release restarts
+   nothing that runs.
+2. **A journal**, written before anything is acknowledged: each session's id, folder and options; whether it is
+   running, waiting or idle; messages not yet in its transcript; background work still running.
+3. **Updates wait.** Asked to stop, the host takes no new turn and exits when every session is idle with no
+   background work. (The prototype waited for turns only.)
+4. **On start**, for every session in the journal:
+   - kill a `claude` left from the old host, with its child processes, before opening the session again (the
+     prototype killed only `claude`, and its shell commands lived on);
+   - resume the same session id;
+   - if a turn was running or waiting, send: "This session was restarted while a turn was running. Nobody has sent
+     anything new. Check what was already done before repeating any step, then finish the work.";
+   - if background work was running, name it and say it is gone with no result;
+   - send again every journalled message the transcript does not have;
+   - drop a pending approval: the resumed turn asks again;
+   - give up after a few tries and say so on the page.
+5. A turn the person stopped is idle in the journal, so it is not resumed.
+
+**The host's own message is better than Claude Code's switch.** `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` continues a
+turn by itself, but hides the cut-off call from the model: in one run it repeated the first step of a command.
+Adding `CLAUDE_CODE_RESUME_SHOWS_CUT_OFF_CALLS` showed the call, and that run stopped without finishing. With the
+switch off, the model sees "[Tool call interrupted: … outcome is unknown …]" and then the host's message.
+
+### What happened when it was killed
+
+The command under test: write `step1`, wait 25 s, write `step2`.
+
+| Killed mid-turn | Came back by itself |
+| --- | --- |
+| Host, `claude` and the command at once, on macOS (four runs with the design above) | Each finished; `step1` never twice. A message sent just before the kill was delivered |
+| Only the host (its `claude` still running) | The new host killed the orphan, resumed, and the session waited for the still-running command |
+| Host with an approval open | Asked again; answered; done |
+| Asked to stop (an update) | Waited for the turn to end, then exited |
+| **The real thing, systemd on the Linux server:** `kill -9`, one session mid-turn, one waiting on a background command | New host 4 s later. Both finished; the second saw its background job had died and ran it again |
+| **The same under launchd on macOS** | The same. `claude` under launchd used the existing sign-in |
+
+### What this does not promise
+
+- The cut-off step's outcome is **unknown**, and "check first" is the model's behaviour, not a guarantee. A step
+  that can't be checked (a message sent, a payment) could be repeated.
+- Text being streamed when it died is gone.
+- Wake-ups and schedules a session set for itself live in its process. Not tried, and not tracked by the prototype.
+- Subagents and workflows running at the kill: not tried.
+- A real reboot was not done (killing everything stands in for it). On macOS a LaunchAgent starts only once the
+  user has logged in.
+
+## Remote Control: what is given up
+
+Without it, for these sessions:
+
+- they do not appear in claude.ai/code or the Claude desktop and phone apps: no list there, no following, no
+  messages, no approving;
+- no push from the Claude app when one needs you or finishes. The web app notifies only while its page is open, so
+  **with the page closed nothing reaches a phone**;
+- the hub's way of messaging a running session (`claude -p --cloud <id>`) stops working.
+
+It can be kept: `enableRemoteControl(true, name)`, undocumented, returned a link and connected, and a message sent
+through claude.ai ran a turn. How it looks and approves **in the apps was not checked**. The plan assumes it is
+given up, and that a chat app reaching sessions through the hub covers reading, messaging and answering.
+
+## The hub's agents tools
+
+Tried on the server, calling the hub's own code against a live host-run session:
+
+| Tool | Host-run session today |
+| --- | --- |
+| list sessions | **Works.** `claude agents --json` lists it, with running, idle or waiting. Name it (`--name`) or the title is blank |
+| read a session, its messages | **Works**: state, last message, thread |
+| what it is waiting on | Shows only "input needed", as something it can't answer |
+| send a message | **Fails**, running or idle: "This session has no link to the Claude app" |
+| answer a prompt or question | **Nothing to answer**: the hub's permission hook returns early unless the session is a terminal one |
+| start a session | From the code: still `claude --bg`, outside the host |
+| stop, rename | From the code: need a background job, which these don't have |
+| wake (tell the chat app a session needs you) | From the code: reads the same state, so should work. Not tried |
+
+What has to change there: send, list pending prompts, answer, start, stop and rename all go through the host's
+local API, which replaces the hook for these sessions. If the host closes idle sessions, the hub must list them
+from the host too. The hub also has its own `channels` command, which has to move onto the host (the core-and-adapter
+step in [one-system.md](one-system.md) makes that one change, not two).
+
+## A work laptop on an organization account
+
+Checked by hand there, 2026-12-03: `claude -p` with streaming JSON output, no API key set, answered and counted
+against the work account. **Not tried there:** the Agent SDK itself (it runs the same `claude`, so no difference is
+expected), a LaunchAgent, the host. Nothing in the design needs a channel, a plugin approval or an API key.
+
+## Also lost with no terminal
+
+- **Code Mode.** With `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`, on a machine that had already accepted it, a
+  programmatic session had the same tools as without and did not use `REPL`.
+- **Screens with no replacement:** `/permissions`, `/memory`, `/hooks`, `/plugin`, `/add-dir`, `/status`. Today the
+  answer is "use the terminal"; then there is none the app knows of. By hand, a session can still be stopped in the
+  host and opened with `claude --resume`.
+- **Signing in again** still takes a terminal, once, by hand.
+- **Folder trust is not asked:** a programmatic session runs in any folder, and a project's `.mcp.json` server
+  connected without the approval a terminal asks for.
+
+## Plan
+
+| # | Step | Lines, rough |
+| --- | --- | --- |
+| 1 | The session host: service, journal, recovery, messaging, requests, one owner per session, local API | 1,200 |
+| 2 | Channel chats in the web app on the host (events to items; the transcript parser stays for history). First thing visible: stop and judge here | 600 |
+| 3 | Tasks on the host: start, send, notices, worktrees, move, archive, and restart-when-idle in place of refresh | 800 |
+| 4 | What only the Herdr layout does today, into the web app and host: routines, notification rules, harness controls, restore, update checks and restarts | 900 |
+| 5 | Codex chats with no terminal (try it first) | 300 |
+| 6 | The hub: use the host's API, move its channels onto the core | 800 |
+| 7 | Other machines: a host on each, store verbs for send, answer and an event stream | 500 |
+| 8 | Remove the Herdr mod, herdr-core, the typing code and, for host sessions, the prompt hook | (deletes) |
+
+About 5,000 lines before tests (tests about as much again). It adds the repo's first npm dependency.
+
+**Changeover.** A session keeps its id and transcript going from a terminal or background job to the host. One
+owner at a time: stop the old one first. A second program may open a session another holds (two writers), and
+`claude --bg --resume` of a held one makes a copy, so the host must be the only thing that opens sessions. Move one
+machine at a time, and retire Herdr after step 4.
+
+**Before step 1:** decide whether the terms point below matters, and try the host as a LaunchAgent on the work
+laptop.
+
+## Reference: the interface
+
+The **Claude Agent SDK** (`query()` with streaming input), which is
+`claude -p --input-format stream-json --output-format stream-json` plus a control protocol over the same pipe. It
+ships its own 400 MB copy of Claude Code but takes the installed one (`pathToClaudeCodeExecutable`), which is what
+was tested. Not in its documented surface: Remote Control, `enableChannel`, and the Artifact tool
+(`CLAUDE_CODE_ARTIFACT=1`). Any release can change them. The plan relies only on the last, a risk accepted.
 
 | Tried | Result |
 | --- | --- |
-| Streaming text and tool steps | Works: partial text deltas, then each tool call and its result |
-| A message sent mid-turn (steer) | Works: taken into the running turn, which ended as the new message asked |
-| Interrupt | Works: `interrupt()`; the tool is rejected and the turn ends |
-| Resume later | Works: same session id, same transcript; ready in about 0.25 s |
-| Switch model | Works: `setModel()`, mid-session |
-| Compact | Works: send `/compact`; a `compact_boundary` event with the token counts |
-| State | `session_state_changed` (with `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`), `task_started`, `task_notification`, `background_tasks_changed` |
-| Context and usage | `getContextUsage()`, and an experimental usage call |
+| Streaming text and tool steps | Works |
+| A message sent mid-turn (steer), interrupt | Work |
+| Resume later | Same id and transcript; ready in about 0.25 s |
+| Switch model, `/compact` | Work |
+| State, background work | `session_state_changed` (with `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`), `task_started`, `task_notification` |
+| Permission prompts, the question tool, plan mode | All arrive at one callback (`canUseTool`); answers and refusals with words work |
+| Auto mode | Works; a block arrives as a `permission_denied` event |
+| `CLAUDE.md`, auto memory, skills, commands, plugins, hooks | Work |
+| MCP servers, connectors, sign-in | Connect with stored sign-ins; a server needing one gave back an authorisation URL (not completed) |
+| Subagents, background commands, workflows, output styles | Work |
+| Artifact tool | Missing without the switch; with it, listing worked (publishing not tried) |
+| Slash commands | Skills, `/compact`, `/clear`, `/context`, `/cost`, `/usage`, `/model`, `/effort`, `/output-style`, `/rename` run; screen commands answer "isn't available" |
+| A development channel | Events silently dropped: no screen to accept the warning on |
 
-## Approvals and questions
+**Cost.** Ready in 0.15–0.25 s, first reply of a one-word turn about 1.1 s. An idle session takes 110–160 MB
+(125–175 MB with MCP servers), much as a background job does. Tokens are the same.
 
-Everything arrives at one callback (`canUseTool`), with no hook and no screen:
+**Loading is not a gain.** History still comes from the transcript: on a 66 MB one the product's parser took
+120 ms, the SDK's `getSessionMessages()` 104 ms.
 
-- **Permission prompts**, with why and suggested "don't ask again" rules. Declining with words works: the words
-  reached the session and it did what they said.
-- **The question tool**: the questions and options; answers go back with the call, typed words and multi-select
-  included.
-- **Plan mode**: `ExitPlanMode` arrives as a request. `setPermissionMode()` switches mode live.
-- **Auto mode**: works. Ordinary commands ran without asking; a block (forced with a rule of our own) arrived as
-  a `permission_denied` event with the reason, not as a request.
+**Other machines.** A session runs where its files are. Spawning over ssh works but ties the session to the pipe;
+the sound shape is a host on each machine.
 
-A request waits while the program holds it (tried for seconds, not hours). If the program dies while one is open, it fails ("Stream
-closed") and the session reports it couldn't do the thing. In a terminal today the prompt stays up.
+## Reference: sign-in and policy
 
-## What carries over from a normal session
-
-| Thing | Result |
-| --- | --- |
-| `CLAUDE.md`, auto memory | Loaded; same memory folder |
-| Skills, custom commands (user, project, synced) | Listed and run |
-| Plugins | An enabled plugin loaded and its MCP server connected |
-| Hooks (`SessionStart`, `PreToolUse`, `Stop`) | Ran |
-| MCP servers | User, project and claude.ai connectors connected with the stored sign-ins. A project's `.mcp.json` server connected without the approval a terminal asks for |
-| MCP sign-in | A server needing sign-in gave back an authorisation URL (`mcpAuthenticate`, not completed); turning a server off and on and reconnecting work |
-| Subagents | Work, with their messages and progress as events |
-| Background commands | Work. The session wakes itself when one ends; `stopTask()` stops one |
-| Workflows | Work |
-| Output styles | Work (`settings.outputStyle`, `/output-style`) |
-| Artifact tool | **Missing by default.** `CLAUDE_CODE_ARTIFACT=1` brought it back (listing worked; publishing wasn't tried) |
-| Workspace trust | Not asked: a programmatic session runs in any folder |
-| Plugin mods that draw in the terminal | Not tested; there is no screen to draw on |
-
-**Slash commands.** The list comes from the session itself. Sent as a message:
-
-- **Run:** skills and custom commands, `/compact`, `/clear` (a new session id), `/context`, `/cost`, `/usage`,
-  `/model <name>`, `/effort <level>`, `/output-style <name>`, `/rename <name>`.
-- **"Isn't available in this environment":** `/status`, `/help`, `/resume`, `/permissions`, `/memory`, `/hooks`,
-  `/plugin`, `/add-dir`. `/mcp` prints only a count.
-- **Instead of a screen** the page would draw its own from calls: MCP status, toggle, reconnect and sign-in;
-  models; agents; context; usage; past sessions and their messages; rewind and fork. There is no call for the
-  `/memory`, `/hooks`, `/plugin` or `/permissions` screens.
-
-So the programmatic route does not by itself give the page the terminal's screens. It gives data for some of
-them, and the `/` menu added in 2.24.0 already gets MCP and usage the same way.
-
-## Channel events
-
-- **The development channel does not work.** With `--dangerously-load-development-channels` the server
-  connected and pushed, and the events were silently dropped: there is no screen to accept the warning on.
-  `--channels` alone registered nothing either (the docs describe channels with a one-shot `-p`; a long-lived
-  streaming session is what was tried).
-- **An approved plugin works**, but only after `enableChannel(<server>)`. A real event started a turn while the
-  session was idle, and one pushed mid-turn was taken in, both as `<channel source="plugin:…">`, as today.
-- Mid-turn, Claude Code frames a channel event as "This is NOT from your user", in terminal sessions too. In one
-  run the session declined an instruction that arrived that way.
-- **The host doesn't need channels.** It owns the session, so it can send the same line as an ordinary message,
-  which mid-turn is the person's own words and was followed. For things that are not the person's words (task
-  notices), a message marked `origin: {kind: 'channel'}` read to the model as relayed from outside.
-
-For a session the host runs, then, nothing needs approving by an admin and nothing needs a startup click.
-A terminal session that must reach a host-run one would go through the host (which can read the same inbox the
-feed does; not built).
-
-## Remote Control
-
-Works, through the undocumented `enableRemoteControl(true, name)`: it returned a claude.ai/code link and
-reported `connected`, and a message sent through claude.ai reached the session and ran a turn. That message was
-sent with `claude -p … --cloud <id>`, which the receiving session treats as coming from another session; the CLI
-says the Claude apps send as the user. **Not checked:** how the session looks in the apps, a message typed
-there, and answering an approval from there. Check these by hand before relying on it.
-
-## Moving between front ends
-
-| From → to | Result |
-| --- | --- |
-| Background terminal job, stopped → programmatic | Same id, same transcript, remembers |
-| Programmatic, closed → `claude --bg --resume` | Same id, same transcript, remembers |
-| Programmatic while a background job holds the session | Refused, with a clear message |
-| `claude --bg --resume` while a program holds it | Starts a **copy** under a new id |
-| A second program while one holds it | **Allowed**, same id: two writers on one transcript |
-
-So existing chats keep working during a changeover, one owner at a time. The host must be the only program that
-opens a session, and must stop it before a terminal takes it. Opening a plain `claude --resume` in a visible
-terminal wasn't tried.
-
-## Cost, restarts and loading
-
-- **Start:** ready in 0.15–0.25 s, first reply of a one-word turn about 1.1 s.
-- **Memory, idle:** 110–160 MB per `claude` process, 125–175 MB with its MCP servers. A fresh background job
-  measured the same way was 140 MB (155 with its children) plus a 46 MB terminal host. Much the same.
-  Since resuming is quick, a host can close idle sessions.
-- **Tokens:** the same as any session on the subscription.
-- **Server killed mid-turn** (`SIGTERM` or `SIGKILL`): the `claude` process finished the turn, wrote the
-  transcript and exited. Nothing can reattach to it, so a restarted server sees it only through the file, and
-  must not open the session until it has exited. A background command kept the process alive until it ended.
-- **The server's whole process group killed** (as a service manager does): the session and its commands die at
-  once.
-- **Loading is not a gain.** On a 66 MB transcript the product's own parser took 120 ms and the SDK's
-  `getSessionMessages()` 104 ms: both read the file. History still comes from the transcript; only what happens
-  from now on arrives as events.
-
-The restart results decide the shape: sessions must live in a **separate, rarely restarted host process**, not
-in `channels web`, which restarts itself on every release. Restarting the host still ends what it holds, so an
-update has to wait for idle sessions, as chats do today.
-
-## Tasks on other machines
-
-A session runs where its files are. The SDK can spawn its `claude` over ssh (tried: ready in 1.7 s on a server
-on the same network, tools ran there), but the session then hangs off the ssh pipe, and a sleeping laptop ends
-it. The sound shape is a host on each machine that runs sessions, reached the way the store already reaches
-machines: new verbs for send, answer and an event stream. Until then a far task stays as it is today. One
-computer on its own, such as a work laptop, needs only the local host.
-
-## Sign-in and policy
-
-**Technically:** no API key. A programmatic session used the claude.ai login `claude` already has (it reported
-no key source and the account's subscription). `--bare` is the one mode that would need a key; don't use it.
-
-**Billing:** the same subscription limits as terminal use. A separate Agent SDK credit announced for 2026-06-15
-was [paused](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-plan); a
-monthly API credit added on 2026-10-07 applies only to runs with an API key.
-
-**Terms: an open point.** Anthropic's
-[legal page](https://code.claude.com/docs/en/legal-and-compliance) says developers building products or services,
-"including those using the Agent SDK, should use API key authentication", and may not offer claude.ai login or
-route requests through plan credentials on users' behalf; the same section says this does not prevent "an end user
-from signing in to the unmodified Claude Code binary with their own Claude subscription". The
-[SDK overview](https://code.claude.com/docs/en/agent-sdk/overview) says third parties may not offer claude.ai
-login or rate limits "unless previously approved". This tool offers no login and handles no credential: each
-person runs it with their own installed, unmodified `claude`. That reads as inside the carve-out, but no page
-says so for a published open-source tool. Ask Anthropic before building on it if that matters, above all for an
-organization account.
-
-**Organization accounts** (from the docs; nothing here was run on one):
-
-- Server-managed settings apply to SDK sessions too. Ones that would ask for approval in a terminal apply
-  without asking.
-- No documented setting turns the SDK or `claude -p` off.
-- Channels need the organization to enable them and approve the plugin. The host doesn't need either, because it
-  sends messages itself.
-- Remote Control needs the organization to allow it, as today, and is not documented for SDK sessions.
-- Artifacts can be turned off by the organization, as today.
-- API keys don't work with Remote Control, so moving to a key to settle the terms point would lose it.
-
-## Today's design against it
-
-| | Today | Programmatic |
-| --- | --- | --- |
-| Send | Typed into a terminal, or a channel event | A call; steer and interrupt are real |
-| State | Read from the transcript and process records | Told as events |
-| Questions, approvals | A hook, tasks and chats | One callback, every session |
-| Text as it is written | No | Yes |
-| Watch in Herdr while using the page | Yes | **No** (hand over, or copy) |
-| Survives the web server restarting | Yes | Only with a separate host |
-| Survives its own host restarting | The background daemon adopts jobs | **No** |
-| Needs an approved plugin or a startup click | For tasks, yes | No |
-| Relies on undocumented behaviour | Transcript shapes, typing, the hook | Transcript shapes, three SDK extras |
-| History loading | Parse the file | The same |
-
-## Size of the work
-
-A rough guess, for one computer, in lines of product code before tests (tests about as much again):
-
-1. **The session host** (own process: start, resume, queue, events, requests, one owner per session, close when
-   idle, wait out a restart): about 800.
-2. **Channel chats in the web app on the host** (events to items; the transcript parser stays for history):
-   about 500. This is the first thing a person would see, and the point to stop and judge it.
-3. **Hand-over** with the Herdr layout and `claude --resume`: about 250.
-4. **Tasks** started on the host: notices and sends delivered by it, Remote Control, worktrees: about 600.
-5. **Other machines**: a host on each and new store verbs, partly outside this repo: not sized.
-
-About 2,000–2,500 lines for steps 1–4, in four or five pull requests. The typing code (`bin/slash.mjs`) and the
-prompt hook stay as long as terminal sessions do.
-
-Before step 1, check by hand: Remote Control from the phone (above), whether the terms point matters to you,
-and on an organization account the points under Sign-in and policy.
+- No API key: a programmatic session uses the claude.ai login `claude` has. `--bare` is the mode that would need a
+  key; don't use it.
+- Same subscription limits as terminal use. A separate Agent SDK credit announced for 2026-06-15 was
+  [paused](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-plan).
+- **Terms, an open point.** The [legal page](https://code.claude.com/docs/en/legal-and-compliance) says developers
+  building on the Agent SDK "should use API key authentication", and also that this does not prevent "an end user
+  from signing in to the unmodified Claude Code binary with their own Claude subscription". This tool offers no
+  login and handles no credential. That reads as inside the carve-out, but no page says so for a published tool.
+- From the docs, for organization accounts: server-managed settings apply to SDK sessions too, and ones that
+  would ask for approval in a terminal apply without asking. API keys don't work with Remote Control.
