@@ -2,6 +2,24 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.17.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.16.0...v2.17.0) (2026-12-03)
+
+### Features
+
+* The web app has a box to go anywhere, a list of its keys, a way back to the latest message, and code you can copy ([#105](https://github.com/bensoutendijk/herdr-channels/issues/105)) ([8eb9407](https://github.com/bensoutendijk/herdr-channels/commit/8eb9407e8309a2451c98b436bf10a4ad9312144a))
+
+## [2.16.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.15.1...v2.16.0) (2026-12-03)
+
+### Features
+
+* The web app takes pictures and files, has a menu on every message, and listens when you hold Space ([#104](https://github.com/bensoutendijk/herdr-channels/issues/104)) ([bd2a336](https://github.com/bensoutendijk/herdr-channels/commit/bd2a336ee2f9798a7da8b25dbc7e0481689f4416))
+
+## [2.15.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.15.0...v2.15.1) (2026-12-03)
+
+### Bug Fixes
+
+* The web app keeps what you typed, where you scrolled and what you selected, and says when it can't reach the computer ([#103](https://github.com/bensoutendijk/herdr-channels/issues/103)) ([4bdeb20](https://github.com/bensoutendijk/herdr-channels/commit/4bdeb20a61399030027be11588fa43f0939d4348))
+
 ## [2.15.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.14.0...v2.15.0) (2026-12-02)
 
 ### Features

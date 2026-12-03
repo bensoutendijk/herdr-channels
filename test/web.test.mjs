@@ -7,9 +7,11 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { ACTIONS, allowed, chatAnswer, createApp, parseThread, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
+import { ACTIONS, allowed, attachments, chatAnswer, createApp, parseThread, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
-import { age, blockHtml, blocksOf, esc, inline, linker, promptOptions } from '../web/text.js';
+import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf } from '../web/text.js';
+import { joinWords, listen } from '../web/voice.js';
+import { hold } from '../bin/prompts.mjs';
 
 const SID = 'e350c233-7594-4135-b290-406b603cb84b';
 const REF = `studio/${SID}`;
@@ -124,17 +126,18 @@ async function serving(t, { run, hc = async () => ({ code: 0, out: '❯ \n', err
   const projects = join(home, '.claude', 'projects', '-tmp');
   mkdirSync(projects, { recursive: true });
   writeFileSync(join(projects, `${SID}.jsonl`), [user('The brief.'), said({ type: 'text', text: 'Done.' }), turnEnd].join('\n'));
-  const app = createApp({ run, hc, home, root, port: 0 });
+  const dir = join(home, 'store');
+  const app = createApp({ run, hc, home, root, port: 0, dir });
   await new Promise((done) => app.listen(0, '127.0.0.1', done));
   const { port } = app.address();
   // The app checks the port it was told: tell it the one it got.
   app.close();
-  const real = createApp({ run, hc, home, root, port });
+  const real = createApp({ run, hc, home, root, port, dir });
   await new Promise((done) => real.listen(port, '127.0.0.1', done));
   t.after(() => { real.close(); real.closeAllConnections?.(); rmSync(home, { recursive: true, force: true }); });
   const at = `http://127.0.0.1:${port}`;
   const post = (path, body) => fetch(`${at}/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: at }, body: JSON.stringify(body) });
-  return { at, post };
+  return { at, post, dir };
 }
 
 test('the server gives the list, a conversation, and the page at every address', async (t) => {
@@ -156,13 +159,14 @@ test('the server gives the list, a conversation, and the page at every address',
 test('a message to a chat starts it when needed, waits for its prompt, and types into its terminal', async (t) => {
   const ran = [];
   const typed = [];
+  let chats = 0;
   const { post } = await serving(t, {
-    run: async (args, o) => { ran.push({ args, input: o?.input }); return args[0] === 'chat' ? { code: 0, out: '{"address":"t7","started":true}\n', err: '' } : args[0] === 'send' ? { code: 1, out: '', err: 'It is working: wait for its turn.' } : { code: 0, out: '{}', err: '' }; },
+    run: async (args, o) => { ran.push({ args, input: o?.input }); return args[0] === 'chat' ? { code: 0, out: `{"address":"t7","started":${chats++ === 0}}\n`, err: '' } : args[0] === 'send' ? { code: 1, out: '', err: 'It is working: wait for its turn.' } : { code: 0, out: '{}', err: '' }; },
     hc: async (args) => { typed.push(args); return { code: 0, out: '❯ \n', err: '' }; },
   });
   assert.equal((await post('chat-send', { channel: 'storefront', text: 'Hello there' })).status, 200);
   assert.deepEqual(ran[0].args, ['chat', 'storefront', '--bg', '--json']);
-  assert.deepEqual(typed, [['read', 't7'], ['send', 't7', 'Hello there']]);
+  assert.deepEqual(typed, [['read', 't7'], ['send', 't7', '--', 'Hello there']]);
   assert.equal((await post('chat-stop', { channel: 'storefront' })).status, 200);
   assert.deepEqual(typed.at(-1), ['interrupt', 't7']);
   // What the command refuses reaches the person in its own words.
@@ -184,7 +188,8 @@ test('what a session wrote can never become markup of its own', () => {
   assert.doesNotMatch(inline('[x](javascript:alert(1))'), /href/);
   assert.match(inline('see [docs](https://example.com/a?b=1) and https://example.org/x.'), /href="https:\/\/example.com\/a\?b=1"[^>]*>docs<\/a> and <a[^>]*href="https:\/\/example.org\/x"[^>]*>example.org\/x<\/a>\./);
   assert.match(blockHtml('| a | b |\n|---|---|\n| 1 | <2> |').html, /<td>&lt;2&gt;<\/td>/);
-  assert.equal(blockHtml('```\n<script>\n```').html, '<pre>&lt;script&gt;</pre>');
+  assert.equal(blockHtml('```\n<script>\n```').html, codeHtml('<script>'));
+  assert.match(codeHtml('<script>', 'js'), /<span>js<\/span>.*<pre>&lt;script&gt;<\/pre>/);
   assert.equal(blockHtml('1. one\n2. two').html, '<ol><li>one</li><li>two</li></ol>');
 });
 
@@ -344,4 +349,151 @@ test('a message into a task loses the line that says how it came, however it was
   // Typed in as a plain message (a task woken by it), it is still drawn without the line.
   const th = parseThread([user('The brief.'), user("From the user via #ops's tasks panel: Ship it")].join('\n'));
   assert.deepEqual(th.items.map((i) => [i.t, i.via ?? null, i.text]), [['me', null, 'The brief.'], ['relay', 'panel', 'Ship it']]);
+});
+
+test('a message sent mid-turn shows, Stop ends the turn without words of its own, and a late notification starts none', () => {
+  const queued = (prompt, origin, extra = {}) => line({ type: 'attachment', uuid: `q${Math.random()}`, timestamp: '2026-01-05T10:00:07.000Z', attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin, timestamp: '2026-01-05T10:00:07.000Z', ...extra } });
+  const th = parseThread([
+    user('Walk me through it.'),
+    said(use('t1', 'Bash', { command: 'sleep 5' })),
+    queued('And check PR #212.', { kind: 'human' }),
+    queued('<agent-message from="x">a helper reporting</agent-message>', { kind: 'peer' }, { isMeta: true }),
+    line({ type: 'attachment', uuid: 'n1', attachment: { type: 'queued_command', prompt: '<task-notification>done</task-notification>', commandMode: 'task-notification', origin: { kind: 'task-notification' } } }),
+    result('t1', ''),
+    said({ type: 'text', text: 'Both done.' }),
+    turnEnd,
+  ].join('\n'));
+  assert.deepEqual(th.items.map((i) => [i.t, i.text ?? '']), [['me', 'Walk me through it.'], ['steps', ''], ['me', 'And check PR #212.'], ['ai', 'Both done.']]);
+  assert.equal(th.working, false);
+
+  const stopped = parseThread([user('Go on.'), said({ type: 'text', text: 'The gallery task changed 14 files, and' }), user([{ type: 'text', text: '[Request interrupted by user]' }], { origin: undefined })].join('\n'));
+  assert.deepEqual(stopped.items.map((i) => i.t), ['me', 'ai', 'stopped']);
+  assert.equal(stopped.working, false);
+
+  // A background command that ends after the turn leaves a notification in the queue: nothing is working.
+  const late = parseThread([user('Go.'), said({ type: 'text', text: 'Done.' }), turnEnd, line({ type: 'queue-operation', operation: 'enqueue', content: '<task-notification>\n<task-id>b1</task-id></task-notification>' })].join('\n'));
+  assert.equal(late.working, false);
+  // …and the turn it does start shows as one, from the first thing the session does in it.
+  const woke = parseThread([user('Go.'), said({ type: 'text', text: 'Done.' }), turnEnd, said(use('t9', 'Bash', { command: 'ls' }))].join('\n'));
+  assert.equal(woke.working, true);
+});
+
+test('messages to one chat are typed in order, a dash is words, and Stop starts nothing', async (t) => {
+  const typed = [];
+  let reads = 0;
+  let started = true;
+  const run = async (args) => (args[0] === 'chat' ? { code: 0, out: JSON.stringify({ address: 't7', started }), err: '' } : { code: 0, out: '{"channels":[]}', err: '' });
+  const hc = async (args) => {
+    typed.push(args);
+    if (args[0] === 'read') { reads++; started = false; await new Promise((done) => setTimeout(done, 60)); return { code: 0, out: reads > 1 ? '❯ ' : 'starting', err: '' }; }
+    return { code: 0, out: '', err: '' };
+  };
+  const { post } = await serving(t, { run, hc });
+  // The second is sent while the first still waits for the chat's prompt: it lands after it.
+  const [a, b] = await Promise.all([post('chat-send', { channel: 'storefront', text: '- first, a list item' }), new Promise((done) => setTimeout(done, 20)).then(() => post('chat-send', { channel: 'storefront', text: 'second' }))]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.deepEqual(typed.filter((x) => x[0] === 'send'), [['send', 't7', '--', '- first, a list item'], ['send', 't7', '--', 'second']]);
+  started = true;
+  typed.length = 0;
+  assert.equal((await post('chat-stop', { channel: 'storefront' })).status, 200);
+  assert.deepEqual(typed, []);
+  assert.equal((await post('chat-send', { channel: 'storefront', text: '  ' })).status, 400);
+});
+
+test('markdown a session really writes: lists that keep their numbers, code and lists inside items, bold around code', () => {
+  const loose = '1. one\n\n2. two\n\n3. three';
+  assert.deepEqual(blocksOf(loose), [loose]);
+  assert.equal(blockHtml(loose).html, '<ol><li>one</li><li>two</li><li>three</li></ol>');
+  assert.equal(blockHtml('2. Use Postgres').html, '<ol start="2"><li>Use Postgres</li></ol>');
+  const steps = '1. Install:\n   ```sh\n   npm i\n   ```\n2. Run:\n   ```sh\n   npm test\n   ```';
+  assert.equal(blocksOf(steps).length, 1);
+  assert.equal(blockHtml(steps).html, `<ol><li>Install:${codeHtml('npm i', 'sh')}</li><li>Run:${codeHtml('npm test', 'sh')}</li></ol>`);
+  assert.equal(blockHtml('1. a\n   - sub one\n   - sub two\n2. b').html, '<ol><li>a<ul><li>sub one</li><li>sub two</li></ul></li><li>b</li></ol>');
+  assert.deepEqual(blocksOf('para\n\n- a\n- b\n\nafter'), ['para', '- a\n- b', 'after']);
+  assert.equal(blockHtml('> one\n> two').html, '<blockquote>one<br>two</blockquote>');
+  assert.match(blockHtml('| cmd | what |\n|---|---|\n| `a | b` | x \\| y |').html, /<td><code class="c">a \| b<\/code><\/td><td>x \| y<\/td>/);
+  assert.equal(inline('**`npm test`** passes'), '<b><code class="c">npm test</code></b> passes');
+  assert.match(inline('[`web/app.js`](https://example.com/a)'), /<a [^>]*href="https:\/\/example\.com\/a"[^>]*><code class="c">web\/app\.js<\/code><\/a>/);
+  assert.equal(inline('2 * 3 * 4, *.js and *.css, snake_case_name'), '2 * 3 * 4, *.js and *.css, snake_case_name');
+  assert.equal(inline('*yes* and _ok_'), '<i>yes</i> and <i>ok</i>');
+  assert.match(inline('see https://en.wikipedia.org/wiki/Foo_(bar).'), /href="https:\/\/en\.wikipedia\.org\/wiki\/Foo_\(bar\)"[^>]*>[^<]*<\/a>\.$/);
+  assert.match(inline('<https://example.com/x>'), /^<a [^>]*href="https:\/\/example\.com\/x"/);
+});
+
+test('links pick the right task: a one-word name keeps its id as the link, the live one of two namesakes, a channel by its real name', () => {
+  const tasks = [{ ref: 'studio/e350c233-1111-2222-3333-444455556666', name: 'deploy' }, { ref: 'studio/aaaa0000-1111-2222-3333-444455556666', name: 'pick a word', live: false }, { ref: 'studio/bbbb0000-1111-2222-3333-444455556666', name: 'pick a word', live: true }];
+  const { link } = linker({ tasks, channels: ['storefront'], taskHtml: (x) => `[T:${x.ref.slice(7, 11)}]`, channelHtml: (c) => `[C:${c}]` });
+  assert.equal(inline('The deploy task (studio/e350c233) failed. See #Storefront. The pick a word task asks.', link), 'The deploy task [T:e350] failed. See [C:storefront]. The [T:bbbb] task asks.');
+  assert.equal(inline('I renamed "old thing" and then "deploy" (studio/e350c233-1111-2222-3333-444455556666) ran', link), 'I renamed &quot;old thing&quot; and then [T:e350] ran');
+});
+
+test('a file attached in the page is kept in the store, named in the message, shown again from the conversation, and read without asking', async (t) => {
+  const typed = [];
+  const { at, post, dir } = await serving(t, {
+    run: async (args) => (args[0] === 'chat' ? { code: 0, out: '{"address":"t7","started":false}', err: '' } : { code: 0, out: '{}', err: '' }),
+    hc: async (args) => { typed.push(args); return { code: 0, out: '❯ \n', err: '' }; },
+  });
+  const up = await fetch(`${at}/api/upload?name=${encodeURIComponent('Screen Shot (1).PNG')}`, { method: 'POST', headers: { 'content-type': 'image/png', origin: at }, body: Buffer.from('not really a picture') });
+  assert.equal(up.status, 200);
+  const file = await up.json();
+  assert.match(file.id, /^[0-9a-f]{12}-Screen-Shot-1-\.PNG$/);
+  assert.equal(file.kind, 'image');
+  const path = join(dir, 'uploads', file.id);
+  assert.equal(readFileSync(path, 'utf8'), 'not really a picture');
+  // Another site can't put files here, and nothing outside the folder can be asked for.
+  assert.equal((await fetch(`${at}/api/upload?name=x.png`, { method: 'POST', headers: { origin: 'https://example.com' }, body: 'x' })).status, 403);
+  assert.equal((await fetch(`${at}/api/file/${encodeURIComponent('../channels.json')}`)).status, 404);
+  const got = await fetch(`${at}/api/file/${file.id}`);
+  assert.equal(got.headers.get('content-type'), 'image/png');
+  assert.equal(await got.text(), 'not really a picture');
+
+  assert.equal((await post('chat-send', { channel: 'storefront', text: 'What is this?', files: [file.id] })).status, 200);
+  const sent = typed.find((x) => x[0] === 'send')[3];
+  assert.equal(sent, `What is this?\n\n[Attached image: ${path}]`);
+  assert.equal((await post('chat-send', { channel: 'storefront', text: 'x', files: ['../../etc/passwd'] })).status, 400);
+  assert.equal((await post('chat-send', { channel: 'storefront', text: 'x', files: ['0123456789ab-gone.png'] })).status, 400);
+
+  // The conversation gives the words and the file apart; a path of the person's own stays a name only.
+  const th = parseThread([user(sent), user('See [Attached file: /somewhere/notes.txt]')].join('\n'));
+  assert.deepEqual(th.items.map((i) => [i.text, i.files]), [['What is this?', [{ kind: 'image', name: 'Screen-Shot-1-.PNG', id: file.id }]], ['See', [{ kind: 'file', name: 'notes.txt', id: null }]]]);
+  assert.deepEqual(attachments('no files here'), { text: 'no files here', files: [] });
+  assert.equal(withFiles('', [{ kind: 'file', path: '/a/b.txt' }]), '[Attached file: /a/b.txt]');
+  assert.equal(uploadName('../../.env'), 'env');
+  assert.equal(uploadName(''), 'file');
+
+  // The session's permission hook lets it read an attached file, and only that, without a prompt.
+  const deps = { env: {}, dir: join(dir, 'prompts'), sleep: async () => { throw new Error('it waited'); } };
+  const ask = (file_path) => hold({ hook_event_name: 'PermissionRequest', session_id: SID, tool_name: 'Read', tool_input: { file_path } }, deps);
+  assert.deepEqual(await ask(path), { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } });
+  await assert.rejects(ask(join(dir, 'uploads', '..', 'channels.json')), /it waited/);
+  await assert.rejects(ask(join(dir, 'channels.json')), /it waited/);
+});
+
+test('a reply opens with the words it answers, and spoken words join what was typed', () => {
+  assert.equal(quoteOf('  the gallery\n task  '), '> the gallery task');
+  assert.deepEqual(quoted('> the gallery task\n\nShip it.'), { quote: 'the gallery task', text: 'Ship it.' });
+  assert.deepEqual(quoted('> one\n> two'), { quote: 'one two', text: '' });
+  assert.deepEqual(quoted('Ship it.\n> not a reply'), { quote: '', text: 'Ship it.\n> not a reply' });
+  assert.equal(joinWords('', ' hello'), 'hello');
+  assert.equal(joinWords('Typed so far ', ' and spoken'), 'Typed so far and spoken');
+  assert.equal(joinWords('kept', ''), 'kept');
+
+  const seen = [];
+  let rec;
+  class Recogniser { constructor() { rec = this; } start() {} stop() { this.onend(); } abort() { this.onend(); } }
+  const result = (text, isFinal) => ({ resultIndex: 0, results: [Object.assign([{ transcript: text }], { isFinal })] });
+  let h = listen({ Recogniser, onWords: (f, i) => seen.push([f, i]), onEnd: (e) => seen.push(e) });
+  rec.onresult(result('ship the', false));
+  rec.onresult(result('ship the fix', true));
+  h.stop();
+  assert.deepEqual(seen, [['', 'ship the'], ['ship the fix', ''], { final: 'ship the fix', error: null }]);
+  seen.length = 0;
+  h = listen({ Recogniser, onWords: () => {}, onEnd: (e) => seen.push(e) });
+  h.cancel();
+  h = listen({ Recogniser, onWords: () => {}, onEnd: (e) => seen.push(e) });
+  rec.onerror({ error: 'not-allowed' });
+  rec.onend();
+  assert.deepEqual(seen.map((e) => e.error), ['cancelled', 'not-allowed']);
+  assert.equal(listen({ Recogniser: undefined, onWords: () => {}, onEnd: () => {} }), null);
 });

@@ -11,7 +11,7 @@
 // without answering. The hook never decides anything on its own: no answer file, no output, and the dialog stays.
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 export const promptsDir = (dir) => join(dir, 'prompts');
 // A prompt stays open until someone answers, so the hook waits a day; Claude Code kills it then.
@@ -130,6 +130,11 @@ export async function hold(input, deps) {
   if (env.CLAUDE_CODE_ENTRYPOINT && env.CLAUDE_CODE_ENTRYPOINT !== 'cli') return null;
   if (input?.hook_event_name !== 'PermissionRequest' || typeof input.session_id !== 'string' || typeof input.tool_name !== 'string') return null;
   const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+  // A file the person attached in the web app (bin/web.mjs keeps them in the store's uploads folder) is theirs to
+  // show: reading it needs no asking.
+  if (input.tool_name === 'Read' && typeof toolInput.file_path === 'string' && dirname(resolve(toolInput.file_path)) === resolve(dir, '..', 'uploads') && /^[0-9a-f]{12}-/.test(basename(toolInput.file_path))) {
+    return { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } };
+  }
   const kind = input.tool_name === QUESTION_TOOL && Array.isArray(toolInput.questions) ? 'question' : 'permission';
   const id = randomBytes(6).toString('hex');
   const record = {

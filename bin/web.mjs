@@ -9,13 +9,14 @@
 // The server answers only requests addressed to this computer (the Host and Origin headers are checked, which
 // stops another site's page from reaching it through the browser) and listens on 127.0.0.1.
 import { createServer } from 'node:http';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findTranscript } from './harness/claude.mjs';
 
 import * as P from './prompts.mjs';
-export const WEB = { port: 4780, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024 };
+export const WEB = { port: 4780, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 
@@ -69,6 +70,28 @@ export function relayOf(words) {
   return null;
 }
 
+// A file the person attached to a message is kept in the store's uploads folder under a name that opens with twelve
+// hex digits, and the message says where it is in a line of its own at its end: "[Attached image: <path>]". Claude
+// Code reads the file from there. Pictures of these kinds are shown in the page; anything else is a file to open.
+export const UPLOAD = /^[0-9a-f]{12}-\w[\w.-]{0,119}$/;
+export const PICTURES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+const ATTACHED = /\n*\[Attached (image|file): ([^\]\n]+)\]/g;
+export const uploadName = (name) => `${name ?? ''}`.normalize('NFKD').replace(/[^\w.-]+/g, '-').replace(/^[-.]+/, '').slice(-80) || 'file';
+export function withFiles(text, files) {
+  return `${`${text ?? ''}`.trim()}\n\n${files.map((f) => `[Attached ${f.kind === 'image' ? 'image' : 'file'}: ${f.path}]`).join('\n')}`.trim();
+}
+// A message's words, and the files its closing lines name: { text, files: [{ kind, name, id }] } (`id` only for a
+// file in the uploads folder, which the page can show).
+export function attachments(text) {
+  const files = [];
+  const rest = `${text ?? ''}`.replace(ATTACHED, (m, kind, path) => {
+    const base = basename(path.trim());
+    files.push({ kind, name: UPLOAD.test(base) ? base.slice(13) : base, id: UPLOAD.test(base) ? base : null });
+    return '';
+  });
+  return files.length ? { text: rest.trim(), files } : { text: `${text ?? ''}`, files };
+}
+
 // Pull requests a conversation names, as { url, repo, number }, each once, newest last.
 const PR = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g;
 
@@ -103,6 +126,7 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 //   { t: 'notice', id, at, task, text }        a task event the listener told a chat
 //   { t: 'relay', id, at, via, text }          the person's words, passed on to a task by a chat or the panel
 //   { t: 'asked', id, at, questions }          a question the session put with its question tool
+//   { t: 'stopped', id, at }                   the person stopped the turn here
 // and `working`: whether a turn is under way (something was said to it after its last turn ended).
 export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
   const items = [];
@@ -115,7 +139,30 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
   let branch = null;
   const prs = new Map();
   const seePrs = (s) => { for (const m of `${s ?? ''}`.matchAll(PR)) { prs.delete(m[0]); prs.set(m[0], { url: m[0], repo: m[1], number: Number(m[2]) }); } };
-  const push = (it) => { steps = null; items.push(it); };
+  const push = (it) => {
+    steps = null;
+    if (it.t === 'me' || it.t === 'relay') { const a = attachments(it.text); if (a.files.length) { it.text = a.text; it.files = a.files; } }
+    items.push(it);
+  };
+  // What a person, or a channel on their behalf, said to the session.
+  const said = (raw, kind, id, at) => {
+    if (kind === 'channel' || raw.startsWith('<channel ')) {
+      const m = EVENT.exec(raw);
+      if (!m) return;
+      working = true;
+      const a = attrs(m[1]);
+      const words = m[2].trim();
+      if (a.source === 'tasks') push({ t: 'notice', id, at, task: a.task ?? null, text: words });
+      else { const rel = relayOf(words); push({ t: 'relay', id, at, via: rel?.via ?? null, channel: rel?.channel ?? null, text: rel ? rel.text : words }); }
+      return;
+    }
+    if (!raw || (!kind && raw.startsWith('<'))) return;
+    // Stop leaves this line in the person's name: the turn is over, and they said nothing.
+    if (/^\[Request interrupted by user/.test(raw)) { working = false; push({ t: 'stopped', id, at }); return; }
+    working = true;
+    const rel = relayOf(raw);
+    if (rel) push({ t: 'relay', id, at, via: rel.via, channel: rel.channel, text: rel.text }); else push({ t: 'me', id, at, text: raw });
+  };
   for (const line of text.split('\n')) {
     if (!line || line.length > 2_000_000) continue;
     // Lines the page never draws are skipped before they are parsed: a transcript is mostly these.
@@ -126,7 +173,14 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
     else if (r.type === 'agent-name' && r.agentName) title = r.agentName;
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
     else if (r.type === 'system' && r.subtype === 'turn_duration' && !r.isSidechain) working = false;
-    else if (r.type === 'queue-operation' && r.operation === 'enqueue') working = true;
+    else if (r.type === 'queue-operation' && r.operation === 'enqueue' && !`${r.content ?? ''}`.trimStart().startsWith('<task-notification')) working = true;
+    else if (r.type === 'attachment' && r.attachment?.type === 'queued_command' && !r.isSidechain) {
+      // Something said while a turn was under way: Claude Code takes it in mid-turn and records it here, never as
+      // a message of its own.
+      const a = r.attachment;
+      const kind = a.origin?.kind;
+      if (a.commandMode === 'prompt' && !a.isMeta && (kind === 'human' || kind === 'channel')) said(clean(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt)), kind, r.uuid || `${items.length}`, a.timestamp ?? r.timestamp ?? null);
+    }
     if ((r.type !== 'user' && r.type !== 'assistant') || r.isSidechain) continue;
     if (typeof r.cwd === 'string' && r.cwd) cwd = r.cwd;
     if (typeof r.gitBranch === 'string') branch = r.gitBranch && r.gitBranch !== 'HEAD' ? r.gitBranch : branch;
@@ -152,23 +206,12 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
       }
       const kind = r.origin?.kind;
       const raw = clean(textOf(content));
-      if (kind === 'channel' || raw.startsWith('<channel ')) {
-        const m = EVENT.exec(raw);
-        if (!m) continue;
-        working = true;
-        const a = attrs(m[1]);
-        const words = m[2].trim();
-        if (a.source === 'tasks') push({ t: 'notice', id, at, task: a.task ?? null, text: words });
-        else { const rel = relayOf(words); push({ t: 'relay', id, at, via: rel?.via ?? null, channel: rel?.channel ?? null, text: rel ? rel.text : words }); }
-        continue;
-      }
+      if (kind === 'channel' || raw.startsWith('<channel ')) { said(raw, 'channel', id, at); continue; }
       if (r.isMeta || r.isCompactSummary || r.isVisibleInTranscriptOnly || (kind && kind !== 'human')) continue;
-      if (!raw || (!kind && raw.startsWith('<'))) continue;
-      working = true;
-      const rel = relayOf(raw);
-      if (rel) push({ t: 'relay', id, at, via: rel.via, channel: rel.channel, text: rel.text }); else push({ t: 'me', id, at, text: raw });
+      said(raw, kind, id, at);
       continue;
     }
+    working = true; // the session is speaking or working: a turn is under way until its end is recorded
     for (const [i, b] of (Array.isArray(content) ? content : []).entries()) {
       if (b?.type === 'text' && b.text?.trim()) { seePrs(b.text); push({ t: 'ai', id: `${id}-${i}`, at, text: b.text.trim() }); }
       else if (b?.type === 'tool_use') {
@@ -257,7 +300,13 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   let listTimer = null;
   let threadTimer = null;
   let looking = false;
+  const lines = new Map(); // a chat's address → the last thing being typed into it, so messages land in order
 
+  const uploads = dir ? join(dir, 'uploads') : null;
+  // Old attachments go: a conversation that long ago has been read.
+  const prune = () => {
+    try { for (const f of readdirSync(uploads)) { const p = join(uploads, f); if (Date.now() - statSync(p).mtimeMs > WEB.uploadDays * 86_400_000) rmSync(p, { force: true }); } } catch { /* none yet */ }
+  };
   const send = (res, code, body, type = 'application/json') => {
     const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
     res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -378,14 +427,54 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       lookThreads();
       return undefined;
     }
+    if (req.method === 'GET' && path.startsWith('file/')) {
+      const id = decodeURIComponent(path.slice('file/'.length));
+      const at = uploads && UPLOAD.test(id) ? join(uploads, id) : null;
+      if (!at || !existsSync(at)) return send(res, 404, { error: 'That file is gone.' });
+      const type = PICTURES[extname(id).toLowerCase()];
+      res.writeHead(200, { 'content-type': type ?? 'application/octet-stream', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', ...(type ? {} : { 'content-disposition': `attachment; filename="${id.slice(13)}"` }) });
+      return res.end(readFileSync(at));
+    }
     if (req.method !== 'POST') return send(res, 405, { error: 'Not something this page can do.' });
+    if (path === 'upload') {
+      if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
+      let size = 0;
+      const parts = [];
+      for await (const chunk of req) { size += chunk.length; if (size > WEB.uploadMax) return send(res, 413, { error: 'That file is too big: 25 MB at most.' }); parts.push(chunk); }
+      if (!size) return send(res, 400, { error: 'That file is empty.' });
+      const name = uploadName(url.searchParams.get('name'));
+      const id = `${randomBytes(6).toString('hex')}-${name}`;
+      mkdirSync(uploads, { recursive: true, mode: 0o700 });
+      prune();
+      writeFileSync(join(uploads, id), Buffer.concat(parts), { mode: 0o600 });
+      return send(res, 200, { id, name, size, kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file' });
+    }
     const data = await body(req);
+    if (Array.isArray(data.files) && data.files.length) {
+      if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
+      data.text = withFiles(data.text, data.files.slice(0, 12).map((id) => {
+        const at = join(uploads, need(id, UPLOAD, 'a file you attached'));
+        if (!existsSync(at)) throw new Error('A file you attached is gone. Attach it again.');
+        return { kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file', path: at };
+      }));
+    }
     if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open') {
       const channel = need(data.channel, NAME, 'a channel');
+      const text = path === 'chat-send' ? words(data.text) : null;
       const chat = await chatOf(channel);
       if (path === 'chat-open') return send(res, 200, { ok: true, started: Boolean(chat.started) });
-      if (chat.started && path === 'chat-send') await ready(chat.address);
-      const r = path === 'chat-stop' ? await hc(['interrupt', chat.address]) : await hc(['send', chat.address, words(data.text)]);
+      // Nothing was running, so there is nothing to stop (asking for the chat has started it, ready for next time).
+      if (path === 'chat-stop' && chat.started) return send(res, 200, { ok: true, started: true });
+      let r;
+      if (path === 'chat-stop') r = await hc(['interrupt', chat.address]);
+      else {
+        // One message at a time into a chat, each after the one before it, and the first only once a chat just
+        // started shows its prompt. "--" keeps words that open with a dash from being read as an option.
+        const before = lines.get(chat.address) ?? Promise.resolve();
+        const mine = before.catch(() => {}).then(async () => { if (chat.started) await ready(chat.address); return hc(['send', chat.address, '--', text]); });
+        lines.set(chat.address, mine);
+        try { r = await mine; } finally { if (lines.get(chat.address) === mine) lines.delete(chat.address); }
+      }
       if (r.code !== 0) return send(res, 502, { error: oneLine(r.err || r.out || 'The chat didn\'t take it.', 300) });
       lookList();
       return send(res, 200, { ok: true, started: Boolean(chat.started) });
