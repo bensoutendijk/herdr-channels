@@ -44,7 +44,7 @@
 // --uninstall takes out what an install put in: the timer, the command and the mod and layout this repo installed
 // (a mod folder marked with .herdr-channels.json, and its layout). It never touches anything it didn't install, nor
 // the channel store or any Claude Code session.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, constants, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -461,11 +461,21 @@ export function installRemote(o, { home = homedir(), log = console.log, node = p
   return result;
 }
 
-// Restarts the chats that run an older build, through the command just written: { summary } or { error }. An idle
-// chat restarts in a few seconds; herdr-core may hold the /exit for up to a minute while someone has a draft typed.
-function refreshChats(wrapper) {
-  const r = spawnSync(wrapper, ['refresh', '--auto', '--json'], { encoding: 'utf8', timeout: 10 * 60_000 });
-  try { return { summary: JSON.parse(r.stdout).summary }; } catch { return { error: `${r.stderr || r.stdout || r.error?.message || `exit ${r.status}`}`.trim().split('\n').pop() }; }
+// Starts the restart of the chats that run an older build, through the command just written, in a process of its
+// own that nothing waits for: { summary } or { error }. Each restart takes a second or more (a task's several, and
+// up to 30 s when its claude is slow to stop), one after another, so an install with many of them open used to sit
+// silent for minutes. A chat mid-turn restarts by itself after its turn either way (its listener, the tick).
+// An update (CHANNELS_UPDATE, set by `channels update`) asks for the open tasks too, as the mod does after one:
+// `channels refresh` without --auto records the ask, which stands until each task has been free once.
+export const RESTARTS = 'Chats on the old version restart by themselves, each as soon as it is free.';
+export const RESTARTS_UPDATE = 'Chats and tasks restart by themselves, each as soon as it is free. Nothing to wait for.';
+export function refreshChats(wrapper, { update = Boolean(process.env.CHANNELS_UPDATE), start = spawn } = {}) {
+  try {
+    const child = start(wrapper, ['refresh', ...(update ? [] : ['--auto']), '--json'], { detached: true, stdio: 'ignore' });
+    child.on?.('error', () => { /* the listeners and the tick restart them all the same */ });
+    child.unref?.();
+    return { summary: update ? RESTARTS_UPDATE : RESTARTS };
+  } catch (err) { return { error: String(err?.message ?? err) }; }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -516,8 +526,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (r.refreshed) console.log(`  chats    ${r.refreshed.summary ?? `not refreshed: ${r.refreshed.error}. They restart on their own once the sidebar sees it.`}`);
     if (missing.length) console.log(`\nNot found: ${missing.join(', ')}. Install ${missing.includes('hc') ? 'the herdr app (it brings hc), ' : ''}${missing.filter((m) => m !== 'hc').join(' and ') || ''} and run this again.`);
     if (!`${process.env.PATH}`.split(delimiter).includes(o.bin)) console.log(`\n${o.bin} isn't on your PATH. Add it to use \`channels\` in a terminal; the mod and chats find it without that.`);
-    if (!o.dryRun && o.remote != null && r.remote !== r.was) console.log(`\nRemote Control is now ${r.remote ? 'on' : 'off'} for what channels starts from here. Running chats have restarted with it (or do when their turn ends). Tasks keep what they started with.`);
-    if (!o.dryRun && o.cloud != null && r.cloud !== r.cloudWas) console.log(`\nCloud tasks are now ${r.cloud ? 'on' : 'off'} here. Running chats have restarted ${r.cloud ? 'and watch their cloud tasks' : 'and stop watching cloud tasks'} (or do when their turn ends).${r.cloud ? ' They read Claude Code\'s stored claude.ai login and call its private API: see the README, "Cloud tasks".' : ''}`);
+    if (!o.dryRun && o.remote != null && r.remote !== r.was) console.log(`\nRemote Control is now ${r.remote ? 'on' : 'off'} for what channels starts from here. Running chats restart with it, each as soon as it is free. Tasks keep what they started with.`);
+    if (!o.dryRun && o.cloud != null && r.cloud !== r.cloudWas) console.log(`\nCloud tasks are now ${r.cloud ? 'on' : 'off'} here. Running chats restart, each as soon as it is free, ${r.cloud ? 'and watch their cloud tasks' : 'and stop watching cloud tasks'} from then.${r.cloud ? ' They read Claude Code\'s stored claude.ai login and call its private API: see the README, "Cloud tasks".' : ''}`);
     if (!o.dryRun && r.codex !== r.codexWas && (o.codex != null || r.codex)) console.log(`\nCodex tasks are ${r.codex ? 'on' : 'off'} here. ${r.codex ? 'Tasks run on Claude Code unless you ask for Codex (channels start --harness codex, the panel\'s + menu, or a channel\'s Tasks run on). Codex must be signed in (codex login).' : 'Codex tasks already filed stay listed with what was last known.'}`);
     console.log(`\nClaude Code starts background sessions only in a folder you trust: run \`claude\` once in ${o.projects} and accept, if you haven't.`);
   } catch (err) {

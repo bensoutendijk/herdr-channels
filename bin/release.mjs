@@ -12,7 +12,9 @@
 //   for the whole IP even when it answers 304 (tested 2026-11-30), and the feed has no such limit.
 // - The update, only when asked (the sidebar's Update button, or `channels update`): the clone is fast-forwarded to
 //   the release tag, and install.mjs runs again with this Mac's options as the last install recorded them
-//   (install.json in the store). That install restarts the chats on the new build (see "updates" in channels.mjs).
+//   (install.json in the store). That install starts the restart of the chats and tasks on the new build in a
+//   process of its own and doesn't wait for it (see "updates" in channels.mjs), so the update is over in seconds
+//   however many of them are open or mid-turn. It says each step as it takes it (`say`).
 //   A clone with changes not committed, or one that has gone its own way, is left alone, and the reason given.
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -187,26 +189,31 @@ function gitRunner(repo) {
 }
 
 // install.mjs again, from the clone as it is now, with the options the last install recorded.
+// CHANNELS_UPDATE tells it an update asks: the open tasks restart on it too, each once it is free.
 export function reinstall({ repo = CLONE, args, node = process.execPath, run = spawnSync }) {
-  const r = run(node, [join(repo, 'install.mjs'), ...args, '--no-switch'], { encoding: 'utf8', timeout: 15 * 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const r = run(node, [join(repo, 'install.mjs'), ...args, '--no-switch'], { encoding: 'utf8', timeout: 15 * 60_000, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CHANNELS_UPDATE: '1' } });
   if (r.status !== 0) throw new Error(`install.mjs failed: ${`${r.stderr || r.stdout || r.error?.message || `exit ${r.status}`}`.trim().split('\n').pop()}`);
   const chats = /^\s*chats\s+(.*)$/m.exec(r.stdout ?? '');
   return { summary: chats ? chats[1].trim() : null };
 }
 
 // The whole update, recording its state for the sidebar. Answers { to, from, already, summary } or throws.
-export async function update({ dir, repo = CLONE, look = fetchLatest, ff = fastForward, install = reinstall } = {}) {
+// `say` gets a line as each step starts (the command line prints them), so no step sits silent.
+export async function update({ dir, repo = CLONE, look = fetchLatest, ff = fastForward, install = reinstall, say = () => {} } = {}) {
   const now = readUpdate(dir);
   if (now?.state === 'running' && now.pid !== process.pid && alive(now.pid) && Date.now() - Date.parse(now.at) < UPDATE_MS) throw new UpdateRefused('An update is running already.');
   const recorded = readInstall(dir);
   if (!Array.isArray(recorded?.args)) throw new UpdateRefused('This Mac\'s install is from before updates: run `node install.mjs` once in the clone, then update.');
   writeUpdate(dir, { state: 'running', to: null, pid: process.pid });
   try {
+    say('Looking up the latest release…');
     const cache = await checkRelease({ dir, maxAgeMs: 0, fetchLatest: look });
     if (!cache.latest || cache.error) throw new UpdateRefused(`Couldn't reach GitHub Releases: ${cache.error ?? 'no release'}.`);
     const to = cache.latest.version;
     writeUpdate(dir, { state: 'running', to, pid: process.pid });
+    say(`Fetching ${to}…`);
     const moved = ff({ repo, tag: cache.latest.tag });
+    say(`Installing ${to}…`);
     const done = install({ repo, args: recorded.args });
     const message = `${moved.already ? `Installed ${to} again` : `Updated to ${to}`}.${done.summary ? ` ${done.summary}` : ''}`;
     writeUpdate(dir, { state: 'done', to, message, pid: process.pid });

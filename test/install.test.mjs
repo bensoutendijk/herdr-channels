@@ -51,11 +51,11 @@ test('a fresh install writes the command, copies the mod and layout, and selects
   const layout = JSON.parse(readFileSync(join(appHome, 'layouts', 'channels.json'), 'utf8'));
   assert.equal(layout.id, 'root');
   assert.equal(JSON.parse(readFileSync(join(appHome, 'shared.json'), 'utf8')).layout, 'channels');
-  // The build the chats run is stamped, and the chats were refreshed (none runs here).
+  // The build the chats run is stamped, and the restart of the chats behind it was started (nothing waits for it).
   const build = JSON.parse(readFileSync(join(home, '.local', 'state', 'herdr-channels', 'build.json'), 'utf8'));
   assert.match(build.id, /^[0-9a-f]{12}$/);
   assert.equal(listed.updates.build.id, build.id);
-  assert.match(out, /chats {4}Every chat and task is up to date\./);
+  assert.match(out, /chats {4}Chats on the old version restart by themselves, each as soon as it is free\./);
   // The version beside it, and the options an update installs with again (this install's, under the name it got).
   assert.equal(build.version, cloneVersion());
   assert.equal(listed.updates.release.current, cloneVersion());
@@ -124,7 +124,7 @@ test('Remote Control is off unless asked for; --remote-control turns it on, an i
   assert.match(install(), /remote {3}off \(--remote-control turns it on/);
   assert.equal(listed(), false);
   assert.doesNotMatch(readFileSync(wrapper, 'utf8'), /CHANNELS_REMOTE_CONTROL/);
-  assert.match(install('--remote-control'), /remote {3}on: new tasks and chats show at claude\.ai\/code[\s\S]*Remote Control is now on[\s\S]*Running chats have restarted with it/);
+  assert.match(install('--remote-control'), /remote {3}on: new tasks and chats show at claude\.ai\/code[\s\S]*Remote Control is now on[\s\S]*Running chats restart with it, each as soon as it is free/);
   assert.equal(listed(), true);
   assert.match(readFileSync(wrapper, 'utf8'), /^export CHANNELS_REMOTE_CONTROL="\$\{CHANNELS_REMOTE_CONTROL:-1\}"$/m);
   const again = install();
@@ -219,7 +219,7 @@ test('cloud tasks are off unless asked for and never asked about; --cloud turns 
   assert.match(install(), /cloud {4}off \(--cloud turns it on; see the README, "Cloud tasks"\)/);
   assert.equal(listed(), false);
   assert.doesNotMatch(readFileSync(wrapper, 'utf8'), /CHANNELS_CLOUD/);
-  assert.match(install('--cloud'), /cloud {4}on: channels start --cloud runs tasks at claude\.ai\/code[\s\S]*Cloud tasks are now on here[\s\S]*Running chats have restarted and watch their cloud tasks[\s\S]*private API/);
+  assert.match(install('--cloud'), /cloud {4}on: channels start --cloud runs tasks at claude\.ai\/code[\s\S]*Cloud tasks are now on here[\s\S]*Running chats restart, each as soon as it is free, and watch their cloud tasks[\s\S]*private API/);
   assert.equal(listed(), true);
   assert.match(readFileSync(wrapper, 'utf8'), /^export CHANNELS_CLOUD="\$\{CHANNELS_CLOUD:-1\}"$/m);
   const again = install();
@@ -317,4 +317,19 @@ test('the channel feed: its plugin is copied into the store with the command\'s 
   const again = (cmd, args) => (args[1] === 'marketplace' && args[2] === 'list' ? { status: 0, stdout: '❯ herdr-channels\n', stderr: '' } : run(cmd, args));
   installFeed({ claude: 'claude', store, wrapper: '/w/channels', home, run: (c, a) => { calls.push(a.join(' ')); return again(c, a); } });
   assert.ok(calls.includes('plugin marketplace update herdr-channels') && calls.includes('plugin update channel-messages@herdr-channels'));
+});
+
+test('an install starts the restart of the chats behind it and doesn\'t wait for it; an update asks for the tasks too', async () => {
+  const { refreshChats, RESTARTS, RESTARTS_UPDATE } = await import('../install.mjs');
+  const calls = [];
+  const start = (cmd, args, o) => { calls.push({ cmd, args, detached: o.detached, stdio: o.stdio }); return { on() {}, unref() { calls.at(-1).unref = true; } }; };
+  assert.deepEqual(refreshChats('/w/channels', { update: false, start }), { summary: RESTARTS });
+  assert.deepEqual(refreshChats('/w/channels', { update: true, start }), { summary: RESTARTS_UPDATE });
+  // Its own process, nothing held open to it: whoever ran the install (a person, `channels update`) gets it back at once.
+  assert.deepEqual(calls, [
+    { cmd: '/w/channels', args: ['refresh', '--auto', '--json'], detached: true, stdio: 'ignore', unref: true },
+    { cmd: '/w/channels', args: ['refresh', '--json'], detached: true, stdio: 'ignore', unref: true },
+  ]);
+  // It can't start: said, and the chats' own listeners and the tick restart them all the same.
+  assert.deepEqual(refreshChats('/w/channels', { update: false, start: () => { throw new Error('spawn EACCES'); } }), { error: 'spawn EACCES' });
 });
