@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.22.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.21.0...v2.22.0) (2026-12-03)
+
+### Features
+
+* The web app runs on a server, over its store, and opens tasks on every machine ([#112](https://github.com/bensoutendijk/herdr-channels/issues/112)) ([466d310](https://github.com/bensoutendijk/herdr-channels/commit/466d310de4fe17efcb3cbbf681f722320cd3bd98))
+
 ## [2.21.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.20.0...v2.21.0) (2026-12-03)
 
 ### Features
