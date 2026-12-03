@@ -66,7 +66,7 @@ const usage = 'usage: node install.mjs [--app-home <dir>] [--bin <dir>] [--chat-
 export const LABEL = 'dev.herdr-channels.tick';
 
 export function parse(argv, env = process.env, home = homedir()) {
-  const o = { appHome: env.HERDR_APP_HOME || join(home, '.config', 'herdr-app'), bin: join(home, '.local', 'bin'), chatMod: join(home, '.local', 'share', 'herdr-channels', 'chat-mod'), store: join(home, '.local', 'state', 'herdr-channels'), projects: join(home, 'projects'), by: 'user', switch: true, dryRun: false, timer: true, host: true, web: true, webPort: null, uninstall: false, label: LABEL, remote: null, cloud: null, codex: null, on: null, command: null, local: null, name: null };
+  const o = { appHome: env.HERDR_APP_HOME || join(home, '.config', 'herdr-app'), bin: join(home, '.local', 'bin'), chatMod: join(home, '.local', 'share', 'herdr-channels', 'chat-mod'), store: join(home, '.local', 'state', 'herdr-channels'), projects: join(home, 'projects'), by: 'user', switch: true, dryRun: false, timer: true, host: true, web: true, herdr: false, webPort: null, uninstall: false, label: LABEL, remote: null, cloud: null, codex: null, on: null, command: null, local: null, name: null };
   const valued = { '--app-home': 'appHome', '--bin': 'bin', '--chat-mod': 'chatMod', '--store': 'store', '--projects': 'projects', '--by': 'by', '--label': 'label', '--on': 'on', '--command': 'command', '--local': 'local', '--name': 'name' };
   const given = new Set();
   for (let i = 0; i < argv.length; i++) {
@@ -75,6 +75,7 @@ export function parse(argv, env = process.env, home = homedir()) {
     else if (a === '--dry-run') o.dryRun = true;
     else if (a === '--no-timer') o.timer = false;
     else if (a === '--no-host') o.host = false;
+    else if (a === '--herdr') o.herdr = true;
     else if (a === '--no-web') o.web = false;
     else if (a === '--web-port') {
       const n = Number(argv[++i]);
@@ -199,6 +200,31 @@ export function pickNames(appHome, want = null) {
     if (want) throw new Error(`${want} is taken in ${appHome} by a mod or layout this repo didn't install; it's left alone. Pass another --name.`);
   }
   throw new Error(`No free name for the mod in ${appHome}/mods.`);
+}
+
+// The mods (and layouts) an install of this command added to Herdr, removed; one for a store on another machine, or
+// another command's, stays. Herdr is left showing its own layout.
+export function retireMods(appHome, wrapper) {
+  const gone = [];
+  let mods = [];
+  try { mods = readdirSync(join(appHome, 'mods')); } catch { return gone; }
+  for (const name of mods) {
+    const dir = join(appHome, 'mods', name);
+    let mine = null;
+    let config = '';
+    try { mine = JSON.parse(readFileSync(join(dir, MOD_MARK), 'utf8')); config = readFileSync(join(dir, 'config.js'), 'utf8'); } catch { continue; }
+    if (!config.includes(`"command": ${JSON.stringify(wrapper)}`)) continue;
+    const layout = mine.layout || name;
+    rmSync(join(appHome, 'layouts', `${layout}.json`), { force: true });
+    rmSync(dir, { recursive: true, force: true });
+    gone.push(dir);
+    try {
+      const file = join(appHome, 'shared.json');
+      const shared = JSON.parse(readFileSync(file, 'utf8'));
+      if (shared.layout === layout) { delete shared.layout; writeAtomic(file, `${JSON.stringify(shared)}\n`); }
+    } catch { /* no choice recorded */ }
+  }
+  return gone;
 }
 
 // The task cards mod an earlier install copied for the chats: gone, when it is this install's. A chat still running
@@ -507,7 +533,6 @@ export function install(o, { home = homedir(), env = process.env, log = console.
     throw new Error(`${wrapper} exists and isn't from this install; it's left alone. Pass --bin <another folder on PATH>.`);
   }
   // 2. The mod and layout.
-  if (!existsSync(o.appHome)) log(`${o.appHome} doesn't exist yet; it is made now. Open the herdr app once to fill it in.`);
   const { name, update } = pickNames(o.appHome, o.name);
   const { modDir, layoutFile, layout } = modFiles(o.appHome, name);
   const version = cloneVersion(REPO);
@@ -527,9 +552,7 @@ export function install(o, { home = homedir(), env = process.env, log = console.
   writeAtomic(wrapper, wrapperBody);
   spawnSync('chmod', ['755', wrapper]);
   removeChatMod(o.chatMod);
-  writeMod({ modDir, layoutFile, layout, name, config });
   mkdirSync(o.projects, { recursive: true });
-  const selected = o.switch ? selectLayout(o.appHome, name, home) : 'not selected (--no-switch)';
   const timer = o.timer ? installTimer({ label: o.label, wrapper, store: o.store, home, platform, run }) : { plist: null, state: 'not added (--no-timer)' };
   // 8. The build, last: a chat restarted from here on finds everything above in place.
   const id = buildId(REPO, wrapperBody);
@@ -538,10 +561,19 @@ export function install(o, { home = homedir(), env = process.env, log = console.
   writeInstall(o.store, { repo: REPO, args: installArgs(o, name), at: new Date().toISOString() });
   const feed = installFeed({ claude: env.CHANNELS_CLAUDE || found.claude, store: o.store, wrapper, home });
   const host = o.timer && o.host !== false ? installHost({ label: o.label, node, store: o.store, wrapper, home, path: `${path}:/usr/bin:/bin:/usr/sbin:/sbin`, platform, run }) : { plist: null, state: `not added (${o.timer ? '--no-host' : '--no-timer'}); chats run in terminals` };
+  // With the session host here the web app is the front end, and Herdr's mod is left out (and one an earlier install
+  // added is taken away), unless --herdr asks for it. Without the host, chats run in terminals and the mod shows them.
+  const herdr = o.herdr || !host.plist;
+  let selected = null;
+  let retired = [];
+  if (herdr) {
+    writeMod({ modDir, layoutFile, layout, name, config });
+    selected = o.switch ? selectLayout(o.appHome, name, home) : 'not selected (--no-switch)';
+  } else retired = retireMods(o.appHome, wrapper);
   const refreshed = refreshChats(wrapper, { store: o.store });
   const app = host.plist && o.web !== false ? installWeb({ label: o.label, script, wrapper, store: o.store, home, path: `${path}:/usr/bin:/bin:/usr/sbin:/sbin`, port: o.webPort ?? WEB_PORT, platform, run }) : null;
   const web = app?.plist ? [] : restartOldWeb({ script, wrapper, store: o.store });
-  return { wrapper, modDir, layoutFile, name, update, config, found, selected, timer, host, app, feed, refreshed, web, build: id, version, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
+  return { wrapper, modDir: herdr ? modDir : null, layoutFile: herdr ? layoutFile : null, retired, name, update, config, found, selected, timer, host, app, feed, refreshed, web, build: id, version, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
 }
 
 // 9. The channel feed (bin/feed.mjs): this repo's plugins/ copied into the store with the command's own path, known
@@ -571,7 +603,7 @@ export function installFeed({ claude, store, wrapper, home, run = spawnSync }) {
 // The options an update installs with again: this install's, with the name it got. Remote Control and cloud tasks
 // aren't in it: an install keeps what the command has.
 export function installArgs(o, name) {
-  return ['--app-home', o.appHome, '--bin', o.bin, '--chat-mod', o.chatMod, '--store', o.store, '--projects', o.projects, '--by', o.by, '--name', name, '--label', o.label, ...(o.timer ? [] : ['--no-timer']), ...(o.host === false ? ['--no-host'] : []), ...(o.web === false ? ['--no-web'] : []), ...(o.webPort && o.webPort !== WEB_PORT ? ['--web-port', `${o.webPort}`] : [])];
+  return ['--app-home', o.appHome, '--bin', o.bin, '--chat-mod', o.chatMod, '--store', o.store, '--projects', o.projects, '--by', o.by, '--name', name, '--label', o.label, ...(o.timer ? [] : ['--no-timer']), ...(o.host === false ? ['--no-host'] : []), ...(o.herdr ? ['--herdr'] : []), ...(o.web === false ? ['--no-web'] : []), ...(o.webPort && o.webPort !== WEB_PORT ? ['--web-port', `${o.webPort}`] : [])];
 }
 
 // The same for an install for a store on another machine.
@@ -728,8 +760,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`${o.dryRun ? 'Would install' : 'Installed'} herdr-channels from ${REPO}:`);
     console.log(`  version  ${r.config.version ?? 'none: this clone has no release tag (git fetch --tags)'}`);
     console.log(`  command  ${r.wrapper}`);
-    console.log(`  mod      ${r.modDir}${r.update ? ' (updated)' : ''}`);
-    console.log(`  layout   ${r.layoutFile}${r.name !== 'channels' ? `  ("channels" was taken, so this is "${r.name}")` : ''}`);
+    if (r.modDir) {
+      console.log(`  mod      ${r.modDir}${r.update ? ' (updated)' : ''}`);
+      console.log(`  layout   ${r.layoutFile}${r.name !== 'channels' ? `  ("channels" was taken, so this is "${r.name}")` : ''}`);
+    }
+    for (const dir of r.retired ?? []) console.log(`  herdr    ${dir} was removed: channels are in the web app now (install with --herdr to keep a sidebar in Herdr)`);
     console.log(`  store    ${o.store}`);
     console.log(`  projects ${o.projects}`);
     if (r.selected) console.log(`  The ${r.name} layout is ${r.selected}.`);
@@ -742,7 +777,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (r.feed) console.log(`  feed     ${r.feed.state}`);
     if (r.refreshed) console.log(`  chats    ${r.refreshed.summary ?? `not refreshed: ${r.refreshed.error}. They restart on their own once the sidebar sees it.`}`);
     for (const w of r.web ?? []) console.log(`  web      http://localhost:${w.port} was running an older version and was started again on this one. It updates by itself from now on; channels web --stop stops it.`);
-    if (missing.length) console.log(`\nNot found: ${missing.join(', ')}. Install ${missing.includes('hc') ? 'the herdr app (it brings hc), ' : ''}${missing.filter((m) => m !== 'hc').join(' and ') || ''} and run this again.`);
+    // With the session host only Claude Code is needed: hc and python3 are Herdr's.
+    const needed = r.host?.plist ? missing.filter((m) => m === 'claude') : missing;
+    if (needed.length) console.log(`\nNot found: ${needed.map((m) => (m === 'hc' ? 'the herdr app (it brings hc)' : m)).join(', ')}. Install what is missing and run this again.`);
     if (!`${process.env.PATH}`.split(delimiter).includes(o.bin)) console.log(`\n${o.bin} isn't on your PATH. Add it to use \`channels\` in a terminal; the mod and chats find it without that.`);
     if (!o.dryRun && o.remote != null && r.remote !== r.was) console.log(`\nRemote Control is now ${r.remote ? 'on' : 'off'} for what channels starts from here. Running chats restart with it, each as soon as it is free. Tasks keep what they started with.`);
     if (!o.dryRun && o.cloud != null && r.cloud !== r.cloudWas) console.log(`\nCloud tasks are now ${r.cloud ? 'on' : 'off'} here. Running chats restart, each as soon as it is free, ${r.cloud ? 'and watch their cloud tasks' : 'and stop watching cloud tasks'} from then.${r.cloud ? ' They read Claude Code\'s stored claude.ai login and call its private API: see the README, "Cloud tasks".' : ''}`);

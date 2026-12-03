@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloneVersion } from '../bin/release.mjs';
+import { configText, retireMods } from '../install.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const script = join(repo, 'install.mjs');
@@ -423,4 +424,24 @@ test('the web app is kept running: installed beside the host, taking over from o
   seen.length = 0;
   installWeb({ ...o, servers: () => [] });
   assert.deepEqual(seen, ['print', 'kickstart'], 'left as it is, and started again if it had been stopped');
+});
+
+test('with the session host, an install takes away the mod it had added to Herdr, and no one else’s', (t) => {
+  const appHome = mkdtempSync(join(tmpdir(), 'retire-'));
+  t.after(() => rmSync(appHome, { recursive: true, force: true }));
+  const add = (name, command) => {
+    mkdirSync(join(appHome, 'mods', name), { recursive: true });
+    mkdirSync(join(appHome, 'layouts'), { recursive: true });
+    writeFileSync(join(appHome, 'mods', name, '.herdr-channels.json'), JSON.stringify({ layout: name }));
+    writeFileSync(join(appHome, 'mods', name, 'config.js'), configText({ mod: name, command }));
+    writeFileSync(join(appHome, 'layouts', `${name}.json`), '{}');
+  };
+  add('channels', '/me/.local/bin/channels');
+  add('channels-hub', 'hub channels');
+  writeFileSync(join(appHome, 'shared.json'), JSON.stringify({ layout: 'channels', theme: 'x' }));
+  assert.deepEqual(retireMods(appHome, '/me/.local/bin/channels'), [join(appHome, 'mods', 'channels')]);
+  assert.deepEqual(readdirSync(join(appHome, 'mods')), ['channels-hub']);
+  assert.deepEqual(readdirSync(join(appHome, 'layouts')), ['channels-hub.json']);
+  assert.deepEqual(JSON.parse(readFileSync(join(appHome, 'shared.json'), 'utf8')), { theme: 'x' });
+  assert.deepEqual(retireMods(join(appHome, 'none'), '/x'), []);
 });

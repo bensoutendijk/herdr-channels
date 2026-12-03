@@ -845,7 +845,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   // The session the page speaks of: a channel's chat, or a task, with the folder it runs in and how a command
   // reaches it: 'terminal' (typed into its own terminal), or 'none'.
   async function sessionOf({ channel, ref }) {
-    const data = JSON.parse(await known());
+    const data = JSON.parse(await knowing((d) => ref != null || (d.channels ?? []).some((x) => x.name === channel)));
     if (ref != null) {
       need(ref, REF, 'a task');
       const t = (data.channels ?? []).flatMap((c) => c.tasks ?? []).find((x) => (x.id ?? `${x.machine}/${x.session_id}`) === ref);
@@ -1167,6 +1167,13 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   }
   // The list as last read, when that was a moment ago; else read now.
   const known = () => (listText && Date.now() - listAt < WEB.staleMs ? Promise.resolve(listText) : fresh());
+  // The list, looked at again when the one in hand lacks what is asked about: made a moment ago, not gone.
+  async function knowing(has) {
+    const text = await known();
+    if (has(JSON.parse(text))) return text;
+    listAt = 0;
+    return fresh();
+  }
   function lookList({ all = false } = {}) {
     fresh({ all }).catch((err) => { for (const c of clients) event(c.res, 'trouble', { text: err.message }); });
   }
@@ -1274,7 +1281,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   // chat in a terminal).
   async function byHost(path, channel, data, sl) {
     if (!host) return null;
-    const c = (JSON.parse(await known()).channels ?? []).find((x) => x.name === channel);
+    const c = (JSON.parse(await knowing((d) => (d.channels ?? []).some((x) => x.name === channel))).channels ?? []).find((x) => x.name === channel);
     if (!c || (c.harness?.chat ?? c.chat?.harness ?? 'claude') !== 'claude') return null;
     const mine = c.chat?.runs_on === 'host';
     const done = (body, code = 200) => ({ code, body });
@@ -1557,6 +1564,19 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const models = s.cwd ? modelList(await Promise.resolve(whatIn(s.cwd)).catch(() => null)) : [];
       const m = models.find((x) => x.name === data.model);
       if (!m) return send(res, 422, { error: 'That isn’t a model this session offers.' });
+      // A channel with no chat yet starts one on the host first.
+      if (!s.hosted && !s.task && host && !s.channel.chat?.session_id) {
+        await hostNow();
+        if (hostUp) {
+          const r = await run(['host', 'move', s.channel.name, '--json']);
+          let how = null;
+          try { how = JSON.parse(r.out.trim().split('\n').pop()); } catch { /* below */ }
+          if (!how?.hosted) return send(res, 422, { error: how?.why ?? oneLine(r.err || r.out || 'The chat couldn’t be started.', 300) });
+          try { await host.model(how.session_id, m.value); } catch (err) { return send(res, 502, { error: err.message }); }
+          listAt = 0;
+          return send(res, 200, { ok: true });
+        }
+      }
       if (s.hosted) {
         try { await host.model(s.task ? s.task.session_id : s.channel.chat.session_id, m.value); } catch (err) { return send(res, 502, { error: err.message }); }
         return send(res, 200, { ok: true });

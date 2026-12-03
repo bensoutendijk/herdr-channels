@@ -85,7 +85,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname, uptime } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as R from './routines.mjs';
 import { catchupMinutes, RoutineError, routineName, routineText, ROUTINE_DEFAULTS, schedule, showRoutine } from './routines.mjs';
@@ -345,8 +345,11 @@ const channelHarness = (c) => c?.harness?.tasks || DEFAULT_HARNESS;
 // ---------- running programs ----------
 
 // Runs a program to its end: { code, out, err }. It never throws.
+export const NO_HC = 'Herdr (its hc command) isn’t installed on this computer, so there is no terminal to do that in.';
 export function runProgram(cmd, args, { cwd, input, env, timeout = 120_000 } = {}) {
   return new Promise((done) => {
+    // No hc on this computer (defaultDeps): said, not tried.
+    if (!cmd) return done({ code: 127, out: '', err: NO_HC });
     let out = '';
     let err = '';
     let child;
@@ -361,12 +364,16 @@ export function runProgram(cmd, args, { cwd, input, env, timeout = 120_000 } = {
   });
 }
 
+const onPath = (name, home) => [...`${process.env.PATH ?? ''}`.split(delimiter), join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
+  .some((d) => d && existsSync(join(d, name)));
+
 export function defaultDeps(home = homedir()) {
   return {
     home,
     projects: projectsDir(home),
     claude: process.env.CHANNELS_CLAUDE || 'claude',
-    hc: process.env.CHANNELS_HC || 'hc',
+    // null on a computer without Herdr: the session host runs everything there, and what only a terminal can do says so.
+    hc: process.env.CHANNELS_HC === 'none' ? null : process.env.CHANNELS_HC || (onPath('hc', home) ? 'hc' : null),
     // The installed `channels` command: a task's prompt hook runs it (bin/prompts.mjs).
     bin: process.env.CHANNELS_BIN || null,
     open: process.env.CHANNELS_OPEN || 'open',
@@ -781,6 +788,9 @@ async function start({ dir, deps, name, repo, title, model, mode = null, brief, 
   const client = hostClient(dir);
   // An empty session is one someone is about to type into in Herdr's panel: that one gets a terminal, and moves later.
   const onHost = h.id === DEFAULT_HARNESS && !empty && !claude.codeMode(extras) && (await hosted.takesTasks(client));
+  // Without Herdr the host is the only thing that can run it: say that it isn't running, not what a terminal lacks.
+  if (!onHost && !deps.hc && h.id === DEFAULT_HARNESS && !empty && !claude.codeMode(extras) && existsSync(join(dir, 'host'))) fail(hosted.NO_HOST);
+  if (empty && !deps.hc && h.id === DEFAULT_HARNESS) fail(`A task with no brief is one to type into in a terminal: say what it should do. ${NO_HC}`);
   let made;
   if (onHost) {
     const given = extras ?? {};
@@ -2772,6 +2782,11 @@ export async function ensureChat({ dir, deps, channel }) {
   const running = chatRunning(dir, c.id);
   if (running?.terminal) return { address: running.terminal, started: false };
   if (running) fail(`#${channel}'s chat is running (pid ${running.pid}) outside herdr, so it can't be shown or reached here.`);
+  // No Herdr here: the session host is where a chat runs. Why it can't be there, when it can't, is what is said.
+  if (!deps.hc) {
+    const r = await hosted.moveChat({ dir, deps, name: channel });
+    fail(r.hosted ? `#${channel}'s chat runs on the session host now: send that again.` : r.why);
+  }
   const name = chatTermName(c.id);
   const get = async () => {
     const r = await deps.run(deps.hc, ['get', name, '--json'], { timeout: 15_000 });
@@ -3868,6 +3883,7 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
         console.log(opts.json ? JSON.stringify(r) : r.hosted ? `#${name}'s chat runs on the session host now: no terminal.` : r.why);
         return r.hosted || opts.json ? 0 : 1;
       }
+      if (!deps.hc) fail(NO_HC);
       const r = await hosted.releaseChat({ dir, deps, name, force: Boolean(opts.force) });
       // Back in its terminal: the one waiting for it starts it, or a new one does.
       if (r.released) { try { r.address = (await ensureChat({ dir, deps, channel: name })).address; } catch (err) { r.note = err.message; } }
@@ -3912,7 +3928,7 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       }
       if (opts.bg) {
         const r = updateInBackground({ dir, script: fileURLToPath(import.meta.url) });
-        console.log(opts.json ? JSON.stringify(r) : r.started ? 'Updating in the background: the sidebar says when it is done.' : r.why);
+        console.log(opts.json ? JSON.stringify(r) : r.started ? 'Updating in the background: the app says when it is done.' : r.why);
         return 0;
       }
       try {
