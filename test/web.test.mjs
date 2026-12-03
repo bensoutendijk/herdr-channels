@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, runOf, settleJobs, shellRun, shellWords, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
+import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, pictureOf, runOf, settleJobs, shellRun, shellWords, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
-import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf, running } from '../web/text.js';
+import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf, running, waitsOf } from '../web/text.js';
 import { joinWords, listen } from '../web/voice.js';
 import { decisionFor, hold } from '../bin/prompts.mjs';
 
@@ -669,4 +669,23 @@ test('approving a plan sends the plan back with the yes, or Claude Code ignores 
   assert.equal(view.plan, record.input.plan);
   assert.deepEqual(view.lines, ['Permission to start on this plan:', '# Plan', '- one']);
   assert.equal('plan' in promptView({ ...record, tool: 'Bash', input: { command: 'ls' } }), false);
+});
+
+test('a picture a tool made or read goes with its run of work, and is read back from the transcript', () => {
+  const data = Buffer.from('not really a png').toString('base64');
+  const shot = line({ type: 'user', uuid: 'r1', timestamp: '2026-01-05T10:00:06.000Z', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_shot', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data } }, { type: 'image', source: { type: 'base64', media_type: 'image/svg+xml', data } }] }] } });
+  const text = [user('shoot'), said(use('toolu_shot', 'Read', { file_path: '/tmp/a/shot.png' })), shot].join('\n');
+  assert.deepEqual(parseThread(text).items[1].pics, [{ use: 'toolu_shot', n: 0, name: 'a/shot.png' }], 'only kinds a page shows');
+  assert.deepEqual(pictureOf(text, 'toolu_shot', 0), { type: 'image/png', data: Buffer.from('not really a png') });
+  assert.equal(pictureOf(text, 'toolu_shot', 1), null);
+  assert.equal(pictureOf(text, 'toolu_other', 0), null);
+});
+
+test('what newly waits on the person is told apart by a key that holds while it waits', () => {
+  const how = { chatPrompt: (c) => c.prompt ?? null, needs: (t) => t.standing === 'needs', refOf: (t) => t.id };
+  const data = { channels: [{ name: 'shop', prompt: { id: 'p1', lines: ['Permission to run: ls'] }, tasks: [{ id: 'm/1', name: 'Badge', standing: 'needs' }, { id: 'm/2', name: 'Totals', unread: 'reply' }, { id: 'm/3', unread: 'reply', dismissed: true }, { id: 'm/4', standing: 'working' }] }, { name: 'old', archived_at: 'x', tasks: [{ id: 'm/9', standing: 'needs' }] }] };
+  const waits = waitsOf(data, how);
+  assert.deepEqual([...waits.keys()], ['chat:p1', 'needs:m/1', 'new:m/2']);
+  assert.deepEqual(waits.get('needs:m/1'), { title: 'Badge needs you', body: '#shop', to: { channel: 'shop', pane: 'tasks', task: 'm/1' } });
+  assert.equal(waits.get('chat:p1').title, '#shop needs you');
 });

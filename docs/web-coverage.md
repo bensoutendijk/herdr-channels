@@ -17,20 +17,16 @@ what couldn't be set up there; things that are the page's own (paste, copy, dict
 Herdr terminal takes the same commands as a chat. "Design limit" marks what typing into a terminal and reading its
 transcript can't do properly; see [the programmatic sessions research](programmatic-sessions-research.md).
 
-143 rows. In a chat: 49 work, 28 partly, 52 missing, 2 silent, 12 n/a. In a task: 30 work, 31 partly, 68 missing, 2 silent, 12 n/a.
+142 rows. In a chat: 50 work, 29 partly, 49 missing, 2 silent, 12 n/a. In a task: 32 work, 31 partly, 65 missing, 2 silent, 12 n/a.
 
 | What | Chat | Task | In the web app |
 | --- | --- | --- | --- |
 | **Open gaps, most painful first** | | | |
 | Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, folder trust, .mcp.json or CLAUDE.md import approval | **silent** | **silent** | From the code, not tried: the page has no way to see them, so it can sit on "Working" with nothing to answer. Needs the programmatic-sessions design (see its research). |
 | A message sent while it is working | works | partly | A task gets it as a channel event marked "not from your user" mid-turn and may refuse to act on it. Design limit until sessions are run programmatically. |
-| Notification when it needs you or finishes | missing | missing | Only the tab title counts; no browser or phone notification. |
-| Pictures a tool made or read (screenshots, charts) | missing | missing | The step says "Read a file"; the picture is never shown. |
-| A question with several choices allowed | works | partly | A task's form lets you pick one only; typing the picks in the message box works. |
 | @ file mention | works | partly | A chat attaches the file; in a task the words arrive as text and the file is not attached. |
 | @ completion of files, folders and agents | missing | missing | No list pops up while typing @. |
 | Stop one background command, helper or workflow | missing | missing | The strip shows them running; only Stop for the whole turn. |
-| History older than the last 400 items | missing | missing | Cannot be loaded. The loading redesign is the place for it. |
 | Context left, and how close to a usage limit | partly | partly | Only by asking (/context, /usage view); nothing on screen warns you. A task with no terminal has neither. |
 | Thinking | missing | missing | Never shown, not even collapsed. |
 | Retrying an API request, a stalled reply | missing | missing | Shows "Working" only; the retries are not written to the transcript. Design limit. |
@@ -67,7 +63,10 @@ transcript can't do properly; see [the programmatic sessions research](programma
 | /server:prompt commands from MCP servers | partly | partly | Run in a chat if listed; not tried with a server that has prompts. |
 | **What you see while it works** | | | |
 | Replies in markdown: lists, tables, code, links | works | works | Copy button on replies and code. |
+| Reading back through a long conversation | works | works | Opens at its end; older messages load as you scroll up. |
 | Tool calls, folded | works | works | One line, opens to commands, output and edits. |
+| Pictures a tool made or read (screenshots, charts) | works | works | Thumbnails under the work, which open large. A subagent's pictures are not shown. |
+| Notification when it needs you or finishes | partly | partly | A browser notification while the page is open but not in front (permission asked at your first message). Nothing once the page is closed; no phone push. |
 | Working indicator | partly | partly | Says what is running; no elapsed time or token count for the turn. |
 | To-do list | works | works | Drawn as it changes. |
 | Subagents | works | works | In the strip, with what each is doing; opens to its work. |
@@ -90,7 +89,7 @@ transcript can't do properly; see [the programmatic sessions research](programma
 | **Prompts and dialogs it asks you** | | | |
 | Permission prompt | works | works | Allow once or Deny above the message box; typed words say what to do instead. |
 | A subagent's permission prompt | works | works | Comes up the same way (tried in a chat). |
-| A question (AskUserQuestion) | works | works | Options, several questions, your own words. Several choices in a task: see above. |
+| A question (AskUserQuestion) | works | works | Options, one or several choices, several questions, your own words. |
 | Plan approval | works | works | The plan whole, Start or Keep planning, kept marked in the conversation. No choice of mode to start in: auto stays. |
 | Auto mode blocking something | partly | partly | The session says so in its reply; no "Recently blocked" list or retry. |
 | Sandbox network and workflow launch prompts | partly | partly | Not tried; they would show as a plain permission prompt if the hook gets them. |

@@ -274,3 +274,5 @@ a.fact.pr:hover{background:var(--hover)}
 .plan-hd .mut{color:var(--mut);font-weight:400}
 .plan-bd{padding:2px 14px;font-size:14px}
 .dock-plan{max-height:45vh;overflow-y:auto;border:1px solid var(--line);border-radius:10px}
+.msg.pics{align-items:flex-start}
+.thumbs.left{justify-content:flex-start}

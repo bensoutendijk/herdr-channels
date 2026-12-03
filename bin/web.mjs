@@ -88,6 +88,25 @@ export function stepOf(name, input = {}) {
   }
 }
 
+// The pictures in a tool's answer (a screenshot, a chart, an image file read), of the kinds a page shows.
+const PICS = 24;
+const PIC_TYPES = new Set(Object.values({ png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }));
+const imagesOf = (b) => (Array.isArray(b?.content) ? b.content.filter((c) => c?.type === 'image' && c.source?.type === 'base64' && PIC_TYPES.has(c.source.media_type) && typeof c.source.data === 'string') : []);
+// One of them out of a transcript: the call it answered and which, as { type, data }, or null. Only the lines that
+// name the call are parsed.
+export function pictureOf(text, use, n) {
+  const key = `"tool_use_id":"${use}"`;
+  for (let at = text.indexOf(key); at >= 0; at = text.indexOf(key, at + key.length)) {
+    const end = text.indexOf('\n', at);
+    let r = null;
+    try { r = JSON.parse(text.slice(text.lastIndexOf('\n', at) + 1, end < 0 ? text.length : end)); } catch { continue; }
+    const block = Array.isArray(r.message?.content) ? r.message.content.find((b) => b?.type === 'tool_result' && b.tool_use_id === use) : null;
+    const image = imagesOf(block)[n];
+    if (image) return { type: image.source.media_type, data: Buffer.from(image.source.data, 'base64') };
+  }
+  return null;
+}
+
 // What a step did, in full, for the person who opens it: the command and what it printed, an edit's before and
 // after, what was written or searched for. Each part is cut to a size a page can show.
 const cutTo = (s, n) => { const t = `${s ?? ''}`; return t.length > n ? `${t.slice(0, n)}\n… (${t.length - n} more characters)` : t; };
@@ -264,6 +283,7 @@ export function threadReader({ detail = false, side = false } = {}) {
   };
   const items = [];
   const calls = new Map(); // tool_use id → its step, for the result that follows
+  const groups = new Map(); // a call → the run of work it is in
   const plans = new Map(); // tool_use id → the plan it put up, until it is answered
   let title = '';
   let working = false;
@@ -413,11 +433,13 @@ export function threadReader({ detail = false, side = false } = {}) {
             const old = was < 0 ? null : items.splice(was, 1)[0];
             // The work either side of where its card was is one run of work again.
             const [a, b] = old ? [items[was - 1], items[was]] : [];
-            if (a?.t === 'steps' && b?.t === 'steps') { a.steps.push(...b.steps); a.line = stepsLine(a.steps); items.splice(was, 1); }
+            if (a?.t === 'steps' && b?.t === 'steps') { a.steps.push(...b.steps); if (b.pics) a.pics = [...(a.pics ?? []), ...b.pics].slice(-PICS); a.line = stepsLine(a.steps); items.splice(was, 1); }
             push({ t: 'artifact', id: `${id}-p`, at, art: pub.id, url: pub.url, title: pub.title ?? old?.title ?? '', n: (old?.n ?? 0) + 1, page: pub.page, call: pub.call });
           }
           const step = calls.get(b.tool_use_id);
           if (step && b.is_error) step.failed = true;
+          const group = step ? groups.get(b.tool_use_id) : null;
+          if (group) for (const [n] of imagesOf(b).entries()) group.pics = [...(group.pics ?? []), { use: b.tool_use_id, n, name: step.what || 'picture' }].slice(-PICS);
           if (step?.kind === 'command') seePrs(said);
           if (step && detail) step.detail = { ...step.detail, out: cutTo(said.trim(), 6000) };
         }
@@ -472,6 +494,7 @@ export function threadReader({ detail = false, side = false } = {}) {
         if (!steps) { steps = { t: 'steps', id: `${id}-${i}`, at, steps: [], line: '' }; items.push(steps); }
         steps.steps.push(step);
         steps.line = stepsLine(steps.steps);
+        groups.set(b.id, steps);
       }
     }
   } };
@@ -1122,6 +1145,16 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const before = url.searchParams.get('before');
       if (before && cv.th) { const v = cv.th.view({ limit: WEB.window, before }); return send(res, 200, { session, epoch: v.epoch, items: v.items, more: v.more }); }
       return send(res, 200, wire(cv, { from: url.searchParams.get('from') }));
+    }
+    if (req.method === 'GET' && path === 'picture') {
+      const session = url.searchParams.get('session') ?? '';
+      const use = url.searchParams.get('use') ?? '';
+      if (!SESSION.test(session) || !/^[\w-]{1,128}$/.test(use)) return send(res, 400, { error: 'No such picture.' });
+      const file = await fileOf(session);
+      const picture = file ? pictureOf(readFileSync(file, 'utf8'), use, Number(url.searchParams.get('n')) || 0) : null;
+      if (!picture) return send(res, 404, { error: 'That picture is gone.' });
+      res.writeHead(200, { 'content-type': picture.type, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' });
+      return res.end(picture.data);
     }
     if (req.method === 'GET' && path === 'steps') {
       // One folded run of work, opened: its steps with what each did in full.
