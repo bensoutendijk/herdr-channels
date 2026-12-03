@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkRelease, cloneVersion, compareVersions, fastForward, fetchLatest, parseFeed, parseLatest, readRelease, readUpdate, releaseStatus, update, UpdateRefused, versionOf } from '../bin/release.mjs';
+import { checkRelease, cloneVersion, compareVersions, fastForward, fetchLatest, parseFeed, parseLatest, readRelease, readUpdate, reinstall, releaseStatus, update, UpdateRefused, versionOf } from '../bin/release.mjs';
 import { BRIEF, DONE, FAILED, NEWS_MS, restartWanted, SHORT, STICKY, updateToast, versionLabel, WAIT_MS } from '../mods/channels/updates.js';
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), 'release-')));
@@ -182,9 +182,16 @@ test('update: checks now, moves the clone, installs with the recorded options, a
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'install.json'), JSON.stringify({ repo: clone, args: ['--store', dir, '--name', 'channels'] }));
   const calls = [];
-  const r = await update({ dir, repo: clone, look, install: ({ repo, args }) => { calls.push({ repo, args, version: cloneVersion(repo) }); return { summary: 'Restarted #general.' }; } });
+  const said = [];
+  const r = await update({ dir, repo: clone, look, say: (line) => said.push(line), install: ({ repo, args }) => { calls.push({ repo, args, version: cloneVersion(repo) }); return { summary: 'Restarted #general.' }; } });
   assert.deepEqual(calls, [{ repo: clone, args: ['--store', dir, '--name', 'channels'], version: '1.0.1' }], 'the install runs from the release');
   assert.equal(r.message, 'Updated to 1.0.1. Restarted #general.');
+  assert.deepEqual(said, ['Looking up the latest release…', 'Fetching 1.0.1…', 'Installing 1.0.1…'], 'each step is said as it starts');
+  // The install is told an update asks (the open tasks restart on it too), and its line about the chats is passed on.
+  const ran = [];
+  const done = reinstall({ repo: clone, args: ['--store', dir], node: 'node', run: (cmd, args, o) => { ran.push({ args, update: o.env.CHANNELS_UPDATE }); return { status: 0, stdout: 'Installed\n  chats    Chats and tasks restart by themselves.\n' }; } });
+  assert.deepEqual(ran, [{ args: [join(clone, 'install.mjs'), '--store', dir, '--no-switch'], update: '1' }]);
+  assert.equal(done.summary, 'Chats and tasks restart by themselves.');
   assert.deepEqual({ state: readUpdate(dir).state, to: readUpdate(dir).to }, { state: 'done', to: '1.0.1' });
   // A refusal is recorded for the sidebar too.
   writeFileSync(join(clone, 'a.txt'), 'mine\n');

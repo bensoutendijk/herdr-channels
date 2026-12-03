@@ -2958,9 +2958,10 @@ async function codexChat({ dir, deps, name, channelId, threadId, terminal, loop,
 // A chat runs what was installed when it started: this command's code (its listener, prompt and hook), the
 // wrapper's settings, and the claude binary. Two things move under it:
 // - herdr-channels: install.mjs stamps a build (build.json in the store: an id over everything a chat runs) and
-//   runs `channels refresh --auto`. A chat whose recorded build differs is restarted as soon as it is idle: by that
-//   install, or, for one that was mid-turn, by its own listener (every LISTEN.refreshMs) once the turn is over. The
-//   launchd tick does the same for every chat, which covers a chat started by an earlier version (no such listener).
+//   starts `channels refresh --auto` in a process of its own, which it doesn't wait for (an update starts
+//   `channels refresh`, which asks for the open tasks too). A chat whose recorded build differs is restarted as soon
+//   as it is idle: by that refresh, or, for one that was mid-turn, by its own listener (every LISTEN.refreshMs) once
+//   the turn is over. The launchd tick does the same for every chat, which covers a chat started by an earlier version (no such listener).
 // - Claude Code: it updates itself. A chat whose claude is older than the installed one is restarted only when asked
 //   (`channels refresh`, the mod's Refresh button); one that is mid-turn then restarts the same way after its turn.
 // - Neither: `channels refresh --all` (the mod's Refresh all chats) restarts every running chat, behind or not, to
@@ -3620,7 +3621,8 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
         return 0;
       }
       try {
-        const r = await updateClone({ dir, ...(deps.fetchLatest ? { look: deps.fetchLatest } : {}) });
+        // Each step is said as it starts (not with --json, whose one line is the answer).
+        const r = await updateClone({ dir, ...(deps.fetchLatest ? { look: deps.fetchLatest } : {}), ...(opts.json ? {} : { say: (line) => console.log(line) }) });
         console.log(opts.json ? JSON.stringify({ ok: true, ...r }) : r.message);
         return 0;
       } catch (err) {
