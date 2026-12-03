@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findTranscript } from './harness/claude.mjs';
+import { findTranscript, readLive } from './harness/claude.mjs';
 
 import * as P from './prompts.mjs';
 import { ART_ID, artifactsIn, keepArtifacts, pageHtml, pagePolicy, publishOf, publishTracker, readMeta } from './artifacts.mjs';
@@ -140,6 +140,10 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 // The tools a session keeps its own list of things to do with: the list is drawn as a list, never as steps.
 const TODO_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
 const NOTE = /<task-notification>([\s\S]*?)<\/task-notification>/;
+// The tools a session ends something it left running with: no notice follows a stop it asked for itself.
+const STOP_TOOLS = new Set(['TaskStop', 'KillShell', 'KillBash']);
+// What Claude Code says, on resuming, of a command its earlier process took down with it.
+const EARLIER_RUN = /previous session ended/i;
 const tagOf = (s, n) => new RegExp(`<${n}>([\\s\\S]*?)</${n}>`).exec(s)?.[1]?.trim() ?? null;
 
 // `side` reads a helper's own transcript (every line of it is marked as a side conversation).
@@ -152,13 +156,23 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
   const inputs = new Map(); // tool_use id → the call
   const creates = new Map(); // tool_use id → a to-do being made, until its result gives its id
   let todos = new Map(); // id → { id, text, active, state: 'pending' | 'in_progress' | 'completed' }
+  const over = (job, state, at) => { if (job?.state === 'running') { job.state = state; job.ended = at ?? null; } };
   const noted = (words, at) => {
     const m = NOTE.exec(`${words ?? ''}`);
     if (!m) return false;
     const job = jobs.get(tagOf(m[1], 'task-id')) ?? byUse.get(tagOf(m[1], 'tool-use-id'));
     const status = tagOf(m[1], 'status');
     if (job) { job.state = status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped'; job.ended = at ?? null; }
+    // The session's process was replaced since: whatever an earlier one left running went with it, noted or not.
+    if (EARLIER_RUN.test(tagOf(m[1], 'summary') ?? '')) for (const j of jobs.values()) if (!at || !j.at || j.at < at) over(j, 'stopped', at);
     return true;
+  };
+  // After a conversation is compacted, Claude Code lists what is still running beside it (a `task_status` each):
+  // anything from before that it left out of the list has ended, whether or not its end was ever written.
+  let census = null; // { ids: those running when it was compacted, listed: whether a list followed, at }
+  const counted = () => {
+    if (census?.listed) for (const id of census.ids) over(jobs.get(id), 'stopped', census.at);
+    census = null;
   };
   const todoUse = (b) => {
     const i = b.input ?? {};
@@ -176,6 +190,8 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
     const use = inputs.get(b.tool_use_id);
     const step = calls.get(b.tool_use_id);
     if (!use) return;
+    // Stopped by the session itself: Claude Code writes no notice for that, only the tool's answer.
+    if (STOP_TOOLS.has(use.name)) { if (!b.is_error) over(jobs.get(`${use.input?.task_id ?? use.input?.shell_id ?? use.input?.bash_id ?? tr.task_id ?? ''}`), 'stopped', at); return; }
     if (creates.has(use.id)) { if (tr.task?.id != null) todos.set(`${tr.task.id}`, { id: `${tr.task.id}`, ...creates.get(use.id), state: 'pending' }); creates.delete(use.id); return; }
     let job = null;
     if (use.name === 'Bash' && tr.backgroundTaskId) job = { id: `${tr.backgroundTaskId}`, use: use.id, kind: 'command', name: oneLine(use.input?.description || use.input?.command, 80), command: cutTo(use.input?.command, 600), out: typeof tr.backgroundOutputPath === 'string' ? tr.backgroundOutputPath : null, at, state: 'running' };
@@ -255,7 +271,15 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
     else if (r.type === 'agent-name' && r.agentName) title = r.agentName;
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
     else if (r.type === 'system' && r.subtype === 'turn_duration' && (side || !r.isSidechain)) working = false;
-    else if (r.type === 'queue-operation' && r.operation === 'enqueue' && !`${r.content ?? ''}`.trimStart().startsWith('<task-notification')) working = true;
+    else if (r.type === 'system' && r.subtype === 'compact_boundary' && (side || !r.isSidechain)) census = { ids: new Set([...jobs.values()].filter((j) => j.state === 'running' && !j.fg).map((j) => j.id)), listed: false, at: r.timestamp ?? null };
+    else if (r.type === 'attachment' && r.attachment?.type === 'task_status' && (side || !r.isSidechain)) {
+      const a = r.attachment;
+      const job = jobs.get(`${a.taskId ?? ''}`);
+      if (census) { census.listed = true; if (a.status === 'running' && job) census.ids.delete(job.id); }
+      if (a.status && a.status !== 'running') over(job, a.status === 'completed' ? 'done' : a.status === 'failed' ? 'failed' : 'stopped', r.timestamp ?? null);
+    }
+    // A notice of an end is queued before it is said: one queued as the process went down is never said at all.
+    else if (r.type === 'queue-operation' && r.operation === 'enqueue') { if (`${r.content ?? ''}`.trimStart().startsWith('<task-notification')) noted(r.content, r.timestamp ?? null); else working = true; }
     else if (r.type === 'attachment' && r.attachment?.type === 'queued_command' && (side || !r.isSidechain)) {
       // Something said while a turn was under way: Claude Code takes it in mid-turn and records it here, never as
       // a message of its own.
@@ -307,6 +331,7 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
       continue;
     }
     working = true; // the session is speaking or working: a turn is under way until its end is recorded
+    counted();
     for (const [i, b] of (Array.isArray(content) ? content : []).entries()) {
       if (b?.type === 'text' && b.text?.trim()) { seePrs(b.text); push({ t: 'ai', id: `${id}-${i}`, at, text: b.text.trim() }); }
       else if (b?.type === 'tool_use') {
@@ -332,6 +357,7 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
       }
     }
   }
+  counted();
   const more = items.length > keep;
   // A helper the turn was waiting for ended with the turn, whatever else is recorded.
   if (!working) for (const j of jobs.values()) if (j.fg && j.state === 'running') j.state = 'stopped';
@@ -401,6 +427,26 @@ function helperFacts(h, full = false) {
     } catch { /* being written */ }
   }
   return { doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1) } : {}) };
+}
+// The process a session runs in now, as Claude Code's own records have it: { alive, since } (when it started), or
+// null when this computer can't say (no records here at all: the session is another machine's).
+export function runOf(home, session, { starts } = {}) {
+  if (!home || !existsSync(join(home, '.claude', 'sessions'))) return null;
+  const live = readLive(home, starts ? { starts } : {}).get(session);
+  return live ? { alive: true, since: live.startedAt } : { alive: false, since: null };
+}
+// What a session left running lives in its process: a command, helper or workflow started by an earlier process of
+// the same session (it was restarted or resumed since), or by one that is gone, ended with that process, though
+// nothing in the transcript says so. `run` is runOf's answer; the jobs are changed in place.
+const RUN_SLACK_MS = 5000;
+export function settleJobs(jobs, run) {
+  if (!run) return jobs;
+  for (const j of jobs ?? []) {
+    if (j.state !== 'running') continue;
+    const at = Date.parse(j.at ?? '');
+    if (!run.alive || (Number.isFinite(run.since) && Number.isFinite(at) && at < run.since - RUN_SLACK_MS)) { j.state = 'stopped'; j.ended = null; j.lost = true; }
+  }
+  return jobs;
 }
 export function jobsLive(file, thread, open = null) {
   const base = join(dirname(file), basename(file, '.jsonl'));
@@ -675,7 +721,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const where = away ? { away: away.machine, ...(far.troubleOf(away.ref) ? { unreached: true } : {}) } : {};
     if (!file) return { file: null, sig: `none${where.unreached ? ':unreached' : ''}`, data: { session, missing: true, items: [], working: false, title: '', model: null, more: false, ...where } };
     const st = statSync(file);
-    return { file, sig: `${st.size}:${st.mtimeMs}${where.unreached ? ':unreached' : ''}`, read: async () => ({ ...(await withArts({ session, ...parseThread(readFileSync(file, 'utf8')) }, away)), ...where }) };
+    return { file, sig: `${st.size}:${st.mtimeMs}${where.unreached ? ':unreached' : ''}`, read: async () => { const th = parseThread(readFileSync(file, 'utf8')); if (!away) settleJobs(th.jobs, runOf(home, session)); return { ...(await withArts({ session, ...th }, away)), ...where }; } };
   }
   async function lookThread(c, session) {
     const now = await thread(session);
@@ -754,7 +800,14 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
       const file = await fileOf(session);
       if (!file) return send(res, 200, { session, jobs: {} });
-      return send(res, 200, { session, jobs: jobsLive(file, parseThread(readFileSync(file, 'utf8'), { keep: 1 }), url.searchParams.get('open')) });
+      const th = parseThread(readFileSync(file, 'utf8'), { keep: 1 });
+      // One whose process is gone is told as ended, so the page drops it though the transcript will never say so.
+      const local = file === findTranscript(home, session);
+      const was = new Set(th.jobs.filter((j) => j.state === 'running').map((j) => j.id));
+      if (local) settleJobs(th.jobs, runOf(home, session));
+      const jobs = jobsLive(file, th, url.searchParams.get('open'));
+      for (const j of th.jobs) if (was.has(j.id) && j.state !== 'running') jobs[j.id] = { ...jobs[j.id], state: j.state };
+      return send(res, 200, { session, jobs });
     }
     if (req.method === 'GET' && path === 'task') {
       const ref = url.searchParams.get('ref') ?? '';
