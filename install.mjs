@@ -46,7 +46,7 @@
 // the channel store or any Claude Code session.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, constants, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -379,7 +379,8 @@ export function install(o, { home = homedir(), env = process.env, log = console.
   writeInstall(o.store, { repo: REPO, args: installArgs(o, name), at: new Date().toISOString() });
   const feed = installFeed({ claude: env.CHANNELS_CLAUDE || found.claude, store: o.store, wrapper, home });
   const refreshed = refreshChats(wrapper, { store: o.store });
-  return { wrapper, modDir, layoutFile, name, update, config, found, selected, timer, feed, refreshed, build: id, version, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
+  const web = restartOldWeb({ script, wrapper, store: o.store });
+  return { wrapper, modDir, layoutFile, name, update, config, found, selected, timer, feed, refreshed, web, build: id, version, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
 }
 
 // 9. The channel feed (bin/feed.mjs): this repo's plugins/ copied into the store with the command's own path, known
@@ -481,6 +482,56 @@ export function refreshChats(wrapper, { store = null, update = Boolean(process.e
   } catch (err) { return { error: String(err?.message ?? err) }; }
 }
 
+// 10. The web app (`channels web`), when it was started by a version from before it could move to a new version by
+// itself (before 2.23.0): that server would run its old code until someone stopped it, whatever is installed. It is
+// stopped and started again from here, once, with the options it had; from then on it keeps itself current (web()
+// in bin/web.mjs). One that already does leaves a note of itself in the store (web-keeper-<pid>.json) and is left
+// alone. The page's address doesn't change; the server no longer belongs to the terminal it was started in
+// (`channels web --stop` stops it), and what it prints goes to web.log in the store.
+// This person's processes that run `<script> web …`, each with its options and the store it was started for (the
+// CHANNELS_DIR the command gave it: `ps -E` prints a process's environment after its command).
+export function webServers({ script, ps = () => spawnSync('ps', ['-Exwwo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024 * 1024 }).stdout ?? '' }) {
+  const out = [];
+  for (const line of `${ps()}`.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!m) continue;
+    const words = m[3].split(/\s+/);
+    const at = words.indexOf(script);
+    if (at < 0 || words[at + 1] !== 'web') continue;
+    const rest = words.slice(at + 2);
+    const env = rest.findIndex((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+    const store = rest.slice(env < 0 ? rest.length : env).find((w) => w.startsWith('CHANNELS_DIR='))?.slice('CHANNELS_DIR='.length) ?? null;
+    out.push({ pid: Number(m[1]), ppid: Number(m[2]), args: env < 0 ? rest : rest.slice(0, env), store });
+  }
+  return out;
+}
+export function restartOldWeb({ script, wrapper, store, servers = webServers, kill = (pid, sig) => process.kill(pid, sig), start = spawn, waitMs = 8000 }) {
+  try {
+    const kept = (pid) => existsSync(join(store, `web-keeper-${pid}.json`));
+    // Only a server that was started for this store, by this install's command: one whose store can't be told, or
+    // that shows another command's store (--command), is left alone. --stop isn't a server.
+    const old = servers({ script }).filter((s) => s.store === store && s.pid !== process.pid && !kept(s.pid) && !kept(s.ppid) && !s.args.includes('--command') && !s.args.includes('--stop'));
+    const done = [];
+    for (const s of old) {
+      try { kill(s.pid, 'SIGTERM'); } catch { continue; }
+      const until = Date.now() + waitMs;
+      const gone = () => { try { kill(s.pid, 0); return false; } catch { return true; } };
+      while (!gone() && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      if (!gone()) { try { kill(s.pid, 'SIGKILL'); } catch { /* gone */ } }
+      const args = s.args.filter((a) => a !== '--open');
+      let log = 'ignore';
+      try { log = openSync(join(store, 'web.log'), 'a'); } catch { /* nowhere to print */ }
+      const child = start(wrapper, ['web', ...args], { detached: true, stdio: ['ignore', log, log] });
+      child.on?.('error', () => { /* `channels web` starts it by hand */ });
+      child.unref?.();
+      if (typeof log === 'number') closeSync(log);
+      const at = args.indexOf('--port');
+      done.push({ pid: s.pid, port: at >= 0 ? args[at + 1] : '4780' });
+    }
+    return done;
+  } catch { return []; }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const o = parse(process.argv.slice(2));
@@ -527,6 +578,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (r.timer) console.log(`  timer    ${r.timer.plist ? `${r.timer.plist}: ` : ''}${r.timer.state}`);
     if (r.feed) console.log(`  feed     ${r.feed.state}`);
     if (r.refreshed) console.log(`  chats    ${r.refreshed.summary ?? `not refreshed: ${r.refreshed.error}. They restart on their own once the sidebar sees it.`}`);
+    for (const w of r.web ?? []) console.log(`  web      http://localhost:${w.port} was running an older version and was started again on this one. It updates by itself from now on; channels web --stop stops it.`);
     if (missing.length) console.log(`\nNot found: ${missing.join(', ')}. Install ${missing.includes('hc') ? 'the herdr app (it brings hc), ' : ''}${missing.filter((m) => m !== 'hc').join(' and ') || ''} and run this again.`);
     if (!`${process.env.PATH}`.split(delimiter).includes(o.bin)) console.log(`\n${o.bin} isn't on your PATH. Add it to use \`channels\` in a terminal; the mod and chats find it without that.`);
     if (!o.dryRun && o.remote != null && r.remote !== r.was) console.log(`\nRemote Control is now ${r.remote ? 'on' : 'off'} for what channels starts from here. Running chats restart with it, each as soon as it is free. Tasks keep what they started with.`);
