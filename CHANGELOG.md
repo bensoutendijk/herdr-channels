@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.15.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.15.0...v2.15.1) (2026-12-03)
+
+### Bug Fixes
+
+* The web app keeps what you typed, where you scrolled and what you selected, and says when it can't reach the computer ([#103](https://github.com/bensoutendijk/herdr-channels/issues/103)) ([4bdeb20](https://github.com/bensoutendijk/herdr-channels/commit/4bdeb20a61399030027be11588fa43f0939d4348))
+
 ## [2.15.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.14.0...v2.15.0) (2026-12-02)
 
 ### Features
