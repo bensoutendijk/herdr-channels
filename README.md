@@ -298,7 +298,11 @@ channels update           # install it
 ```
 
 `channels update` fast-forwards the clone to the release's tag and runs the installer again with the
-options the last install was given (recorded in the store, as `install.json`). It changes nothing,
+options the last install was given (recorded in the store, as `install.json`). It says each step as
+it takes it (looking up the release, fetching it, installing it) and is back in a few seconds, however
+many chats and tasks are open: it says the version it installed, and the chats and tasks restart on
+it by themselves afterwards, each as soon as it is free. There is nothing to wait for or run again.
+It changes nothing,
 and says why, when the clone has changes not committed or commits that aren't in the release. Set
 `CHANNELS_UPDATE_CHECK=off` in the command's environment to stop the timer's lookups.
 
@@ -312,9 +316,11 @@ Pass the same options as the first install (for example `--projects ~/code`). In
 adds the routines timer to an installation that doesn't have it yet.
 
 Either way, that is the whole update. Herdr reloads the mod when its files change. The installer stamps the new
-build and restarts every running chat on it, on the same session with its history: an idle chat at
-once, and a chat in the middle of a turn by itself within seconds of that turn ending. The
-installer's summary says which chats restarted and which wait. Nothing needs `/exit` by hand.
+build and starts the restart of every running chat on it, on the same session with its history: an
+idle chat within seconds, and a chat in the middle of a turn by itself within seconds of that turn
+ending. The installer doesn't wait for the restarts (they take a second or more each, one after
+another), so it is done at once whatever is open. An update restarts the open tasks the same way,
+each once its turn is over and nothing it shows waits on you. Nothing needs `/exit` by hand.
 
 Claude Code updates itself. A chat keeps running the version it started with, so when a newer one is
 installed, the mod restarts the chats on it by itself (`channels refresh`, as a refresh from the
@@ -1262,7 +1268,7 @@ prompt points there instead of repeating them).
 
 `channels refresh` restarts the idle chats that run an older herdr-channels build or an older Claude
 Code than is installed, on the same session, and says what it did; a chat in the middle of a turn is
-restarted when the turn ends. With `--auto`, as the installer runs it, only chats behind
+restarted when the turn ends. With `--auto`, as the installer starts it (in a process of its own), only chats behind
 the herdr-channels build are restarted. With `--all`, every running chat restarts the same way,
 whether or not it is behind: a chat that started before the request is behind on `restart` until it
 has. `channels list --json` reports what each running chat is behind on, under `updates`.

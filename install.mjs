@@ -378,7 +378,7 @@ export function install(o, { home = homedir(), env = process.env, log = console.
   writeAtomic(join(o.store, 'build.json'), `${JSON.stringify({ id, label: commitLabel(REPO) ?? id, version, at: new Date().toISOString() })}\n`);
   writeInstall(o.store, { repo: REPO, args: installArgs(o, name), at: new Date().toISOString() });
   const feed = installFeed({ claude: env.CHANNELS_CLAUDE || found.claude, store: o.store, wrapper, home });
-  const refreshed = refreshChats(wrapper);
+  const refreshed = refreshChats(wrapper, { store: o.store });
   return { wrapper, modDir, layoutFile, name, update, config, found, selected, timer, feed, refreshed, build: id, version, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
 }
 
@@ -469,7 +469,10 @@ export function installRemote(o, { home = homedir(), log = console.log, node = p
 // `channels refresh` without --auto records the ask, which stands until each task has been free once.
 export const RESTARTS = 'Chats on the old version restart by themselves, each as soon as it is free.';
 export const RESTARTS_UPDATE = 'Chats and tasks restart by themselves, each as soon as it is free. Nothing to wait for.';
-export function refreshChats(wrapper, { update = Boolean(process.env.CHANNELS_UPDATE), start = spawn } = {}) {
+export const NO_CHATS = 'No channel yet, so nothing to restart.';
+export function refreshChats(wrapper, { store = null, update = Boolean(process.env.CHANNELS_UPDATE), start = spawn } = {}) {
+  // A store with no channel (a first install) has no chat or task to restart: nothing is started.
+  if (store && !existsSync(join(store, 'channels.json'))) return { summary: NO_CHATS };
   try {
     const child = start(wrapper, ['refresh', ...(update ? [] : ['--auto']), '--json'], { detached: true, stdio: 'ignore' });
     child.on?.('error', () => { /* the listeners and the tick restart them all the same */ });

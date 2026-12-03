@@ -55,7 +55,7 @@ test('a fresh install writes the command, copies the mod and layout, and selects
   const build = JSON.parse(readFileSync(join(home, '.local', 'state', 'herdr-channels', 'build.json'), 'utf8'));
   assert.match(build.id, /^[0-9a-f]{12}$/);
   assert.equal(listed.updates.build.id, build.id);
-  assert.match(out, /chats {4}Chats on the old version restart by themselves, each as soon as it is free\./);
+  assert.match(out, /chats {4}No channel yet, so nothing to restart\./);
   // The version beside it, and the options an update installs with again (this install's, under the name it got).
   assert.equal(build.version, cloneVersion());
   assert.equal(listed.updates.release.current, cloneVersion());
@@ -332,4 +332,14 @@ test('an install starts the restart of the chats behind it and doesn\'t wait for
   ]);
   // It can't start: said, and the chats' own listeners and the tick restart them all the same.
   assert.deepEqual(refreshChats('/w/channels', { update: false, start: () => { throw new Error('spawn EACCES'); } }), { error: 'spawn EACCES' });
+  // A first install, with no channel in the store, has nothing to restart and starts nothing.
+  const { NO_CHATS } = await import('../install.mjs');
+  const store = mkdtempSync(join(tmpdir(), 'install-store-'));
+  calls.length = 0;
+  assert.deepEqual(refreshChats('/w/channels', { store, update: false, start }), { summary: NO_CHATS });
+  assert.equal(calls.length, 0);
+  writeFileSync(join(store, 'channels.json'), '{"channels":[]}\n');
+  assert.deepEqual(refreshChats('/w/channels', { store, update: false, start }), { summary: RESTARTS });
+  assert.equal(calls.length, 1);
+  rmSync(store, { recursive: true, force: true });
 });
