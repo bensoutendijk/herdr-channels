@@ -11,7 +11,7 @@ import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseTh
 import { chatSettings } from '../bin/channels.mjs';
 import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf, running } from '../web/text.js';
 import { joinWords, listen } from '../web/voice.js';
-import { hold } from '../bin/prompts.mjs';
+import { decisionFor, hold } from '../bin/prompts.mjs';
 
 const SID = 'e350c233-7594-4135-b290-406b603cb84b';
 const REF = `studio/${SID}`;
@@ -644,4 +644,29 @@ test('a message that opens with "!" is a shell command: it is drawn as one, and 
   const r = await post('task-send', { ref: REF, text: '!git status' });
   assert.equal(r.status, 422);
   assert.match((await r.json()).error, /works on this computer/);
+});
+
+test('an error that ends a turn is drawn as one, and the turn is over', () => {
+  const failed = line({ type: 'assistant', uuid: 'e1', isApiErrorMessage: true, error: 'server_error', timestamp: '2026-01-05T10:00:05.000Z', message: { model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 529 Overloaded.' }] } });
+  const th = parseThread([user('say hi'), failed].join('\n'));
+  assert.deepEqual(th.items.map((i) => [i.t, i.text, i.kind]), [['me', 'say hi', undefined], ['error', 'API Error: 529 Overloaded.', 'server_error']]);
+  assert.equal(th.working, false, 'no end of turn is written after it');
+  assert.equal(parseThread([user('say hi'), failed, user('again')].join('\n')).working, true);
+});
+
+test('a plan is something to read, and says how it was answered', () => {
+  const asked = [user('plan it'), said(use('p1', 'ExitPlanMode', { plan: '# Plan\n\n- one' }))];
+  assert.deepEqual(parseThread(asked.join('\n')).items.map((i) => [i.t, i.state]), [['me', undefined], ['plan', 'asked']]);
+  assert.equal(parseThread([...asked, result('p1', 'approved')].join('\n')).items[1].state, 'approved');
+  assert.equal(parseThread([...asked, result('p1', 'no', { is_error: true })].join('\n')).items[1].state, 'declined');
+});
+
+test('approving a plan sends the plan back with the yes, or Claude Code ignores it', () => {
+  const record = { id: 'a1b2c3d4e5f6', kind: 'permission', tool: 'ExitPlanMode', input: { plan: '# Plan\n\n- one', planFilePath: '/tmp/p.md' }, asked_at: '2026-01-05T10:00:00.000Z' };
+  assert.deepEqual(decisionFor(record, { decision: 'allow' }), { behavior: 'allow', updatedInput: record.input });
+  assert.equal(decisionFor(record, { decision: 'deny', said: 'smaller' }).behavior, 'deny');
+  const view = promptView(record);
+  assert.equal(view.plan, record.input.plan);
+  assert.deepEqual(view.lines, ['Permission to start on this plan:', '# Plan', '- one']);
+  assert.equal('plan' in promptView({ ...record, tool: 'Bash', input: { command: 'ls' } }), false);
 });
