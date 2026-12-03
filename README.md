@@ -814,6 +814,8 @@ channels web --port 5000
 
   <img src="docs/web-artifact-task.png" width="720" alt="A task named Cart badge: before and after open in the web app, Ready for review. In the chat's place is the page it published, Cart badge: before and after, three paragraphs and a table headed Before and After. In the task, under a line Wrote 2 files, used 3 tools, a card shows the page small, then a message saying it is published with a link to claude.ai.">
 
+  <img src="docs/web-artifact-list.png" width="720" alt="The #storefront chat with the pages button at the top pressed and its list open, Pages in #storefront: Cart badge: before and after, from the task of that name; Checkout drop-off, one page, from the chat; and Where checkout loses people, from the chat, marked opens on claude.ai with an arrow. In the chat below, the card of Checkout drop-off, one page shows the page small, and a later message links a task's page.">
+
   claude.ai doesn't let another site show its pages in a frame, so the app draws the page itself
   from the file the session published (it keeps a copy in the store's `artifacts` folder when it
   sees the publish). The copy runs in a frame that can do what claude.ai lets a page do (its own
