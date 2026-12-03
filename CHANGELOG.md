@@ -2,6 +2,16 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.0.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.33.0...v3.0.0) (2026-12-03)
+
+### ⚠ BREAKING CHANGES
+
+* Herdr is no longer needed: the web app is the front end, and an update takes its sidebar away (#131)
+
+### Features
+
+* Herdr is no longer needed: the web app is the front end, and an update takes its sidebar away ([#131](https://github.com/bensoutendijk/herdr-channels/issues/131)) ([ef9631f](https://github.com/bensoutendijk/herdr-channels/commit/ef9631f8041bf2f826b677fdcf83e2f5d07726d3))
+
 ## [2.33.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.32.0...v2.33.0) (2026-12-03)
 
 ### Features
