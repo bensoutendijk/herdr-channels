@@ -1179,7 +1179,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const session = url.searchParams.get('session') ?? '';
       const use = url.searchParams.get('use') ?? '';
       if (!SESSION.test(session) || !/^[\w-]{1,128}$/.test(use)) return send(res, 400, { error: 'No such picture.' });
-      const file = await fileOf(session);
+      const { file } = await conv(session);
       const picture = file ? pictureOf(readFileSync(file, 'utf8'), use, Number(url.searchParams.get('n')) || 0) : null;
       if (!picture) return send(res, 404, { error: 'That picture is gone.' });
       res.writeHead(200, { 'content-type': picture.type, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' });

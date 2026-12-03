@@ -2,7 +2,7 @@
 // turns the page's requests into `channels` commands for this computer only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -326,6 +326,16 @@ test('an opened step carries what it did in full: the command and its output, an
   assert.deepEqual(run.detail, { command: 'npm test', out: '12 passing' });
   assert.deepEqual(change.detail, { file: '/p/src/cart.ts', before: 'a = 1', after: 'a = 2' });
   assert.match(stepDetail('Write', { file_path: '/x', content: 'y'.repeat(9000) }).after, /more characters\)$/);
+});
+
+test('the server gives a picture out of a conversation', async (t) => {
+  const { at, dir } = await serving(t, { run: async () => ({ code: 0, out: '{"channels":[]}', err: '' }) });
+  const data = Buffer.from('png bytes').toString('base64');
+  const shot = line({ type: 'user', uuid: 'r1', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_shot', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data } }] }] } });
+  appendFileSync(join(dir, '..', '.claude', 'projects', '-tmp', `${SID}.jsonl`), `\n${said(use('toolu_shot', 'Read', { file_path: '/a.png' }))}\n${shot}\n`);
+  const got = await fetch(`${at}/api/picture?session=${SID}&use=toolu_shot&n=0`);
+  assert.deepEqual([got.status, got.headers.get('content-type'), await got.text()], [200, 'image/png', 'png bytes']);
+  assert.equal((await fetch(`${at}/api/picture?session=${SID}&use=toolu_other&n=0`)).status, 404);
 });
 
 test('the server gives one run of steps in full, and stops a task through its terminal', async (t) => {
