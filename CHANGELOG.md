@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.32.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.31.0...v2.32.0) (2026-12-03)
+
+### Features
+
+* Say in the web app when tasks interrupt a chat, and try a failed update again ([#129](https://github.com/bensoutendijk/herdr-channels/issues/129)) ([cf56b79](https://github.com/bensoutendijk/herdr-channels/commit/cf56b7982ccdca55f6d840a9d00a3bb014a48107))
+
 ## [2.31.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.30.0...v2.31.0) (2026-12-03)
 
 ### Features
