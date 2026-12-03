@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.20.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.19.0...v2.20.0) (2026-12-03)
+
+### Features
+
+* A message that opens with ! runs as a shell command in the web app, and shows what it printed ([#110](https://github.com/bensoutendijk/herdr-channels/issues/110)) ([b3eeea1](https://github.com/bensoutendijk/herdr-channels/commit/b3eeea111d81f706f87180a5063f421c78aa4f03))
+
 ## [2.19.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.18.0...v2.19.0) (2026-12-03)
 
 ### Features
