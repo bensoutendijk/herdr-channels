@@ -15,7 +15,8 @@
 //   channels approve <session> allow|deny     answer the approval a Codex task waits on
 //   channels file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>]
 //   channels read <session> [--limit <n>] [--json]   a session's state and latest messages
-//   channels send <session> [--wake-on <on>] <text | ->   a message to a session; continues it, or files the copy Claude Code starts
+//   channels send <session> [--wake-on <on>] <text | ->   a message to a task, through its channel: now, or queued and delivered by itself
+//   channels deliver [<session>]            internal: hands a task its queued messages (started by send and the tick)
 //   channels watch <session> --wake-on finish|question|any|none [--why <text>]   wake the chat on the task's next such event
 //   channels seen <session>                   the task's events have been seen in the panel
 //   channels viewing <session> | --none       the panel has the task open now (said again every minute while it is)
@@ -90,7 +91,7 @@ import { cloudId, cloudUrl, listCloudSessions, probeAttach, sendToCloudSession, 
 import * as claude from './harness/claude.mjs';
 import { alive, cleanEnv, exited, findTranscript, installedClaude, promptDraft, readJson, readLive, readTranscript, remoteOn, remoteUrl, renameJob } from './harness/claude.mjs';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from './harness/index.mjs';
-import { feedApproved, feedServer, jobHasFeed, sendToFeed } from './feed.mjs';
+import { FEED_WAIT, feedApproved, feedServer, inboxDir, jobHasFeed, messageState, pushWaiting, queueMessage, sessionsWaiting, waitingFor } from './feed.mjs';
 import { BackendError, loadBackend, otherMachines } from './backends/index.mjs';
 import { web, WEB } from './web.mjs';
 
@@ -1407,14 +1408,8 @@ function taskOf(dir, sessionId) {
   return null;
 }
 
-// Why a background task can't be moved onto its channel right now (its turn is under way, it shows a dialog, or
-// background work it started still runs, which stopping it would end), or null when it can.
-function channelBusy(st, ref) {
-  if (st.state === 'working') return `${ref} is working as a background session without the channel. Nothing was sent: send it after it finishes, and it moves onto the channel then.`;
-  if (st.state === 'waiting_on_user') return `${ref} shows a prompt as a background session without the channel: answer it in its view in the panel. Nothing was sent.`;
-  if (st.state === 'waiting_on_job' || st.background) return `${ref}'s turn is over, but background work it started still runs, and moving it onto the channel would stop that work. Nothing was sent: run \`channels watch ${ref} --wake-on any\` and send it once that wakes you.`;
-  return null;
-}
+// Whether a background task's turn is still under way, it shows a dialog, or background work it started runs.
+const channelBusy = (st) => st.state === 'working' || st.state === 'waiting_on_user' || st.state === 'waiting_on_job' || Boolean(st.background);
 
 // A background task that now runs in a hidden terminal of its own (claude.moveToTerminal): the store keeps the
 // terminal and how it was started, as for a task started there, and the job it ran as.
@@ -1466,16 +1461,198 @@ function userNames() {
   return namesCache;
 }
 
+// How long `channels send` itself keeps trying before it leaves a queued message to `channels deliver`.
+const sendWaitMs = () => (process.env.CHANNELS_SEND_WAIT_MS ? Math.max(0, Number(process.env.CHANNELS_SEND_WAIT_MS) || 0) : 20_000);
+// How long a message pushed into a task that just started is given to show in its transcript before it is pushed
+// again, once (Claude Code drops what a channel pushes while it starts).
+const confirmMs = () => (process.env.CHANNELS_FEED_CONFIRM_MS ? Math.max(0, Number(process.env.CHANNELS_FEED_CONFIRM_MS) || 0) : 12_000);
+
+// Why a task can never get a message through its channel on this Mac, or null when it can (now or later).
+function cantReach({ deps, filed, job }) {
+  if (filed.task.terminal || claude.taskInTerminal(deps, filed.task.launch)) return null;
+  if (job?.job && (deps.feedApproved ? deps.feedApproved() : feedApproved())) return null;
+  return job?.job ? 'this Mac runs it as a background session without the channel (CHANNELS_TASKS=bg, and the channel-messages plugin isn\'t approved here)' : 'it isn\'t a background session or a task in a terminal of its own';
+}
+
+// One try at getting a task ready to take what waits in its inbox, whatever state it is in. `waitedMs` is how long
+// its oldest message has waited. Answers { ready: true, woken?, moved?, stoppedWork?, fresh?, job? }, or
+// { ready: false, why } when it can't take it this moment (`gone`: it never will: no such session or task).
+async function readyTask({ dir, deps, sessionId, waitedMs = 0, facts = null }) {
+  const no = (why, more = {}) => ({ ready: false, why, ...more });
+  let f = facts; // what the caller just looked up, on its first try
+  if (!f) try { f = await sessionFacts(deps, sessionId, dir); } catch (err) {
+    if (err instanceof claude.HarnessError) return no(err.message, { gone: true });
+    throw err;
+  }
+  const sid = f.s.session_id;
+  const filed = taskOf(dir, sid);
+  if (!filed) return no('it is no longer a task in a channel', { gone: true });
+  const cant = cantReach({ deps, filed, job: f.job });
+  if (cant) return no(cant, { gone: true });
+  const task = { ...filed.task, machine: LOCAL, session_id: sid };
+  const soft = async (fn) => { try { return await fn(); } catch (err) { if (err instanceof claude.HarnessError || err instanceof UsageError) return no(oneLine(err.message).replace(/\s*Nothing was sent[^.]*\.?/g, '').replace(/\.$/, '')); throw err; } };
+  // A task in a hidden terminal of its own, with the feed as its development channel. A running one behind what is
+  // installed restarts first, when its turn is over.
+  if (task.terminal) {
+    const fresh = f.live ? await freshen({ dir, deps, sessionId: sid }) : false;
+    const r = await soft(() => claude.readyTerminal({ deps, dir, task, st: f.st, waitedMs, stopWaitMs: stopWaitMs() }));
+    return { ...r, fresh, later: Boolean(r.later) };
+  }
+  // A background session where tasks run in hidden terminals (started before they did, or filed from elsewhere): it
+  // has no channel, so it moves into a terminal with one, on the same session, once its turn is over. Background
+  // work it started gets a while to finish first, then stops with the move.
+  if (claude.taskInTerminal(deps, task.launch)) {
+    const st = f.st;
+    if (st.state === 'working') return no('it is mid-turn as a background session without the channel; it gets the message when that turn ends', { later: true });
+    if (st.state === 'waiting_on_user') return no('it shows a prompt as a background session without the channel; it gets the message once that is answered in its view', { later: true });
+    const work = st.state === 'waiting_on_job' || Boolean(st.background);
+    if (work && waitedMs < claude.BG_WORK_MS) return no(`it runs as a background session without the channel and must restart to take the message, and background work it started still runs; that gets ${Math.max(1, Math.round((claude.BG_WORK_MS - waitedMs) / 60_000))} min to finish first`, { later: true });
+    return soft(async () => {
+      const m = await claude.moveToTerminal({ deps, dir, task, job: f.job?.job ?? f.s.job ?? null, live: f.live, stopWaitMs: stopWaitMs() });
+      fileMoved(dir, sid, m);
+      return { ready: true, moved: true, stoppedWork: work };
+    });
+  }
+  // A background session with the plugin as its channel. A running one behind what is installed (one started without
+  // the channel among them) restarts on today's options first; a stopped one wakes on them, with no prompt.
+  const job = f.job.job;
+  if (f.live) {
+    const fresh = await freshen({ dir, deps, sessionId: sid });
+    if (jobHasFeed(deps.home, job)) return { ready: true, fresh, job };
+    return no(`it runs without the channel (it started before tasks had it); it moves onto it, and gets the message, once ${channelBusy(f.st) ? 'its turn is over' : 'it is idle'}`);
+  }
+  return soft(async () => {
+    // Anything of it that still runs unseen (a worker its daemon lost) would make the wake a copy.
+    const left = await claude.stopOwn({ deps, sid, job: null, ms: 1500 });
+    if (left.length) return no('a Claude Code background process of it is still ending; it gets the message as soon as that is gone');
+    await claude.freshFlags(deps, job, filed.task.launch ?? null);
+    const r = await claude.wakeJob({ deps, sid, job, cwd: f.s.cwd });
+    return r.did === 'restarted' ? { ready: true, woken: true, job } : no(`it hasn't woken yet (${r.why})`);
+  });
+}
+
+// One process at a time hands a task its messages (a send, or `channels deliver`): a lock in its inbox, with the
+// holder's pid, kept fresh while it works.
+function deliverLock(dir, sessionId) {
+  const file = join(inboxDir(dir, sessionId), '.deliver.lock');
+  let held = false;
+  return {
+    take() {
+      if (held) { try { writeFileSync(file, `${process.pid}`); } catch { /* next pass */ } return true; }
+      mkdirSync(dirname(file), { recursive: true });
+      for (let k = 0; k < 2; k++) {
+        try { writeFileSync(file, `${process.pid}`, { flag: 'wx' }); held = true; return true; } catch (err) {
+          if (err.code !== 'EEXIST') throw err;
+          let pid = 0;
+          let age = Infinity;
+          try { pid = Number(readFileSync(file, 'utf8')); age = Date.now() - statSync(file).mtimeMs; } catch { /* gone */ }
+          if (pid && pid !== process.pid && alive(pid) && age < 5 * 60_000) return false;
+          rmSync(file, { force: true });
+        }
+      }
+      return false;
+    },
+    release() { if (held) rmSync(file, { force: true }); held = false; },
+  };
+}
+
+// Hands a task what waits in its inbox, oldest first, trying for up to `budgetMs`: it is got ready (readyTask), its
+// feed is offered the messages, and each is waited for. `until`: done once that message is delivered (a send's own);
+// without it, once nothing waits. A running task whose channel takes nothing twice in a row is restarted, its turn
+// over. Answers { delivered, why?, woken?, moved?, stoppedWork?, job?, gone? }.
+async function deliverWaiting({ dir, deps, sessionId, budgetMs, until = null, pause = () => 2000, exclusive = false, quick = false, facts = null }) {
+  const inbox = inboxDir(dir, sessionId);
+  const done = () => (until ? messageState(dir, sessionId, until) === 'gone' : !waitingFor(dir, sessionId).length);
+  const lock = deliverLock(dir, sessionId);
+  const started = Date.now();
+  const acc = {};
+  let why = 'another message to it is being delivered first';
+  let misses = 0;
+  try {
+    for (;;) {
+      if (lock.take()) {
+        // What a delivery that died left behind: a message its feed pushed since is delivered, one only offered waits again.
+        for (const f of existsSync(inbox) ? readdirSync(inbox) : []) {
+          if (f.startsWith('.')) continue;
+          if (f.endsWith('.pushed')) rmSync(join(inbox, f), { force: true });
+          else if (f.endsWith('.json')) { try { renameSync(join(inbox, f), join(inbox, f.replace(/\.json$/, '.queued'))); } catch { /* its feed has it */ } }
+        }
+        const first = waitingFor(dir, sessionId)[0];
+        if (!first || done()) return { delivered: done(), ...acc, why };
+        const r = await readyTask({ dir, deps, sessionId, waitedMs: Date.now() - first.at, facts });
+        facts = null;
+        if (r.gone) return { delivered: false, gone: true, why: r.why, ...acc };
+        if (r.ready) {
+          for (const k of ['woken', 'moved', 'stoppedWork', 'job']) if (r[k]) acc[k] = r[k];
+          // Background work stopped with the move: the task hears it, after the message.
+          if (r.stoppedWork) queueMessage({ store: dir, sessionId, content: 'herdr-channels (not the user) — this session was restarted to take the message above. Background commands or subagents it had running were stopped with it: start them again if they are still needed.', meta: { from: 'herdr-channels' } });
+          const fresh = Boolean(r.woken || r.moved || r.fresh);
+          const wait = deps.feedWait ?? { ...FEED_WAIT, pushMs: fresh ? 30_000 : FEED_WAIT.pushMs, pollMs: fresh ? 500 : FEED_WAIT.pollMs };
+          // A transcript that can't be found says nothing either way: the push stands.
+          const seen = fresh && findTranscript(deps.home, sessionId) ? (m) => claude.channelSeen(deps.home, sessionId, m.content, m.offeredAt) : null;
+          await pushWaiting({ store: dir, sessionId, sleep: deps.sleep, wait: { ...wait, seenMs: confirmMs() }, seen });
+          if (done()) return { delivered: true, ...acc };
+          why = 'its channel hasn\'t taken the message yet (it is offered again shortly)';
+          if (++misses === 2 && !fresh) {
+            try {
+              const x = taskOf(dir, sessionId);
+              const live = readLive(deps.home).get(sessionId) ?? null;
+              if (x?.task.terminal && live) await claude.restartTask({ deps, dir, task: { ...x.task, machine: LOCAL, session_id: sessionId }, live });
+            } catch { /* it stays as it is, and the next pass tries again */ }
+          }
+        } else {
+          why = r.why;
+          // A state that lasts (a turn under way, background work): a send leaves it to `channels deliver` at once.
+          if (quick && r.later) return { delivered: false, why, ...acc };
+        }
+      } else if (exclusive) return { delivered: false, busy: true, why, ...acc };
+      else if (done()) return { delivered: true, ...acc };
+      if (Date.now() - started >= budgetMs) return { delivered: false, why, ...acc };
+      await deps.sleep(pause(Date.now() - started));
+    }
+  } finally { lock.release(); }
+}
+
+// Leaves a task's queued messages to a process of its own (`channels deliver <session>`), which outlives this
+// command and hands them over as soon as the task can take them. The minute's tick starts one too for whatever waits.
+function deliverLater(dir, sessionId) {
+  if (process.env.CHANNELS_NO_DELIVER) return;
+  try {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'deliver', sessionId], { detached: true, stdio: 'ignore', env: { ...process.env, CHANNELS_DIR: dir } });
+    child.unref();
+  } catch { /* the tick's delivery takes it */ }
+}
+
+// `channels deliver [<session>]`: hands one task its queued messages, staying until they are delivered (or the task is
+// gone); with no session, starts that for every task with a message waiting.
+const DELIVER = { budgetMs: 12 * 60 * 60_000 };
+async function deliver({ dir, deps, sessionId = null, budgetMs = DELIVER.budgetMs }) {
+  if (!sessionId) {
+    const waiting = sessionsWaiting(dir);
+    for (const sid of waiting) deliverLater(dir, sid);
+    return { started: waiting };
+  }
+  const n = waitingFor(dir, sessionId).length;
+  const r = await deliverWaiting({ dir, deps, sessionId, budgetMs, exclusive: true, pause: (ms) => (ms < 2 * 60_000 ? 3000 : ms < 10 * 60_000 ? 10_000 : 30_000) });
+  if (r.busy) return r;
+  if (r.gone) {
+    // Nothing can take them any more: kept beside the inbox for the record, out of the queue.
+    for (const m of waitingFor(dir, sessionId)) { try { renameSync(join(inboxDir(dir, sessionId), `${m.id}.queued`), join(inboxDir(dir, sessionId), `.${m.id}.undelivered`)); } catch { /* gone */ } }
+  }
+  tickLog(dir, r.delivered ? `delivered ${n} queued message${n === 1 ? '' : 's'} to ${LOCAL}/${sessionId}` : `gave up delivering to ${LOCAL}/${sessionId}: ${r.why}`);
+  return r;
+}
+
 // The line a channel task sees for a message from its channel (Claude Code shows it as "← channel: <line>"): where
 // it came from, then the words. That they are the user's is said once, in the feed's instructions and the event's
 // `from`, so the line names nobody.
 export const relayLine = (via, text) => `${via} — ${text}`;
 
 // A message to a session. A Claude Code task in a channel gets it only through its channel (the feed), as one line
-// in its view, never as a prompt: one in a hidden terminal of its own directly; one still running as a background
-// session without the channel where tasks run in hidden terminals is moved into one first (claude.moveToTerminal);
-// one with the plugin as its channel through that. Where none of that can be done, nothing is sent and the caller is
-// told why. A session in no channel is woken with the message (the harness's send: stopped, then resumed with it;
+// in its view, never as a prompt, and always: it is queued in the task's inbox, and handed over now when the task
+// can take it (running, or stopped and started again for it; one without the channel is moved onto it first), or by
+// `channels deliver` as soon as it can (see deliverWaiting). Only a task that can never get the channel on this Mac
+// is refused. A session in no channel is woken with the message (the harness's send: stopped, then resumed with it;
 // typed into its view while background work it started runs; a copy Claude Code starts instead is reported).
 async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   if (!text.trim()) fail('A message needs some text.');
@@ -1498,63 +1675,31 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   const open = f.st.state === 'waiting_on_user' ? P.promptOf(dir, s.session_id) : null;
   if (open) return answerPrompt({ dir, ref: `${LOCAL}/${s.session_id}`, record: open, said: text, by });
   const asked = chatAsked(by === 'user' ? 'panel' : 'send', text);
-  // A task started with the channel feed (bin/feed.mjs) gets the message only as a channel event, one line in its
-  // view, never as a prompt: idle or mid-turn it is pushed; stopped, the task is woken first with no prompt (it keeps
-  // its own saved flags, the feed among them), and the feed hands it the message as it starts. It is never typed
-  // into, stopped and resumed with the message, or copied; when the feed doesn't take it, nothing else is tried.
+  // A task gets the message only as a channel event, one line in its view, never as a prompt, and it is never
+  // resumed with the message or copied. The message is queued in its inbox first, then handed over (deliverWaiting):
+  // idle or mid-turn its feed pushes it; a stopped task is started again first with no prompt; one that runs without
+  // the channel is moved onto it. When it can't take the message this moment (a turn under way where the channel
+  // isn't on, a process still ending), the message stays queued and `channels deliver` hands it over by itself as
+  // soon as the task can take it: the caller has nothing to send again.
   const via = `${channel ? `#${channel}` : 'a channel'} ${by === 'user' ? 'panel' : 'chat'}`;
   const ref0 = `${LOCAL}/${s.session_id}`;
   let sent;
-  // A task in a hidden terminal of its own has the feed as its development channel: the same, and a stopped one
-  // (its terminal gone) starts again in its terminal with no prompt, and the feed hands it the message as it starts.
-  let term = filed?.task?.terminal ? filed.task : null;
-  let moved = false;
-  // A background task where tasks run in hidden terminals (one started before they did, or one a Refresh hasn't
-  // moved yet) moves into one first, on the same session, once its turn is over: a message to a task is never typed
-  // in or sent as its prompt.
-  if (filed && !term && claude.taskInTerminal(deps, filed.task.launch)) {
-    const busy = channelBusy(f.st, ref0);
-    if (busy) fail(busy);
-    const m = await claude.moveToTerminal({ deps, dir, task: { ...filed.task, machine: LOCAL, session_id: s.session_id }, job: job?.job ?? s.job ?? null, live: f.live });
-    fileMoved(dir, s.session_id, m);
-    term = { ...filed.task, session_id: s.session_id, terminal: m.terminal, launch: m.launch, job: null };
-    moved = true;
-  }
-  const approved = deps.feedApproved ? deps.feedApproved() : feedApproved();
-  if (term) {
-    // Started again first, its development-channel warning answered, and only then given the message: Claude Code
-    // drops what a channel pushes before that warning is accepted. A running one behind what is installed restarts.
-    const up = Boolean(f.live) && !moved;
-    const fresh = up ? await freshen({ dir, deps, sessionId: s.session_id }) : false;
-    if (!f.live && !moved) await claude.wakeTerminal({ deps, dir, task: term });
-    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: relayLine(via, text), meta: { from: 'user', via }, sleep: deps.sleep, ...(deps.feedWait ? { wait: deps.feedWait } : up && !fresh ? {} : { wait: { pushMs: 30_000, pollMs: 500 } }) });
-    if (!pushed) fail(`${ref0}'s channel didn't take the message, so it wasn't delivered. Check it with \`channels read ${ref0}\` and send again.`);
-    sent = { delivered_as: 'channel_event', job: null, woken: !up && !moved, moved };
-  } else if (filed && !(job?.job && approved)) {
-    // Nothing else is tried: the message is never typed in or sent as a prompt.
-    fail(`${ref0} can't get the message through its channel: ${job?.job ? 'this Mac runs it as a background session without the channel (CHANNELS_TASKS=bg, and the channel-messages plugin isn\'t approved here)' : 'it isn\'t a background session or a task in a terminal of its own'}. Nothing was sent.`);
-  } else if (filed) {
-    // A background task with the plugin as its channel. A running one behind what is installed (one started without
-    // the channel among them) restarts on today's options first; a stopped one wakes on them.
-    const fresh = f.live ? await freshen({ dir, deps, sessionId: s.session_id }) : false;
-    if (f.live && !jobHasFeed(deps.home, job.job)) {
-      fail(`${ref0} runs without the channel (it started before tasks had it), and it moves onto it only once ${channelBusy(f.st, ref0) ? 'its turn is over' : 'it is idle'}. Nothing was sent; send it again then.`);
-    }
-    const wakeTask = f.live ? null : async () => {
-      await claude.freshFlags(deps, job.job, filed?.task?.launch ?? null);
-      const r = await claude.wakeJob({ deps, sid: s.session_id, job: job.job, cwd: s.cwd });
-      if (r.did !== 'restarted') fail(`${LOCAL}/${s.session_id} didn't wake to take the message: ${r.why}. Nothing was sent.`);
-    };
-    const pushed = await sendToFeed({ store: dir, sessionId: s.session_id, content: relayLine(via, text), meta: { from: 'user', via }, sleep: deps.sleep, wake: wakeTask, ...(deps.feedWait ? { wait: deps.feedWait } : f.live && !fresh ? {} : { wait: { pushMs: 60_000, pollMs: 500 } }) });
-    if (!pushed) fail(`${LOCAL}/${s.session_id}'s channel didn't take the message, so it wasn't delivered. Check it with \`channels read ${LOCAL}/${s.session_id}\` and send again.`);
-    sent = { delivered_as: 'channel_event', job: job.job, woken: !f.live };
+  if (filed) {
+    const cant = cantReach({ deps, filed, job });
+    if (cant) fail(`${ref0} can't get the message through its channel: ${cant}. Nothing was sent.`);
+    const id = queueMessage({ store: dir, sessionId: s.session_id, content: relayLine(via, text), meta: { from: 'user', via } });
+    const r = await deliverWaiting({ dir, deps, sessionId: s.session_id, budgetMs: sendWaitMs(), until: id, quick: true, facts: f });
+    if (!r.delivered) deliverLater(dir, s.session_id);
+    sent = r.delivered
+      ? { delivered_as: 'channel_event', job: r.job ?? null, woken: Boolean(r.woken), moved: Boolean(r.moved), stopped_work: Boolean(r.stoppedWork) }
+      : { delivered_as: 'queued', job: null, why: r.why };
   } else sent = await claude.send({ deps, facts: f, body, machine: LOCAL, stopWaitMs: stopWaitMs() }); // a session in no channel: not a task
   const woke = sent.job;
   const jobId = woke;
   const reg = wake ? registration(wake, 'you sent it a message with --wake-on') : null;
   // The task has its answer: a question it waited on is no longer news for the chat.
   if (filed) dropWaiting(dir, `${LOCAL}/${s.session_id}`);
-  if (sent.delivered_as === 'resumed' || sent.delivered_as === 'typed' || sent.delivered_as === 'channel_event') {
+  if (sent.delivered_as === 'resumed' || sent.delivered_as === 'typed' || sent.delivered_as === 'channel_event' || sent.delivered_as === 'queued') {
     if (filed) reviveTask(dir, `${LOCAL}/${s.session_id}`); // a message is a new turn: a resolved task is back
     let watching = false;
     if (filed && (reg || asked)) {
@@ -1568,12 +1713,14 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
         }
       });
     }
-    const how = sent.delivered_as === 'channel_event'
-      ? `It has it as a channel event from the user via ${via}, one line in its view${sent.moved ? '; it ran as a background session without the channel, so it was moved first into a hidden terminal of its own with it, in the same conversation' : sent.woken ? '; it had stopped and was woken for it' : ''}.`
+    const how = sent.delivered_as === 'queued'
+      ? `It can't take the message this moment: ${sent.why}. The message is queued and reaches it by itself, as a channel event from the user via ${via}, as soon as it can take it. There is nothing to send again (a second send would reach it twice).`
+      : sent.delivered_as === 'channel_event'
+      ? `It has it as a channel event from the user via ${via}, one line in its view${sent.moved ? `; it ran as a background session without the channel, so it was moved first into a hidden terminal of its own with it, in the same conversation${sent.stopped_work ? ' (background work it had started was stopped for that, and it was told so)' : ''}` : sent.woken ? '; it had stopped and was woken for it' : ''}.`
       : sent.delivered_as === 'typed'
       ? 'Its turn was over while a background task it started still runs: the message was typed into its view, and it takes it as its next turn while that task goes on.'
       : 'It continues with this as its next message.';
-    return { id: s.session_id, machine: LOCAL, delivered_as: sent.delivered_as, job: woke, note: `${how}${reg ? (watching ? ` The chat is woken when it ${reg.on === 'finish' ? 'finishes' : reg.on === 'question' ? 'asks something' : 'finishes or asks something'}.` : ' It isn\'t a task in a channel, so --wake-on has nothing to register on.') : ''}` };
+    return { id: s.session_id, machine: LOCAL, delivered_as: sent.delivered_as, job: woke, ...(sent.delivered_as === 'queued' ? { why: sent.why } : {}), note: `${how}${reg ? (watching ? ` The chat is woken when it ${reg.on === 'finish' ? 'finishes' : reg.on === 'question' ? 'asks something' : 'finishes or asks something'}.` : ' It isn\'t a task in a channel, so --wake-on has nothing to register on.') : ''}` };
   }
   const copyId = sent.copy_session_id ?? null;
   const copyRef = `${LOCAL}/${copyId ?? `job:${woke}`}`;
@@ -1793,7 +1940,7 @@ export function chatPrompt(dir, name, { projects = projectsDir(), harness = DEFA
     cx ? 'Work through `channels` in your shell, always outside the sandbox (it writes outside this folder): ask for escalated permissions. `channels help` lists every command.'
       : 'Work through `channels` in Bash. `channels help` lists every command.',
     `- \`channels start ${name} [--repo <project>] [--name <short name>] -\`, the brief on stdin: when talk here turns into real work, start a task (${LOCAL}/<session id>) and say so in a line. It sees only its brief, which stands on its own: what to do and why, what is decided, what done looks like. Its questions, prompts and results come to you; you carry back the user's answers.`,
-    `- \`channels list ${name}\`; \`channels read <session>\` (state, messages, a question's options); \`channels send <session> -\` (stdin: the user's words alone, unlabelled) reaches a task whose turn is over, or a channel-feed one mid-turn: to a question it is the answer, to a permission prompt a "no, do this instead". When the user approves what a task proposed, send it the go-ahead (or start a follow-up task if it can't take messages); don't do a task's work here beyond a small lookup.`,
+    `- \`channels list ${name}\`; \`channels read <session>\` (state, messages, a question's options); \`channels send <session> -\` (stdin: the user's words alone, unlabelled) reaches a task in any state ("Queued": it delivers itself, never resend): to a question it is the answer, to a permission prompt a "no, do this instead". When the user approves what a task proposed, send it the go-ahead (or start a follow-up task if it can't take messages); don't do a task's work here beyond a small lookup.`,
     '- `channels approve <session> allow|deny [--note "<their words>"]`: the user\'s yes or no to a permission prompt or Codex approval, never yours alone.',
     '- `channels watch <session> --wake-on question|any [--why <text>]` (or `--wake-on` on start and send): wakes you at its next finish or question, once.',
     `- \`channels notify ${name} [--set -]\`: plain-word rules for what reaches you, to rewrite (keeping what still holds) when the user says what they want to hear; \`channels why <session>\` says why an event did or didn't.`,
@@ -2686,6 +2833,9 @@ export async function tick({ dir, deps, now = Date.now(), ensure = ensureChat })
         updateStore(dir, (s) => { const ch = s.channels.find((x) => x.id === c.id); for (const e of ch?.queue ?? []) R.markWaiting(ch, e.id, `the chat couldn't start: ${err.message}`); });
       }
     }
+    // Messages that wait for a task that couldn't take them when they were sent: each such task gets a delivery of
+    // its own (one that already runs keeps it).
+    try { await deliver({ dir, deps }); } catch (err) { tickLog(dir, `couldn't start delivering queued messages: ${err.message}`); }
     // Chats left behind by an install or a Refresh while they were mid-turn: restarted now if their turn is over.
     let refreshed = [];
     try {
@@ -3636,6 +3786,13 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       feedServer({ home: deps.home, store: dir });
       return await new Promise(() => {});
     }
+    if (sub === 'deliver') {
+      // Internal: `channels send` and the tick start it for a task whose message had to wait.
+      if (pos.length > 1) fail('channels deliver [<session>]');
+      const r = await deliver({ dir, deps, sessionId: pos[0] ? parseSessionRef(pos[0]).id : null });
+      if (opts.json) console.log(JSON.stringify(r));
+      return 0;
+    }
     if (sub === 'tick') {
       if (pos.length) fail('channels tick');
       const r = await tick({ dir, deps });
@@ -3741,7 +3898,7 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       if (opts.by != null && opts.by !== 'chat' && opts.by !== 'user') fail('--by is chat (the default: the chat sent it, and hears how the turn ends) or user (the user sent it from the panel).');
       const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat' });
       if (opts.json) console.log(JSON.stringify(r));
-      else console.log(r.delivered_as === 'copy_started' ? r.note : `Sent to ${r.machine}/${r.id}. ${r.note}`);
+      else console.log(r.delivered_as === 'copy_started' ? r.note : `${r.delivered_as === 'queued' ? 'Queued for' : 'Sent to'} ${r.machine}/${r.id}. ${r.note}`);
       return 0;
     }
     if (sub === 'terminal') {
