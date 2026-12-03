@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { askClaude, commandList, modelList, pickerRows, pickModel, promptShown, serverList, slashOf, turnRunning, typeSlash, usageList } from '../bin/slash.mjs';
+import { askClaude, commandList, NEVER, refusal, modelList, pickerRows, pickModel, promptShown, serverList, slashOf, turnRunning, typeSlash, usageList } from '../bin/slash.mjs';
 import { AS_SKILL, createApp, parseThread, relayOf } from '../bin/web.mjs';
 import { clearedTo } from '../bin/harness/claude.mjs';
 
@@ -40,13 +40,13 @@ test('what is typed is a command only when it reads as one', () => {
 test('the list is Claude Code’s own, less what has no place outside a terminal', () => {
   const list = commandList(ANSWER);
   assert.deepEqual(list.map((c) => c.name), ['tidy', 'count', 'docs', 'compact', 'model', 'mcp', 'effort'], '/focus, /usage-credits and /clear are left out');
+  assert.deepEqual(commandList({ commands: Object.keys(NEVER).map((name) => ({ name, builtin: true })) }), [], 'nothing that swaps or ends a session is ever listed');
   assert.deepEqual(list[0], { name: 'tidy', aliases: [], about: 'Tidy up a paragraph', hint: '', from: 'user', own: true });
   assert.equal(list[1].hint, '[folder]');
   assert.equal(list[2].from, 'synced');
   assert.equal(list.find((c) => c.name === 'model').form, 'model');
   assert.equal(list.find((c) => c.name === 'mcp').form, 'mcp');
   assert.equal(list.find((c) => c.name === 'effort').arg, true);
-  assert.deepEqual(commandList(ANSWER, { clear: true }).find((c) => c.name === 'clear').aliases, ['reset', 'new']);
   assert.deepEqual(commandList(null), []);
   assert.deepEqual(modelList(ANSWER).map((m) => m.name), ['Default (recommended)', 'Haiku 5.5']);
 });
@@ -267,7 +267,7 @@ test('the page is told what a chat and each kind of task can run', async (t) => 
   const { get, asks, home } = await serving(t, { features: ['chat-follow', 'task-terminal'] });
   const chat = await get('commands?channel=ops');
   assert.equal(chat.how, 'terminal');
-  assert.ok(chat.commands.some((c) => c.name === 'clear'), 'a chat can start afresh when its store follows it');
+  assert.equal(chat.commands.some((c) => c.name === 'clear'), false, 'a channel is one long conversation');
   assert.deepEqual(chat.models.map((m) => m.name), ['Default (recommended)', 'Haiku 5.5']);
   assert.deepEqual(asks[0], { cwd: home, wants: ['initialize'] });
   await get('commands?channel=ops');
@@ -286,14 +286,27 @@ test('the page is told what a chat and each kind of task can run', async (t) => 
   assert.deepEqual((await get('usage')).limits, [{ label: 'This week, all models', percent: 10, resets: null }]);
 });
 
-test('/clear is left out where the store can’t follow the chat', async (t) => {
-  const { get, post } = await serving(t, { features: [] });
-  assert.equal((await get('commands?channel=ops')).commands.some((c) => c.name === 'clear'), false);
-  assert.match((await post('chat-send', { channel: 'ops', text: '/clear' })).error, /can’t be followed here yet/);
+test('words that would swap or end a session are answered, and never typed', async (t) => {
+  const { post, term, runs } = await serving(t, { features: ['chat-follow', 'task-terminal'] });
+  for (const text of ['/clear', ' /clear ', '/CLEAR', '/reset', '/new', '/clear\nand more', '/resume', '/resume abc', '/continue', '/rewind', '/branch x', '/fork', '/exit', '/quit', '/logout', '/login', '/stop', '/restart', '/background', '/tui classic', '/cd /tmp', 'exit', 'Quit', ':q!']) {
+    for (const [path, body] of [['chat-send', { channel: 'ops' }], ['task-send', { ref: `studio/${TERM}` }], ['task-send', { ref: `studio/${TASK}` }], ['task-send', { ref: `server/${TASK}` }]]) {
+      const r = await post(path, { ...body, text });
+      assert.equal(r.status, 422, `${path} ${JSON.stringify(text)}`);
+      assert.match(r.error, /isn’t used in channels|would switch|would end|from here|would move|quits Claude Code/);
+    }
+  }
+  // A file going with it changes nothing: Claude Code would still read the command.
+  assert.equal((await post('chat-send', { channel: 'ops', text: '/clear', files: ['0123456789ab-a.txt'] })).status, 422);
+  assert.equal((await post('task-start', { channel: 'ops', brief: '/exit' })).status, 422);
+  assert.equal(term.calls.filter((c) => c[0] === 'send').length, 0, 'nothing reached a terminal');
+  assert.equal(runs.some((r) => r.args[0] === 'send' || r.args[0] === 'start'), false, 'nothing reached a task');
+  assert.match((await post('chat-send', { channel: 'ops', text: '/clear' })).error, /^\/clear isn’t used in channels/);
+  assert.equal(refusal('how do I exit vim?'), null);
+  assert.equal(refusal('/tmp/exit is full'), null);
 });
 
 test('a command sent to a chat is typed, and one that can’t run says so', async (t) => {
-  const { post, term, runs } = await serving(t, { features: ['chat-follow', 'task-terminal'] });
+  const { post, term } = await serving(t, { features: ['chat-follow', 'task-terminal'] });
   assert.equal((await post('chat-send', { channel: 'ops', text: '/compact keep it short' })).ok, true);
   assert.deepEqual(term.calls.find((c) => c[0] === 'send'), ['send', 'w:chat', '--', '/compact keep it short']);
   const sends = () => term.calls.filter((c) => c[0] === 'send').length;
@@ -305,8 +318,6 @@ test('a command sent to a chat is typed, and one that can’t run says so', asyn
   assert.equal(sends(), 1, 'nothing was typed for those');
   assert.equal((await post('chat-send', { channel: 'ops', text: '/effort high' })).ok, true);
   assert.equal((await post('chat-send', { channel: 'ops', text: '/tmp/x is full' })).ok, true, 'a path is a message');
-  assert.equal((await post('chat-send', { channel: 'ops', text: '/reset' })).ok, true, '/clear by another name');
-  assert.ok(runs.some((r) => r.args.join(' ') === 'chat ops --follow --json'), 'the store follows the chat to its new session');
 });
 
 test('a command that draws a screen anyway is closed, and the person is told', async (t) => {
@@ -321,7 +332,7 @@ test('a task takes commands in its terminal, or its skills as words when it has 
   const { post, term, runs } = await serving(t, { features: ['task-terminal'] });
   assert.equal((await post('task-send', { ref: `studio/${TERM}`, text: '/compact' })).ok, true);
   assert.deepEqual(term.calls.find((c) => c[0] === 'send'), ['send', 'w:task', '--', '/compact']);
-  assert.match((await post('task-send', { ref: `studio/${TERM}`, text: '/clear' })).error, /isn’t for a task/);
+  assert.match((await post('task-send', { ref: `studio/${TERM}`, text: '/clear' })).error, /isn’t used in channels/);
   assert.equal((await post('task-send', { ref: `studio/${TASK}`, text: '/count src' })).ok, true);
   assert.deepEqual(runs.at(-1), { args: ['send', `studio/${TASK}`, '--by', 'user', '-'], input: `/count src\n\n${AS_SKILL}` });
   assert.match((await post('task-send', { ref: `studio/${TASK}`, text: '/compact' })).error, /only its skills can be sent/);

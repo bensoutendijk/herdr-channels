@@ -1331,7 +1331,7 @@ async function read({ dir, deps, ref, limit }) {
   // The prompt its hook holds, which the chat can answer (bin/prompts.mjs).
   if (!other && out.summary.state === 'waiting_on_user') {
     const open = P.promptOf(dir, out.summary.id);
-    out.summary.prompt = open ? { kind: open.kind, tool: open.tool, lines: P.promptLines(open), ...(open.kind === 'question' ? { questions: open.input.questions.map((q) => ({ question: `${q.question ?? ''}`, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: `${o.label ?? ''}`, description: `${o.description ?? ''}` })) })) } : {}) } : null;
+    out.summary.prompt = open ? { kind: open.kind, tool: open.tool, lines: P.promptLines(open), ...(P.planOf(open) === null ? {} : { plan: P.planOf(open) }), ...(open.kind === 'question' ? { questions: open.input.questions.map((q) => ({ question: `${q.question ?? ''}`, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: `${o.label ?? ''}`, description: `${o.description ?? ''}` })) })) } : {}) } : null;
   }
   return out;
 }
