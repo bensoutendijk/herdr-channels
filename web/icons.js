@@ -44,6 +44,9 @@ export const P = {
 }
 P.mic = '<rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0"></path><path d="M12 18v3"></path>'
 P.dl = '<path d="M12 4v11"></path><path d="m7 11 5 5 5-5"></path><path d="M5 20h14"></path>'
+P.helper = '<rect x="5" y="8" width="14" height="11" rx="3"></rect><path d="M12 4v4"></path><path d="M9.5 13h.01M14.5 13h.01"></path>'
+P.flow = '<rect x="3" y="4" width="7" height="5" rx="1.5"></rect><rect x="14" y="15" width="7" height="5" rx="1.5"></rect><path d="M6.5 9v4.5a2 2 0 0 0 2 2H14"></path>'
+P.list = '<path d="M9 6h11M9 12h11M9 18h11"></path><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2"></path><circle cx="5" cy="18" r="1"></circle>'
 P.jumpto = '<path d="m15 10 5 5-5 5"></path><path d="M4 4v7a4 4 0 0 0 4 4h12"></path>'
 P.out = '<path d="M7 7h10v10"></path><path d="M7 17 17 7"></path>'
 P.link = '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>'

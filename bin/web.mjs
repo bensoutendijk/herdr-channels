@@ -10,7 +10,7 @@
 // stops another site's page from reaching it through the browser) and listens on 127.0.0.1.
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findTranscript } from './harness/claude.mjs';
@@ -36,6 +36,7 @@ export function stepOf(name, input = {}) {
     case 'WebSearch': return { kind: 'search', verb: 'Searched the web for', what: oneLine(input.query, 60) };
     case 'WebFetch': return { kind: 'read', verb: 'Read', what: oneLine(input.url, 60) };
     case 'Agent': case 'Task': return { kind: 'agent', verb: 'Asked a helper to', what: oneLine(input.description, 60) };
+    case 'Workflow': return { kind: 'workflow', verb: 'Ran the workflow', what: oneLine(input.name || /name:\s*['"]([^'"]+)['"]/.exec(`${input.script ?? ''}`)?.[1] || 'workflow', 60) };
     case 'AskUserQuestion': return { kind: 'ask', verb: 'Asked', what: oneLine(input.questions?.map((q) => q.question).join(' '), 90) };
     default: return { kind: 'tool', verb: 'Used', what: name.replace(/^mcp__/, '').replace(/__/g, ' · ') };
   }
@@ -128,7 +129,61 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 //   { t: 'asked', id, at, questions }          a question the session put with its question tool
 //   { t: 'stopped', id, at }                   the person stopped the turn here
 // and `working`: whether a turn is under way (something was said to it after its last turn ended).
-export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
+// The tools a session keeps its own list of things to do with: the list is drawn as a list, never as steps.
+const TODO_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
+const NOTE = /<task-notification>([\s\S]*?)<\/task-notification>/;
+const tagOf = (s, n) => new RegExp(`<${n}>([\\s\\S]*?)</${n}>`).exec(s)?.[1]?.trim() ?? null;
+
+// `side` reads a helper's own transcript (every line of it is marked as a side conversation).
+export function parseThread(text, { keep = WEB.keep, detail = false, side = false } = {}) {
+  // What the session set going beside its own turn: helpers (subagents), commands left running, workflows.
+  // id → { id, use, kind: 'agent' | 'command' | 'workflow', name, at, state: 'running' | 'done' | 'failed' | 'stopped' }
+  const jobs = new Map();
+  let seq = 0; // the order they were started in
+  const byUse = new Map(); // tool_use id → its job
+  const inputs = new Map(); // tool_use id → the call
+  const creates = new Map(); // tool_use id → a to-do being made, until its result gives its id
+  let todos = new Map(); // id → { id, text, active, state: 'pending' | 'in_progress' | 'completed' }
+  const noted = (words, at) => {
+    const m = NOTE.exec(`${words ?? ''}`);
+    if (!m) return false;
+    const job = jobs.get(tagOf(m[1], 'task-id')) ?? byUse.get(tagOf(m[1], 'tool-use-id'));
+    const status = tagOf(m[1], 'status');
+    if (job) { job.state = status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped'; job.ended = at ?? null; }
+    return true;
+  };
+  const todoUse = (b) => {
+    const i = b.input ?? {};
+    if (b.name === 'TodoWrite' && Array.isArray(i.todos)) todos = new Map(i.todos.map((t, n) => [`${n}`, { id: `${n}`, text: oneLine(t.content, 200), active: oneLine(t.activeForm, 200), state: t.status ?? 'pending' }]));
+    else if (b.name === 'TaskCreate') creates.set(b.id, { text: oneLine(i.subject, 200), active: oneLine(i.activeForm, 200) });
+    else if (b.name === 'TaskUpdate') {
+      const t = todos.get(`${i.taskId}`);
+      if (i.status === 'deleted') todos.delete(`${i.taskId}`);
+      else if (t) { t.state = i.status ?? t.state; if (i.subject) t.text = oneLine(i.subject, 200); if (i.activeForm) t.active = oneLine(i.activeForm, 200); }
+    }
+  };
+  const rekey = (job, id) => { if (!id || id === job.id) return; jobs.delete(job.id); job.id = id; jobs.set(id, job); };
+  // A call's result: what it started beside the turn, or the to-do it made.
+  const started = (b, tr, at) => {
+    const use = inputs.get(b.tool_use_id);
+    const step = calls.get(b.tool_use_id);
+    if (!use) return;
+    if (creates.has(use.id)) { if (tr.task?.id != null) todos.set(`${tr.task.id}`, { id: `${tr.task.id}`, ...creates.get(use.id), state: 'pending' }); creates.delete(use.id); return; }
+    let job = null;
+    if (use.name === 'Bash' && tr.backgroundTaskId) job = { id: `${tr.backgroundTaskId}`, use: use.id, kind: 'command', name: oneLine(use.input?.description || use.input?.command, 80), command: cutTo(use.input?.command, 600), out: typeof tr.backgroundOutputPath === 'string' ? tr.backgroundOutputPath : null, at, state: 'running' };
+    else if (use.name === 'Workflow' && tr.taskId) job = { id: `${tr.taskId}`, use: use.id, kind: 'workflow', run: typeof tr.runId === 'string' ? tr.runId : null, name: oneLine(tr.workflowName || 'workflow', 80), summary: oneLine(tr.summary, 200), at, state: 'running' };
+    else if (byUse.has(use.id)) {
+      // A helper: one sent off to report later carries on; one waited for has just finished.
+      job = byUse.get(use.id);
+      rekey(job, tr.agentId ? `${tr.agentId}` : null);
+      if (tr.isAsync) job.fg = false; else { job.state = b.is_error ? 'failed' : 'done'; job.ended = at; }
+    }
+    if (!job) return;
+    job.seq ??= seq++;
+    jobs.set(job.id, job);
+    byUse.set(use.id, job);
+    if (step) step.job = job.id;
+  };
   const items = [];
   const calls = new Map(); // tool_use id → its step, for the result that follows
   let title = '';
@@ -172,16 +227,17 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
     if (r.type === 'custom-title' && r.customTitle) title = r.customTitle;
     else if (r.type === 'agent-name' && r.agentName) title = r.agentName;
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
-    else if (r.type === 'system' && r.subtype === 'turn_duration' && !r.isSidechain) working = false;
+    else if (r.type === 'system' && r.subtype === 'turn_duration' && (side || !r.isSidechain)) working = false;
     else if (r.type === 'queue-operation' && r.operation === 'enqueue' && !`${r.content ?? ''}`.trimStart().startsWith('<task-notification')) working = true;
-    else if (r.type === 'attachment' && r.attachment?.type === 'queued_command' && !r.isSidechain) {
+    else if (r.type === 'attachment' && r.attachment?.type === 'queued_command' && (side || !r.isSidechain)) {
       // Something said while a turn was under way: Claude Code takes it in mid-turn and records it here, never as
       // a message of its own.
       const a = r.attachment;
       const kind = a.origin?.kind;
+      if (a.commandMode === 'task-notification') noted(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt), a.timestamp ?? r.timestamp);
       if (a.commandMode === 'prompt' && !a.isMeta && (kind === 'human' || kind === 'channel')) said(clean(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt)), kind, r.uuid || `${items.length}`, a.timestamp ?? r.timestamp ?? null);
     }
-    if ((r.type !== 'user' && r.type !== 'assistant') || r.isSidechain) continue;
+    if ((r.type !== 'user' && r.type !== 'assistant') || (r.isSidechain && !side)) continue;
     if (typeof r.cwd === 'string' && r.cwd) cwd = r.cwd;
     if (typeof r.gitBranch === 'string') branch = r.gitBranch && r.gitBranch !== 'HEAD' ? r.gitBranch : branch;
     const at = r.timestamp || null;
@@ -194,6 +250,7 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
         const picked = r.toolUseResult?.answers && Array.isArray(r.toolUseResult.questions) ? Object.values(r.toolUseResult.answers).filter((a) => typeof a === 'string' && a.trim()) : [];
         if (picked.length) push({ t: 'me', id: `${id}-a`, at, text: picked.join('\n') });
         for (const b of results) {
+          started(b, r.toolUseResult && typeof r.toolUseResult === 'object' ? r.toolUseResult : {}, at);
           const said = textOf(b.content) || (typeof b.content === 'string' ? b.content : '');
           const m = STARTED.exec(said.trim());
           if (m) push({ t: 'started', id: `${id}-s`, at, ref: m[1], channel: m[2] });
@@ -205,6 +262,7 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
         continue;
       }
       const kind = r.origin?.kind;
+      if (noted(textOf(content), at)) continue;
       const raw = clean(textOf(content));
       if (kind === 'channel' || raw.startsWith('<channel ')) { said(raw, 'channel', id, at); continue; }
       if (r.isMeta || r.isCompactSummary || r.isVisibleInTranscriptOnly || (kind && kind !== 'human')) continue;
@@ -219,9 +277,17 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
           push({ t: 'asked', id: `${id}-${i}`, at, questions: b.input.questions.map((q) => ({ question: q.question, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: o.label, description: o.description ?? '' })) })) });
           continue;
         }
+        inputs.set(b.id, b);
+        if (TODO_TOOLS.has(b.name)) { todoUse(b); continue; }
         const step = stepOf(b.name, b.input ?? {});
         if (detail) step.detail = stepDetail(b.name, b.input ?? {});
         calls.set(b.id, step);
+        if (b.name === 'Agent' || b.name === 'Task') {
+          const job = { id: b.id, use: b.id, kind: 'agent', name: oneLine(b.input?.description, 80) || 'A helper', at, state: 'running', fg: true, seq: seq++ };
+          jobs.set(job.id, job);
+          byUse.set(b.id, job);
+          step.job = job.id;
+        }
         if (!steps) { steps = { t: 'steps', id: `${id}-${i}`, at, steps: [], line: '' }; items.push(steps); }
         steps.steps.push(step);
         steps.line = stepsLine(steps.steps);
@@ -229,7 +295,81 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
     }
   }
   const more = items.length > keep;
-  return { title, model, working, more, cwd, branch, prs: [...prs.values()].slice(-6), items: more ? items.slice(-keep) : items };
+  // A helper the turn was waiting for ended with the turn, whatever else is recorded.
+  if (!working) for (const j of jobs.values()) if (j.fg && j.state === 'running') j.state = 'stopped';
+  return { title, model, working, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: [...jobs.values()].sort((a, b) => a.seq - b.seq).slice(-80), items: more ? items.slice(-keep) : items };
+}
+
+// ---------- what runs beside a conversation, as it is right now ----------
+// Claude Code keeps a helper's own transcript, and a workflow's helpers, in a folder named after the session,
+// beside its transcript; a command left running writes to a file the transcript names.
+const HANDBACK = 'SubagentHandback';
+const endOf = (file, bytes = 8192) => {
+  try {
+    const size = statSync(file).size;
+    const fd = openSync(file, 'r');
+    try { const buf = Buffer.alloc(Math.min(size, bytes)); readSync(fd, buf, 0, buf.length, size - buf.length); return buf.toString('utf8'); } finally { closeSync(fd); }
+  } catch { return ''; }
+};
+const helpersIn = (dir) => {
+  let names = [];
+  try { names = readdirSync(dir); } catch { return []; }
+  return names.filter((n) => /^agent-[\w-]+\.meta\.json$/.test(n)).map((n) => {
+    const id = n.slice(6, -10);
+    let meta = {};
+    try { meta = JSON.parse(readFileSync(join(dir, n), 'utf8')); } catch { /* being written */ }
+    return { id, meta, file: join(dir, `agent-${id}.jsonl`) };
+  });
+};
+// A helper's work so far: what it is doing now, how many steps it has taken, what it said last, whether it is done.
+function helperFacts(h, full = false) {
+  let text = '';
+  try { if (statSync(h.file).size < 24_000_000) text = readFileSync(h.file, 'utf8'); } catch { /* not started */ }
+  const t = parseThread(text, { side: true, keep: full ? 160 : Infinity });
+  const groups = t.items.filter((i) => i.t === 'steps');
+  const lines = groups.flatMap((g) => g.steps.map((s) => `${s.verb} ${s.what}`.trim())).filter((l) => l !== `Used ${HANDBACK}`);
+  let ended = h.meta.finished === true;
+  if (!ended) {
+    const last = text.trimEnd().split('\n').pop() ?? '';
+    try { const r = JSON.parse(last); ended = r.type === 'assistant' && Array.isArray(r.message?.content) && !r.message.content.some((b) => b?.type === 'tool_use') && Boolean(r.message.stop_reason); } catch { /* being written */ }
+  }
+  // What it reported: its last words, or what it handed back to the session that asked.
+  let said = t.items.filter((i) => i.t === 'ai').pop()?.text ?? '';
+  const at = text.lastIndexOf(`"name":"${HANDBACK}"`);
+  if (at >= 0) {
+    try {
+      const r = JSON.parse(text.slice(text.lastIndexOf('\n', at) + 1, (text.indexOf('\n', at) + 1 || text.length + 1) - 1));
+      const input = r.message?.content?.find((b) => b?.type === 'tool_use' && b.name === HANDBACK)?.input ?? {};
+      said = Object.values(input).filter((v) => typeof v === 'string').sort((a, b) => b.length - a.length)[0] ?? said;
+    } catch { /* being written */ }
+  }
+  return { doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1) } : {}) };
+}
+export function jobsLive(file, thread, open = null) {
+  const base = join(dirname(file), basename(file, '.jsonl'));
+  const helpers = helpersIn(join(base, 'subagents'));
+  const out = {};
+  for (const job of thread.jobs ?? []) {
+    const full = job.id === open;
+    if (job.state !== 'running' && !full) continue;
+    if (job.kind === 'agent') {
+      const h = helpers.find((x) => x.id === job.id || x.meta.toolUseId === job.use);
+      if (!h) { out[job.id] = {}; continue; }
+      const f = helperFacts(h, full);
+      out[job.id] = { doing: f.doing, steps: f.steps, model: typeof h.meta.model === 'string' ? h.meta.model : null, ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said } : {}) };
+    } else if (job.kind === 'command') {
+      const ok = job.out && /\/tasks\/[\w-]+\.output$/.test(job.out);
+      const tail = ok ? endOf(job.out, full ? 12_000 : 2000) : '';
+      out[job.id] = { doing: oneLine(tail.trimEnd().split('\n').pop() ?? '', 160), ...(full ? { command: job.command, out: tail } : {}) };
+    } else if (job.kind === 'workflow' && /^wf_[\w-]+$/.test(job.run ?? '')) {
+      let state = null;
+      try { state = JSON.parse(readFileSync(join(base, 'workflows', `${job.run}.json`), 'utf8')); } catch { /* still running */ }
+      const agents = helpersIn(join(base, 'subagents', 'workflows', job.run)).map((h) => { const f = helperFacts(h); let at = 0; try { at = statSync(h.file).birthtimeMs; } catch { /* gone */ } return { id: h.id, label: oneLine(h.meta.description, 80) || 'helper', phase: h.meta.workflowPhase ?? '', doing: f.doing, steps: f.steps, state: f.ended || state?.status === 'completed' ? 'done' : 'running', at }; }).sort((a, b) => a.at - b.at);
+      const titles = [...new Set([...(Array.isArray(state?.phases) ? state.phases.map((p) => p?.title).filter(Boolean) : []), ...agents.map((a) => a.phase)])];
+      out[job.id] = { doing: `${agents.filter((a) => a.state === 'done').length} of ${agents.length} helpers done`, phases: titles.map((title) => ({ title, agents: agents.filter((a) => a.phase === title).map(({ at, phase, ...a }) => a) })), ...(state?.status && state.status !== 'running' ? { state: state.status === 'completed' ? 'done' : 'failed' } : {}) };
+    }
+  }
+  return out;
 }
 
 // A request this server answers: one addressed to this computer by name, and, when a page sent it, by a page this
@@ -400,8 +540,28 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const session = url.searchParams.get('session') ?? '';
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
       const file = findTranscript(home, session);
-      const group = file ? parseThread(readFileSync(file, 'utf8'), { keep: Infinity, detail: true }).items.find((i) => i.t === 'steps' && i.id === url.searchParams.get('id')) : null;
+      const whole = file ? parseThread(readFileSync(file, 'utf8'), { keep: Infinity, detail: true }) : null;
+      const group = whole?.items.find((i) => i.t === 'steps' && i.id === url.searchParams.get('id')) ?? null;
+      // A helper's step opens onto what the helper did, and what it reported.
+      for (const s of group?.steps ?? []) {
+        const job = s.job ? whole.jobs.find((j) => j.id === s.job) : null;
+        // A command left running printed to a file of its own: what the call answered with says only that.
+        if (job?.kind === 'command') { s.detail = { ...s.detail, out: job.out && /\/tasks\/[\w-]+\.output$/.test(job.out) ? cutTo(endOf(job.out, 6000).trim(), 6000) : '' }; continue; }
+        if (job?.kind === 'workflow') { s.detail = { ...s.detail, command: job.summary || s.detail?.command, out: '' }; continue; }
+        if (job?.kind !== 'agent') continue;
+        const f = jobsLive(file, { jobs: [job] }, job.id)[job.id] ?? {};
+        const lines = (f.items ?? []).filter((i) => i.t === 'steps').flatMap((g) => g.steps.map((x) => `${x.verb} ${x.what}`.trim()));
+        s.detail = { ...s.detail, did: lines.filter((l) => l !== `Used ${HANDBACK}`).slice(-60), out: f.said ?? '' };
+      }
       return group ? send(res, 200, { id: group.id, steps: group.steps }) : send(res, 404, { error: 'Those steps are gone.' });
+    }
+    if (req.method === 'GET' && path === 'jobs') {
+      // What runs beside a conversation, as it is now; `open` asks for one of them in full.
+      const session = url.searchParams.get('session') ?? '';
+      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      const file = findTranscript(home, session);
+      if (!file) return send(res, 200, { session, jobs: {} });
+      return send(res, 200, { session, jobs: jobsLive(file, parseThread(readFileSync(file, 'utf8'), { keep: 1 }), url.searchParams.get('open')) });
     }
     if (req.method === 'GET' && path === 'task') {
       const ref = url.searchParams.get('ref') ?? '';

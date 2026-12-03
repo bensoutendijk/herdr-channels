@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { ACTIONS, allowed, attachments, chatAnswer, createApp, parseThread, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
+import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
 import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf } from '../web/text.js';
 import { joinWords, listen } from '../web/voice.js';
@@ -496,4 +496,65 @@ test('a reply opens with the words it answers, and spoken words join what was ty
   rec.onend();
   assert.deepEqual(seen.map((e) => e.error), ['cancelled', 'not-allowed']);
   assert.equal(listen({ Recogniser: undefined, onWords: () => {}, onEnd: () => {} }), null);
+});
+
+test('what a session runs beside its turn: its to-do list, helpers, a command left running, a workflow', (t) => {
+  const res = (id, toolUseResult, text = 'ok') => line({ type: 'user', uuid: `r-${id}`, timestamp: '2026-01-05T10:00:09.000Z', toolUseResult, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] } });
+  const note = (id, status) => line({ type: 'attachment', uuid: `n-${id}`, attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification' }, timestamp: '2026-01-05T10:05:00.000Z', prompt: `<task-notification>\n<task-id>${id}</task-id>\n<status>${status}</status>\n<summary>x</summary>\n</task-notification>` } });
+  const lines = [
+    user('Fix the size chart everywhere.'),
+    said(use('c1', 'TaskCreate', { subject: 'Find the pages', activeForm: 'Finding the pages' }), use('c2', 'TaskCreate', { subject: 'Fix the chart', activeForm: 'Fixing the chart' })),
+    res('c1', { task: { id: '1', subject: 'Find the pages' } }),
+    res('c2', { task: { id: '2', subject: 'Fix the chart' } }),
+    said(use('u1', 'TaskUpdate', { taskId: '1', status: 'completed' }), use('u2', 'TaskUpdate', { taskId: '2', status: 'in_progress' })),
+    said(use('a1', 'Agent', { description: 'Hoodie pages', prompt: 'Fix them' }), use('a2', 'Agent', { description: 'Tee pages', prompt: 'Fix them' }), use('b1', 'Bash', { command: 'npm test', description: 'Run the test suite', run_in_background: true }), use('w1', 'Workflow', { script: "export const meta = { name: 'review-checkout' }" })),
+    res('a1', { isAsync: true, status: 'async_launched', agentId: 'aaaa1111', description: 'Hoodie pages' }),
+    res('b1', { backgroundTaskId: 'bbbb2222', backgroundOutputPath: '/tmp/x/tasks/bbbb2222.output' }),
+    res('w1', { status: 'async_launched', taskId: 'wwww3333', taskType: 'local_workflow', workflowName: 'review-checkout', runId: 'wf_abc-123', summary: 'Review the checkout' }),
+  ];
+  const th = parseThread(lines.join('\n'));
+  assert.deepEqual(th.todos, [{ id: '1', text: 'Find the pages', active: 'Finding the pages', state: 'completed' }, { id: '2', text: 'Fix the chart', active: 'Fixing the chart', state: 'in_progress' }]);
+  assert.deepEqual(th.jobs.map((j) => [j.kind, j.id, j.name, j.state, Boolean(j.fg)]), [['agent', 'aaaa1111', 'Hoodie pages', 'running', false], ['agent', 'a2', 'Tee pages', 'running', true], ['command', 'bbbb2222', 'Run the test suite', 'running', false], ['workflow', 'wwww3333', 'review-checkout', 'running', false]]);
+  // The list is a list, never steps: the folded line counts only the work.
+  const steps = th.items.filter((i) => i.t === 'steps');
+  assert.equal(steps.length, 1);
+  assert.deepEqual(steps[0].steps.map((x) => [x.verb, x.what, x.job]), [['Asked a helper to', 'Hoodie pages', 'aaaa1111'], ['Asked a helper to', 'Tee pages', 'a2'], ['Ran', 'Run the test suite', 'bbbb2222'], ['Ran the workflow', 'review-checkout', 'wwww3333']]);
+
+  // Each ends when the transcript says so; a helper the turn waited for ends with its result, or with the turn.
+  const later = parseThread([...lines, res('a2', { agentId: 'cccc4444', status: 'completed' }), note('aaaa1111', 'completed'), note('bbbb2222', 'failed'), said({ type: 'text', text: 'Done.' }), turnEnd, said(use('d1', 'TaskUpdate', { taskId: '1', status: 'deleted' }))].join('\n'));
+  assert.deepEqual(later.jobs.map((j) => [j.id, j.state]), [['aaaa1111', 'done'], ['cccc4444', 'done'], ['bbbb2222', 'failed'], ['wwww3333', 'running']]);
+  assert.deepEqual(later.todos.map((x) => x.id), ['2']);
+  assert.equal(parseThread([user('Go.'), said(use('a9', 'Agent', { description: 'Lost' })), turnEnd].join('\n')).jobs[0].state, 'stopped');
+  const old = parseThread([user('Go.'), said(use('t1', 'TodoWrite', { todos: [{ content: 'One', status: 'completed', activeForm: 'Doing one' }, { content: 'Two', status: 'pending', activeForm: 'Doing two' }] }))].join('\n'));
+  assert.deepEqual(old.todos.map((x) => [x.text, x.state]), [['One', 'completed'], ['Two', 'pending']]);
+
+  // How each is going now is read from the files Claude Code keeps beside the transcript.
+  const home = mkdtempSync(join(tmpdir(), 'jobs-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const file = join(home, `${SID}.jsonl`);
+  const subs = join(home, SID, 'subagents');
+  const wf = join(subs, 'workflows', 'wf_abc-123');
+  mkdirSync(wf, { recursive: true });
+  mkdirSync(join(home, 'tasks'));
+  const side = (o) => line({ isSidechain: true, ...JSON.parse(o) });
+  writeFileSync(join(subs, 'agent-aaaa1111.meta.json'), JSON.stringify({ description: 'Hoodie pages', toolUseId: 'a1', model: 'haiku' }));
+  writeFileSync(join(subs, 'agent-aaaa1111.jsonl'), [side(user('Fix them')), side(said(use('x1', 'Read', { file_path: '/repo/components/SizeChart.tsx' }))), side(result('x1', '…')), side(said({ type: 'text', text: 'Found it.' }, use('x2', 'Edit', { file_path: '/repo/pages/hoodie/zip.tsx', old_string: 'a', new_string: 'b' })))].join('\n'));
+  writeFileSync(join(wf, 'agent-r1.meta.json'), JSON.stringify({ description: 'review:cart', workflowPhase: 'Review' }));
+  writeFileSync(join(wf, 'agent-r1.jsonl'), [side(user('Review')), side(line({ type: 'assistant', uuid: 'z', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Two findings.' }] } }))].join('\n'));
+  writeFileSync(join(wf, 'agent-v1.meta.json'), JSON.stringify({ description: 'verify:cart', workflowPhase: 'Verify' }));
+  writeFileSync(join(wf, 'agent-v1.jsonl'), [side(user('Verify')), side(said(use('y1', 'Bash', { command: 'npm test', description: 'Run the cart tests' })))].join('\n'));
+  const out = join(home, 'tasks', 'bbbb2222.output');
+  writeFileSync(out, 'one\n✓ cart totals (41 ms)\n');
+  const jobs = th.jobs.map((j) => (j.kind === 'command' ? { ...j, out } : j));
+  const live = jobsLive(file, { jobs }, 'aaaa1111');
+  assert.equal(live.aaaa1111.doing, 'Edited hoodie/zip.tsx');
+  assert.equal(live.aaaa1111.steps, 2);
+  assert.deepEqual(live.aaaa1111.items.map((i) => i.t), ['steps', 'ai', 'steps']);
+  assert.deepEqual(live.a2, {});
+  assert.equal(live.bbbb2222.doing, '✓ cart totals (41 ms)');
+  assert.equal(live.bbbb2222.out, undefined);
+  assert.equal(jobsLive(file, { jobs }, 'bbbb2222').bbbb2222.out, 'one\n✓ cart totals (41 ms)\n');
+  assert.deepEqual(live.wwww3333, { doing: '1 of 2 helpers done', phases: [{ title: 'Review', agents: [{ id: 'r1', label: 'review:cart', doing: '', steps: 0, state: 'done' }] }, { title: 'Verify', agents: [{ id: 'v1', label: 'verify:cart', doing: 'Ran Run the cart tests', steps: 1, state: 'running' }] }] });
+  // A file outside a session's own output folder is never read, whatever a transcript names.
+  assert.equal(jobsLive(file, { jobs: jobs.map((j) => (j.kind === 'command' ? { ...j, out: join(home, `${SID}.jsonl`) } : j)) }, 'bbbb2222').bbbb2222.out, '');
 });

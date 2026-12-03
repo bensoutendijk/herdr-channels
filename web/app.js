@@ -36,6 +36,8 @@ const S = {
   voice: null, // { box, held, stop, cancel } while listening
   lastBox: 'say', // the message box last written in
   pt: { x: 0, y: 0 }, // where the pointer last pressed
+  live: new Map(), // a session → what its running jobs are doing now, by job id
+  workOpen: {}, // `${session}:${job id}` → opened
   layer: null, // the switcher or the keys sheet: { kind, q, i }
   jump: {}, // a conversation's scroller → { key, read }: how much of it was read at its end
   offline: false, // the server stopped answering
@@ -232,6 +234,7 @@ function stepHtml(s) {
   if (d.before != null || d.after != null) body.push(`<pre class="scode diff">${d.before ? `${lines(d.before, 'del', '-')}\n` : ''}${d.after ? lines(d.after, 'add', '+') : ''}</pre>`);
   // A change that went through says nothing worth reading; one that failed says why.
   const quiet = ((s.kind === 'edit' || s.kind === 'write') && !s.failed) || /^\(Bash completed with no output\)$/.test(d.out ?? '');
+  if (d.did?.length) body.push(`<div class="did">${d.did.map((l) => `<span>${esc(l)}</span>`).join('')}</div>`);
   if (d.out && !quiet) body.push(`<pre class="scode out">${esc(d.out)}</pre>`);
   return `<div class="stepd">${head}${body.join('')}</div>`;
 }
@@ -541,7 +544,7 @@ function render() {
   const c = current();
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
-  put('above', `${S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? chatDockHtml(c) : ''}`);
+  put('above', `${S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}` : ''}`);
   const box = $('#cmp');
   box.hidden = !c || Boolean(c.archived_at);
   if (c) {
@@ -571,7 +574,7 @@ function render() {
     if (put('pan-top', inTask ? taskHtml() : listHtml()) && !inTask && $('#pan-top .pan-body')) $('#pan-top .pan-body').scrollTop = at;
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
-    put('pan-dock', inTask && t ? promptHtml(t, S.reads.get(refOf(t))?.summary) : '');
+    put('pan-dock', inTask && t ? `${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${promptHtml(t, S.reads.get(refOf(t))?.summary)}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     S.panKey = S.route.task;
@@ -590,6 +593,7 @@ function render() {
     $(`#${box}-mic`).classList.toggle('rec', on);
     $(`#${box}`).closest('.cmp').classList.toggle('drop', S.dropBox === box);
   }
+  for (const el of document.querySelectorAll('.work-open[data-tail]')) el.scrollTop = el.scrollHeight;
   put('over', overlayHtml());
   drawJump('feed', 'col', c?.id ?? null);
   drawJump('tfeed', 'tcol', S.route.task ?? null);
@@ -926,6 +930,76 @@ function startVoice(box, held = false) {
   render();
 }
 
+// ---------- beside the turn: the session's to-do list, its helpers, commands left running, workflows ----------
+const elapsed = (at) => {
+  const s = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
+};
+// What a conversation has running now: the jobs its transcript started, less those seen to have ended since.
+function runningOf(sid, th) {
+  const live = S.live.get(sid) ?? {};
+  // One whose end was never written (its session died under it) isn't shown as running for ever.
+  const stale = (j) => !th.working && Date.now() - new Date(j.at).getTime() > 12 * 3600 * 1000;
+  return (th?.jobs ?? []).filter((j) => j.state === 'running' && !stale(j) && !(live[j.id]?.state && live[j.id].state !== 'running'));
+}
+function workHtml(sid, th) {
+  if (!sid || !th) return '';
+  const live = S.live.get(sid) ?? {};
+  const todos = th.todos ?? [];
+  const left = todos.filter((t) => t.state !== 'completed');
+  const jobs = runningOf(sid, th);
+  if (!left.length && !jobs.length) return '';
+  const openKey = (id) => `${sid}:${id}`;
+  const row = (id, icon, name, doing, at) => { const open = Boolean(S.workOpen[openKey(id)]); return `<button class="work-row" data-act="work-toggle" data-key="${esc(openKey(id))}" aria-expanded="${open}">${icon}<span class="n">${esc(name)}</span><span class="d">${esc(doing ?? '')}</span>${at ? `<span class="e" data-since="${esc(at)}">${elapsed(at)}</span>` : ''}${ic(open ? 'down' : 'right', 13)}</button>`; };
+  const out = [];
+  if (!th.working && jobs.length) out.push(`<div class="work-cap">Still working in the background</div>`);
+  if (left.length) {
+    const now = todos.find((t) => t.state === 'in_progress');
+    const done = todos.length - left.length;
+    out.push(row('todos', ic('list', 15), 'To do', `${done} of ${todos.length} done${now ? ` · ${now.active || now.text}` : ''}`, null));
+    if (S.workOpen[openKey('todos')]) out.push(`<div class="work-open">${todos.map((t) => `<div class="todo ${t.state === 'completed' ? 'done' : t.state === 'in_progress' ? 'now' : ''}"><span class="bx">${t.state === 'completed' ? ic('check', 9) : ''}</span><span>${esc(t.state === 'in_progress' ? t.active || t.text : t.text)}</span></div>`).join('')}</div>`);
+  }
+  for (const j of jobs) {
+    const f = live[j.id] ?? {};
+    out.push(row(j.id, j.kind === 'workflow' ? ic('flow', 15) : st.w, j.name, f.doing || (j.kind === 'agent' ? 'Starting' : j.kind === 'workflow' ? j.summary : ''), j.at));
+    if (!S.workOpen[openKey(j.id)]) continue;
+    if (j.kind === 'agent') {
+      const lines = (f.items ?? []).flatMap((i) => (i.t === 'steps' ? i.steps.map((s) => `${s.verb} ${s.what}`) : i.t === 'ai' ? [i.text.length > 220 ? `${i.text.slice(0, 219)}…` : i.text] : []));
+      out.push(`<div class="work-open" data-tail>${lines.length ? lines.map((l, n) => `<div class="ln${n === lines.length - 1 ? ' now' : ''}"><span>${esc(l)}</span></div>`).join('') : '<div class="ln"><span>Nothing yet.</span></div>'}</div>`);
+    } else if (j.kind === 'command') {
+      out.push(`<div class="work-open" data-tail><pre><b style="color:var(--tx)">${esc(f.command ?? j.command ?? '')}</b>\n\n${esc(f.out ?? '') || 'Nothing printed yet.'}</pre></div>`);
+    } else {
+      out.push(`<div class="work-open">${(f.phases ?? []).map((p) => `<div class="ph">${esc(p.title || 'Helpers')} <span class="c">${p.agents.filter((a) => a.state === 'done').length} of ${p.agents.length} done</span></div>${p.agents.map((a) => `<div class="ag">${a.state === 'done' ? st.r : st.w}<span>${esc(a.label)}</span><span class="d">${esc(a.state === 'done' ? `${a.steps} step${a.steps === 1 ? '' : 's'}` : a.doing || 'Starting')}</span></div>`).join('')}`).join('') || '<div class="ln"><span>Starting.</span></div>'}</div>`);
+    }
+  }
+  return `<div class="work" role="group" aria-label="Running beside this conversation">${out.join('')}</div>`;
+}
+// The conversations on screen that have something running are asked, every few seconds, how it is going.
+async function pollWork() {
+  if (document.hidden || S.offline) return;
+  const c = current();
+  const t = S.route.task ? taskByRef(S.route.task) : null;
+  const sids = [...new Set([c?.chat?.session_id, t?.session_id].filter(Boolean))];
+  let changed = false;
+  await Promise.all(sids.map(async (sid) => {
+    const th = S.threads.get(sid);
+    const open = Object.keys(S.workOpen).filter((k) => S.workOpen[k] && k.startsWith(`${sid}:`) && !k.endsWith(':todos')).map((k) => k.slice(sid.length + 1))[0] ?? '';
+    if (!(th?.jobs ?? []).some((j) => j.state === 'running') && !S.live.has(sid)) return;
+    if (!(th?.jobs ?? []).some((j) => j.state === 'running')) { S.live.delete(sid); changed = true; return; }
+    try {
+      const r = await fetch(`/api/jobs?session=${sid}${open ? `&open=${encodeURIComponent(open)}` : ''}`);
+      if (!r.ok) return;
+      const d = await r.json();
+      const was = JSON.stringify(S.live.get(sid) ?? null);
+      // One seen to have ended stays ended, until the conversation itself says so.
+      const before = S.live.get(sid) ?? {};
+      for (const [id, f] of Object.entries(before)) if (f.state && f.state !== 'running' && !d.jobs[id]) d.jobs[id] = { state: f.state };
+      if (JSON.stringify(d.jobs) !== was) { S.live.set(sid, d.jobs); changed = true; }
+    } catch { /* the next round asks again */ }
+  }));
+  if (changed) render();
+}
+
 // ---------- going anywhere: the switcher, and the keys ----------
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = MAC ? '⌘' : 'Ctrl ';
@@ -1011,6 +1085,7 @@ function drawJump(feedId, colId, key) {
 }
 
 const ACTS = {
+  'work-toggle': (el) => { S.workOpen[el.dataset.key] = !S.workOpen[el.dataset.key]; if (S.workOpen[el.dataset.key] && !el.dataset.key.endsWith(':todos')) { const sid = el.dataset.key.split(':')[0]; for (const k of Object.keys(S.workOpen)) if (k !== el.dataset.key && k.startsWith(`${sid}:`) && !k.endsWith(':todos')) S.workOpen[k] = false; } render(); pollWork(); },
   'code-copy': (el) => copy(el.closest('.code').querySelector('pre').textContent),
   'layer-close': (el, e) => { if (el.dataset.force != null || e.target === el) closeLayer(); },
   'layer-pick': (el) => pickPlace(Number(el.dataset.i)),
@@ -1319,6 +1394,8 @@ function start() {
   S.route = readRoute();
   connect();
   routed();
+  setInterval(pollWork, 3000);
+  setInterval(() => { for (const el of document.querySelectorAll('[data-since]')) el.textContent = elapsed(el.dataset.since); }, 1000);
   setInterval(() => { settlePending(); render(); }, 5000); // ages move on, and a message that never landed stops waiting
 }
 

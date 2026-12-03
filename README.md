@@ -790,6 +790,17 @@ channels web --port 5000
   language and has a Copy button.
 
   <img src="docs/web-switcher.png" width="720" alt="The web app with a box open over the #storefront chat: Go to a channel or task, and under it #storefront with 1 needs you, the task pickup window marked Needs you in #storefront, #ops, and the task Cart total counts quantity marked Ready for review. Its foot says arrows to move, Enter to open, Esc to close. Behind it, a message of the chat's shows a block of code headed sh with a Copy button.">
+- **What runs beside the turn.** Above the message box, in the chat and in a task, a strip shows
+  what the session has going: its to-do list (how many are done and the one in hand; open it for
+  the whole list), each helper it started (what it is doing now, how long it has run, and its steps
+  when opened), each command left running (its latest line, and its output when opened) and each
+  workflow (its phases and the helpers in each). They stay after the turn ends, under "Still
+  working in the background", until each one finishes. Afterwards a helper's step in the folded
+  line opens onto what it did and what it reported.
+
+  <img src="docs/web-background-work.png" width="720" alt="The #storefront chat after its turn has ended. Above the message box a strip headed Still working in the background has three rows, each with a turning ring and how long it has run: the helper Hoodie pages, opened to show its three steps so far; the helper Tee pages; and the command Check the product pages, whose latest line says checked page 7 of 12.">
+
+  <img src="docs/web-todo.png" width="720" alt="The #storefront chat with the strip above the message box showing a To do row, 1 of 4 done, Checking the tee pages, opened to the list: Check the hoodie pages ticked and struck through, Checking the tee pages with a turning ring, then Run the page check and Report still to do.">
 - **When it can't reach the computer.** If `channels web` stops or the computer sleeps, a bar under
   the channel's name says so and the page keeps trying; it clears by itself when the server is back.
   A message sent meanwhile isn't lost: it stays in the box, with a line saying nothing was sent.
