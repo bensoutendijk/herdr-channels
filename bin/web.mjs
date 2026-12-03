@@ -23,6 +23,7 @@ import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
 import { readLive } from './harness/claude.mjs';
 
 import * as P from './prompts.mjs';
+import { changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
 import { commandList, modelList, pickModel, refusal, serverList, slashOf, typeSlash, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
 import { createCatalog } from './catalog.mjs';
@@ -546,7 +547,7 @@ export function shellRun(command, cwd, { ms = SHELL.ms, max = SHELL.max } = {}) 
     kid.stderr.on('data', (d) => { if (err.length < max) err += d; });
     const timer = setTimeout(() => { err += `\nStopped after ${Math.round(ms / 1000)} seconds.`; kid.kill('SIGKILL'); }, ms);
     kid.on('error', (e) => { clearTimeout(timer); done({ out, err: `${err}${e.message}` }); });
-    kid.on('close', () => { clearTimeout(timer); done({ out: out.slice(0, max), err: err.slice(0, max) }); });
+    kid.on('close', (code) => { clearTimeout(timer); done({ out: out.slice(0, max), err: err.slice(0, max), code }); });
   });
 }
 export const shellWords = (command, { out, err }) => `<bash-input>${command}</bash-input>\n<bash-stdout>${out}</bash-stdout><bash-stderr>${err}</bash-stderr>`;
@@ -880,6 +881,15 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     if (cmd.arg && !sl.args) return { error: `/${cmd.name} needs ${cmd.hint || 'an argument'}: typed bare, it opens a screen that only works in a terminal.` };
     if (cmd.form && !sl.args) return { error: `/${cmd.name} has a view of its own here: pick it from the / menu.` };
     return { cmd };
+  }
+  // The folder and session a chat's or task's settings views are about, or why there are none here.
+  async function configFor({ channel, ref }) {
+    if (!can('claude-config') || !home) return { error: 'These settings are changed on the computer the session runs on.' };
+    const s = await sessionOf(ref ? { ref } : { channel });
+    if (s.task && s.why) return { error: s.why };
+    if (s.channel && s.how === 'none') return { error: s.why };
+    if (!s.cwd) return { error: 'This session’s folder isn’t there.' };
+    return { cwd: s.cwd, session_id: s.task ? s.task.session_id : s.channel.chat?.session_id ?? null, hosted: s.hosted };
   }
   // A task's own terminal, started when it had stopped: its address, or null.
   async function taskAddress(ref) {
@@ -1436,6 +1446,37 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const a = s.how === 'none' || !s.cwd ? null : await Promise.resolve(whatIn(s.cwd)).catch(() => null);
       return send(res, 200, { how: s.how, why: s.why ?? null, commands: a ? listFor(s, a) : [], models: a && s.how === 'terminal' ? modelList(a) : [] });
     }
+    if (req.method === 'GET' && path === 'claude') {
+      // /status, /permissions, /memory, /hooks, /plugin: what the session in this chat or task reads and runs with.
+      const s = await configFor({ channel: url.searchParams.get('channel'), ref: url.searchParams.get('ref') });
+      if (s.error) return send(res, 200, { error: s.error });
+      const view = url.searchParams.get('view');
+      try {
+        if (view === 'permissions') return send(res, 200, { cwd: s.cwd, files: permissions(s.cwd, home) });
+        if (view === 'memory') {
+          const files = memoryFiles(s.cwd, home);
+          const path = url.searchParams.get('file') || files.find((f) => f.there)?.path || files[0].path;
+          return send(res, 200, { cwd: s.cwd, files, ...readMemory(s.cwd, home, path) });
+        }
+        if (view === 'hooks') return send(res, 200, { cwd: s.cwd, ...hooksOf(s.cwd, home) });
+        if (view === 'plugins') {
+          const r = await sh('claude plugin list --json', s.cwd);
+          try { return send(res, 200, { cwd: s.cwd, plugins: pluginList(JSON.parse(r.out)) }); } catch { return send(res, 200, { error: oneLine(r.err || r.out || 'Claude Code didn’t list its plugins.', 300) }); }
+        }
+        if (view === 'status') {
+          const [version, auth] = await Promise.all([sh('claude --version', s.cwd), sh('claude auth status --json', s.cwd)]);
+          let account = null;
+          try { const a = JSON.parse(auth.out); account = { signedIn: Boolean(a.loggedIn), how: a.subscriptionType ?? a.authMethod ?? null, email: a.email ?? null, org: a.orgName ?? null }; } catch { /* it couldn't say */ }
+          const facts = s.session_id ? (await conv(s.session_id)).th?.facts() ?? {} : {};
+          const mode = permissions(s.cwd, home).find((f) => f.mode)?.mode ?? 'default';
+          return send(res, 200, { cwd: s.cwd, version: version.out.trim().split(' ')[0] || null, account, session_id: s.session_id, model: facts.model ?? null, mode, hosted: s.hosted });
+        }
+        return send(res, 404, { error: 'No such view.' });
+      } catch (err) {
+        if (!(err instanceof ConfigError)) throw err;
+        return send(res, 200, { error: err.message });
+      }
+    }
     if (req.method === 'GET' && path === 'usage') {
       if (!ask) return send(res, 200, { limits: [], error: 'Claude Code isn’t here to ask.' });
       const a = await ask(chatCwd ?? home, ['get_usage']).catch((err) => ({ error: err.message }));
@@ -1646,6 +1687,25 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       try { result = await P.deliverAnswer(promptDir, record, answer); } catch (err) { return send(res, 422, { error: oneLine(err.message, 300) }); }
       lookList({ all: true });
       return result === 'applied' || result === 'answered_elsewhere' ? send(res, 200, { ok: true }) : send(res, 422, { error: 'The chat didn\'t take the answer. Try again.' });
+    }
+    if (path === 'claude-permission' || path === 'claude-memory' || path === 'claude-plugin') {
+      const s = await configFor({ channel: data.channel, ref: data.ref });
+      if (s.error) return send(res, 422, { error: s.error });
+      try {
+        if (path === 'claude-permission') changePermission(s.cwd, home, { scope: data.scope, list: data.list, value: data.value, remove: Boolean(data.remove) });
+        else if (path === 'claude-memory') writeMemory(s.cwd, home, { path: `${data.file ?? ''}`, text: data.text, was: data.was });
+        else {
+          const known = await sh('claude plugin list --json', s.cwd);
+          const plugin = pluginList(JSON.parse(known.out)).find((p) => p.id === data.id);
+          if (!plugin || !/^[\w.-]+(@[\w.-]+)?$/.test(plugin.id)) return send(res, 422, { error: 'That plugin isn’t installed.' });
+          const r = await sh(`claude plugin ${data.on ? 'enable' : 'disable'} '${plugin.id}'`, s.cwd);
+          if (r.code !== 0) return send(res, 422, { error: oneLine(r.err || r.out || 'That didn’t work.', 300) });
+        }
+      } catch (err) {
+        if (!(err instanceof ConfigError)) throw err;
+        return send(res, 422, { error: err.message });
+      }
+      return send(res, 200, { ok: true });
     }
     const action = ACTIONS[path];
     if (!action) return send(res, 404, { error: 'Not something this page can do.' });

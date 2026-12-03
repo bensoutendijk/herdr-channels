@@ -970,6 +970,7 @@ function overlayHtml() {
 <div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.loading || o.busy ? 'disabled' : ''}>${o.busy ? 'Saving…' : 'Save'}</button></div></form></div>`;
   }
   if (o?.kind === 'mcp' || o?.kind === 'usage') return formsHtml(o);
+  if (o?.kind === 'claude') return claudeHtml(o);
   if (o?.kind === 'routines') return o.form ? routineFormHtml(o) : routinesHtml(o);
   if (o?.kind !== 'new-channel') return '';
   return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:440px" data-form="new-channel" role="dialog" aria-label="New channel"><div class="dlg-hd"><span style="flex:1">New channel</span></div>
@@ -1310,6 +1311,9 @@ function submit(box) {
   const r = answering ? null : S.reply.get(key);
   const words = ta.value.trim();
   if (!words && !files.length) return;
+  // The screens only a terminal drew have views here, whether or not the command list has arrived yet.
+  const screen = !files.length && !r && !answering ? screenOf(words) : null;
+  if (screen && openForm(box, screen.form, screen.arg)) { S.slash = null; ta.value = ''; grow(ta); saveDraft(box); drawSlash(box); return; }
   // A command with a view of its own here opens it, when it is sent bare.
   const bare = !files.length && !r && !answering ? /^\/([A-Za-z0-9_][\w:.-]*)$/.exec(words) : null;
   const form = bare ? findCmd(box, bare[1])?.form : null;
@@ -1664,8 +1668,9 @@ function pickSlash(box, c) {
   ta.setSelectionRange(ta.value.length, ta.value.length);
 }
 // The page's own view of a command that draws a screen in a terminal. Answers whether it opened one.
-function openForm(box, form) {
+function openForm(box, form, arg = '') {
   const q = box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`;
+  if (VIEWS.some(([v]) => v === form)) { openClaude(box === 'say' ? { channel: current()?.name } : { ref: S.route.task }, form, arg); return true; }
   if (form === 'model') { if (!canPick(box)) return false; S.mpick = { box, busy: false, error: null }; render(); return true; }
   if (form === 'mcp') {
     S.overlay = { kind: 'mcp', box, loading: true, servers: [] };
@@ -1820,6 +1825,74 @@ function drawModel(box, name) {
   el.classList.toggle('on', S.mpick?.box === box);
 }
 
+// ---------- what only the terminal drew: /status, /permissions, /memory, /hooks, /plugin, /add-dir ----------
+const VIEWS = [['status', 'Status'], ['permissions', 'Permissions'], ['memory', 'Memory'], ['hooks', 'Hooks'], ['plugins', 'Plugins']];
+const SCREENS = { status: 'status', permissions: 'permissions', 'allowed-tools': 'permissions', memory: 'memory', hooks: 'hooks', plugin: 'plugins', 'add-dir': 'permissions' };
+function screenOf(words) {
+  const m = /^\/([a-z-]+)(?:\s+(.*))?$/.exec(words);
+  const form = m && Object.hasOwn(SCREENS, m[1]) ? SCREENS[m[1]] : null;
+  // Only /add-dir takes words here: the folder it asks for.
+  if (!form || (m[2] && m[1] !== 'add-dir')) return null;
+  return { form, arg: m[1] === 'add-dir' ? `+dir ${m[2] ?? ''}` : '' };
+}
+const SCOPES = { local: 'This folder, only you', project: 'This folder, shared', user: 'Everywhere', managed: 'Set by your organization' };
+const claudeQuery = (o, extra = {}) => new URLSearchParams({ ...(o.who.ref ? { ref: o.who.ref } : { channel: o.who.channel }), view: o.view, ...extra });
+function openClaude(who, view, arg = '') {
+  const dir = arg.startsWith('+dir');
+  S.overlay = { kind: 'claude', who, view, loading: true, d: null, error: null, addDir: dir, value: dir ? arg.slice(5) : '' };
+  render();
+  loadClaude();
+}
+async function loadClaude(extra = {}) {
+  const o = S.overlay;
+  const d = await fetch(`/api/claude?${claudeQuery(o, extra)}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' }));
+  const now = S.overlay;
+  if (now?.kind !== 'claude' || now.view !== o.view) return;
+  S.overlay = { ...now, loading: false, d: d.error ? null : d, error: d.error ?? null, saved: now.saved };
+  render();
+  if (now.addDir) $('#cc-value')?.focus();
+}
+async function claudeDo(path, data) {
+  const o = S.overlay;
+  const r = await post(path, { ...o.who, ...data }, { quiet: true });
+  if (S.overlay?.kind !== 'claude' || S.overlay.view !== o.view) return false;
+  if (r.error) { S.overlay = { ...S.overlay, error: r.error }; render(); return false; }
+  return true;
+}
+const kv = (k, v) => (v ? `<span class="help">${esc(k)}</span><span>${esc(v)}</span>` : '');
+function claudeBody(o) {
+  const d = o.d;
+  if (o.view === 'status') {
+    const a = d.account;
+    return `<div class="cc-kv">${kv('Claude Code', d.version ?? 'not found')}${kv('Model', d.model ?? 'not said yet')}${kv('Folder', d.cwd)}${kv('Permission mode', d.mode)}${kv('Signed in', !a ? 'Claude Code didn’t say' : !a.signedIn ? 'No: run claude there and sign in' : [a.how, a.email, a.org && !(a.email && a.org.includes(a.email)) ? a.org : null].filter(Boolean).join(' · '))}${kv('Runs', d.hosted ? `On ${where()}, with no terminal` : 'In a terminal')}${kv('Session', d.session_id)}</div><span class="help">MCP servers are under /mcp, plan limits under /usage.</span>`;
+  }
+  if (o.view === 'permissions') {
+    const LIST = { allow: 'allow', ask: 'ask', deny: 'deny', additionalDirectories: 'folder' };
+    const boxes = d.files.map((f) => {
+      const rows = Object.keys(LIST).flatMap((list) => f[list].map((value) => `<div class="cc-rule"><span class="mono">${esc(value)}</span><span class="help">${LIST[list]}</span>${f.scope === 'managed' ? '' : `<button type="button" class="ib sm" data-act="cc-remove" data-scope="${f.scope}" data-list="${list}" data-value="${esc(value)}" aria-label="Remove ${esc(value)}">${ic('x', 14)}</button>`}</div>`));
+      return !rows.length && !f.error && !f.mode ? '' : `<div class="cc-box"><b>${SCOPES[f.scope]}</b>${f.mode ? `<span class="help">Starts in ${esc(f.mode)} mode</span>` : ''}${f.error ? `<span class="warn-tx">${esc(f.path)}: ${esc(f.error)}</span>` : ''}${rows.join('')}</div>`;
+    }).join('');
+    const opt = (v, label) => `<option value="${v}"${o.as === v ? ' selected' : ''}>${label}</option>`;
+    return `${boxes || '<span class="help">No rules yet: Claude Code asks before anything its permission mode doesn’t allow.</span>'}
+<form class="two" data-form="claude-rule"><div class="fld"><label for="cc-value">${o.addDir ? 'Folder it may also work in' : 'Rule or folder'}</label><input id="cc-value" name="value" class="mono" value="${esc(o.value ?? '')}" placeholder="${o.addDir ? '~/projects/other' : 'Bash(npm test:*)'}" autocomplete="off" spellcheck="false" required></div>
+<div class="fld"><label for="cc-as">Add as</label><select id="cc-as" name="as">${o.addDir ? '' : `${opt('local allow', 'Allow · this folder, only you')}${opt('local ask', 'Ask · this folder, only you')}${opt('local deny', 'Deny · this folder, only you')}${opt('project allow', 'Allow · this folder, shared')}${opt('user allow', 'Allow · everywhere')}${opt('user deny', 'Deny · everywhere')}`}${opt('local additionalDirectories', 'Folder · for this folder')}${opt('user additionalDirectories', 'Folder · everywhere')}</select></div><button class="btn pri cc-add">Add</button></form>`;
+  }
+  if (o.view === 'memory') {
+    return `<div class="fld"><label for="cc-file">File</label><select id="cc-file">${d.files.map((f) => `<option value="${esc(f.path)}"${f.path === d.path ? ' selected' : ''}>${esc(f.label)}${f.there ? '' : ' (not there yet)'}</option>`).join('')}</select><span class="help">${esc(d.path)}</span></div>
+<form data-form="claude-memory" class="fld"><label for="cc-text">What it says</label><textarea id="cc-text" name="text" class="mono" spellcheck="false">${esc(d.text)}</textarea><div class="btns"><button class="btn pri">Save</button><span class="help" role="status">${o.saved ? 'Saved. A session reads it when it starts.' : ''}</span></div></form>`;
+  }
+  if (o.view === 'hooks') {
+    return `${d.problems.map((p) => `<span class="warn-tx">${esc(p)}</span>`).join('')}${d.hooks.length ? d.hooks.map((h) => `<div class="cc-box"><b>${esc(h.event)}${h.matcher ? ` · ${esc(h.matcher)}` : ''}</b><span class="mono">${esc(h.run)}</span><span class="help">${SCOPES[h.scope]}</span></div>`).join('') : '<span class="help">No hooks in the settings files here.</span>'}<span class="help">Hooks are changed in the settings files: ask the chat to change one. A plugin’s own hooks aren’t listed.</span>`;
+  }
+  return `${d.plugins.length ? d.plugins.map((p) => `<div class="cc-rule"><button type="button" class="sw${p.enabled ? ' on' : ''}" role="switch" aria-checked="${p.enabled}" aria-label="${esc(p.name)}" data-act="cc-plugin" data-id="${esc(p.id)}" ${o.busy ? 'disabled' : ''}></button><span class="cc-name"><b>${esc(p.name)}</b><span class="help">${esc([p.from, p.version].filter(Boolean).join(' · '))}</span></span></div>`).join('') : '<span class="help">No plugins are installed.</span>'}<span class="help">A change reaches a session when it next starts. Install more by asking the chat.</span>`;
+}
+function claudeHtml(o) {
+  const what = o.who.ref ? 'task' : 'chat';
+  return `<div class="scrim" data-act="close-overlay"><div class="dlg cc-dlg" role="dialog" aria-label="Claude Code in this ${what}"><div class="dlg-hd"><span style="flex:1">Claude Code in this ${what}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div>
+<div class="seg cc-tabs" role="tablist">${VIEWS.map(([v, label]) => `<button type="button" role="tab" aria-selected="${v === o.view}" class="${v === o.view ? 'on' : ''}" data-act="cc-tab" data-view="${v}">${label}</button>`).join('')}</div>
+<div class="dlg-bd cc-bd">${o.error ? `<span class="warn-tx" role="alert">${esc(o.error)}</span>` : ''}${o.loading ? '<span class="help">Looking…</span>' : o.d ? claudeBody(o) : ''}</div></div></div>`;
+}
+
 // ---------- routines ----------
 const ROUTINE_TONE = { broken: 'warn-tx', failed: 'warn-tx', failing: 'warn-tx', unreported: 'warn-tx', undelivered: 'warn-tx', waiting: 'need-tx', missed: 'need-tx', late: 'need-tx', overdue: 'need-tx' };
 const stamp = (iso) => { const t = Date.parse(iso ?? ''); return Number.isFinite(t) ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''; };
@@ -1907,6 +1980,16 @@ async function loadRuns(name, all = false) {
 }
 
 const ACTS = {
+  'cc-tab': (el) => openClaude(S.overlay.who, el.dataset.view),
+  'cc-remove': async (el) => { if (await claudeDo('claude-permission', { scope: el.dataset.scope, list: el.dataset.list, value: el.dataset.value, remove: true })) loadClaude(); },
+  'cc-plugin': async (el) => {
+    S.overlay = { ...S.overlay, busy: true, error: null };
+    render();
+    const ok = await claudeDo('claude-plugin', { id: el.dataset.id, on: el.getAttribute('aria-checked') !== 'true' });
+    if (S.overlay?.kind !== 'claude') return;
+    S.overlay = { ...S.overlay, busy: false };
+    if (ok) loadClaude(); else render();
+  },
   'update-now': async () => { await post('update-now', {}); },
   routines: () => { const c = current(); if (!c) return; S.overlay = { kind: 'routines', channel: c.name }; render(); },
   'routine-new': () => openRoutine(null),
@@ -2119,6 +2202,18 @@ function start() {
       inp.focus();
     }
     if (form === 'rename-task') { const ref = S.overlay?.ref; const name = e.target.elements.name.value.trim(); S.overlay = null; render(); if (ref && name) await post('task-rename', { ref, name }); }
+    if (form === 'claude-rule') {
+      const [scope, list] = e.target.elements.as.value.split(' ');
+      const value = e.target.elements.value.value.trim();
+      S.overlay = { ...S.overlay, value, as: `${scope} ${list}`, error: null };
+      if (await claudeDo('claude-permission', { scope, list, value })) { S.overlay = { ...S.overlay, value: '' }; loadClaude(); }
+    }
+    if (form === 'claude-memory') {
+      const o = S.overlay;
+      const text = e.target.elements.text.value;
+      S.overlay = { ...o, d: { ...o.d, text }, error: null };
+      if (await claudeDo('claude-memory', { file: o.d.path, text, was: o.d.text })) { S.overlay = { ...S.overlay, saved: true }; loadClaude({ file: o.d.path }); }
+    }
     if (form === 'routine') {
       const f = readRoutine();
       const name = routineSlug(f.name);
@@ -2196,6 +2291,7 @@ function start() {
   app.addEventListener('input', (e) => { if (e.target.id === 'sw-q' && S.layer) { S.layer.q = e.target.value; S.layer.i = 0; drawLayer(); } });
   for (const id of ['feed', 'tfeed']) $(`#${id}`).addEventListener('scroll', () => drawJump(id, id === 'feed' ? 'col' : 'tcol', id === 'feed' ? current()?.id ?? null : S.route.task ?? null), { passive: true });
   for (const ev of ['input', 'change']) app.addEventListener(ev, (e) => { if (e.target.closest?.('form[data-form="routine"]') && e.target.name !== 'prompt' && e.target.name !== 'name') drawRoutineForm(); });
+  app.addEventListener('change', (e) => { if (e.target.id === 'cc-file' && S.overlay?.kind === 'claude') { S.overlay = { ...S.overlay, saved: false, error: null }; loadClaude({ file: e.target.value }); } });
   app.addEventListener('change', (e) => { if (e.target.matches('input[type=file][data-box]')) { addFiles(e.target.dataset.box, [...e.target.files]); e.target.value = ''; } });
   app.addEventListener('focusin', (e) => { if (e.target.matches('#say, #tsay')) S.lastBox = e.target.id; });
   const boxFor = (target) => (target?.matches?.('#say, #tsay') ? target.id : target?.closest?.('#pan') && boxOpen('tsay') ? 'tsay' : boxOpen(S.lastBox) ? S.lastBox : 'say');

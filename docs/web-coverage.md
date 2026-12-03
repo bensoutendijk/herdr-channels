@@ -18,7 +18,7 @@ the channels' own store on a computer does. One still in a terminal (a store on 
 not moved yet) lacks what the host adds. "Design limit" marks what typing into a terminal and reading its transcript
 can't do properly; see [the programmatic sessions research](programmatic-sessions-research.md).
 
-144 rows. In a chat: 53 work, 32 partly, 47 missing, 0 silent, 12 n/a. In a task: 53 work, 32 partly, 47 missing, 0 silent, 12 n/a.
+144 rows. In a chat: 56 work, 35 partly, 41 missing, 0 silent, 12 n/a. In a task: 56 work, 35 partly, 41 missing, 0 silent, 12 n/a.
 
 | What | Chat | Task | In the web app |
 | --- | --- | --- | --- |
@@ -134,18 +134,18 @@ can't do properly; see [the programmatic sessions research](programmatic-session
 | **Slash commands: terminal only** | | | |
 | `/model, /effort, /config, /goal typed bare` | missing | missing | They open a screen: /model has a picker here; the others say what to type after them. |
 | `/help` | missing | missing | Typed, it says it only works in a terminal. |
-| `/status` | missing | missing | Typed, it says it only works in a terminal. |
+| `/status` | works | works | A view: version, model, folder, permission mode, account, session. |
 | `/cost, /stats` | missing | missing | Says to use the /usage view. |
-| `/permissions, /allowed-tools` | missing | missing | No view of rules. |
-| `/memory` | missing | missing | No view of CLAUDE.md or memory. |
-| `/hooks` | missing | missing | Typed, it says it only works in a terminal. |
+| `/permissions, /allowed-tools` | works | works | A view of the rules by the settings file they are in; add and remove them. A running session follows a new rule (tried in a chat). On this computer’s own store only. |
+| `/memory` | works | works | Reads and edits the CLAUDE.md files and what is remembered for the folder. On this computer’s own store only. |
+| `/hooks` | partly | partly | Lists the settings files’ hooks, read only. A plugin’s own hooks aren’t listed. |
 | `/skills` | missing | missing | Typed, it says it only works in a terminal. |
-| `/plugin` | missing | missing | Typed, it says it only works in a terminal. |
+| `/plugin` | partly | partly | Installed plugins, on or off, for sessions that start afterwards. No installing or marketplaces. |
 | `/diff` | missing | missing | Typed, it says it only works in a terminal. |
 | `/export` | missing | missing | Typed, it says it only works in a terminal. |
 | `/copy` | missing | missing | Copy buttons do it. |
 | `/rename` | missing | missing | Tasks have Rename in their menu. |
-| `/add-dir` | missing | missing | Typed, it says it only works in a terminal. |
+| `/add-dir` | partly | partly | Adds the folder to the settings, in the permissions view. Whether a running session takes it at once was not tried. |
 | `/plan` | missing | missing | Ask for a plan in words. |
 | `/tasks, /bashes` | missing | missing | The strip and the tasks panel cover part of it. |
 | `/workflows` | missing | missing | Typed, it says it only works in a terminal. |

@@ -294,3 +294,16 @@ a.fact.pr:hover{background:var(--hover)}
 .dlg .btn.warn-tx{color:var(--warn)}
 .steps.rt-prompt{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--mut)}
 
+/* What only the terminal drew: one dialog with a tab for each. */
+.dlg.cc-dlg{width:640px;max-width:calc(100vw - 32px);height:min(640px,86vh)}
+.seg.cc-tabs{margin:4px 22px 2px;flex:none}
+.cc-bd{overflow-y:auto;flex:1;gap:12px}
+.cc-bd>*{flex:none}
+.cc-kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 18px;overflow-wrap:anywhere}
+.cc-box{border:1px solid var(--line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:7px;overflow-wrap:anywhere}
+.cc-rule{display:flex;align-items:center;gap:10px;font-size:13px}
+.cc-rule>.mono,.cc-name{flex:1;min-width:0;overflow-wrap:anywhere}
+.cc-name{display:flex;flex-direction:column}
+.cc-add{grid-column:2;justify-self:end}
+.cc-bd textarea{min-height:260px;font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+
