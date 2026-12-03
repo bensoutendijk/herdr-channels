@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.26.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.25.0...v2.26.0) (2026-12-03)
+
+### Features
+
+* The web app says when a session is waiting on its terminal, shows session recaps, and walks back through your messages with ↑ ([#121](https://github.com/bensoutendijk/herdr-channels/issues/121)) ([c3687c0](https://github.com/bensoutendijk/herdr-channels/commit/c3687c0bccb5bfc246c83a3c852118cdfe86e32d))
+
 ## [2.25.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.24.2...v2.25.0) (2026-12-03)
 
 ### Features
