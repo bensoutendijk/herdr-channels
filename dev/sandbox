@@ -170,8 +170,9 @@ async function down() {
     if (sha(copy) && sha(copy) !== s.authHash) console.log('note: the sandbox refreshed its copy of the Codex login. If `codex` stops working outside the sandbox, run `codex login` again.');
     rmSync(copy, { force: true });
   }
-  const loaded = spawnSync('launchctl', ['list', s.label], { encoding: 'utf8' }).status === 0;
-  if (loaded) spawnSync('launchctl', ['remove', s.label]);
+  for (const label of [s.label, `${s.label.replace(/\.tick$/, '')}.host`]) {
+    if (spawnSync('launchctl', ['list', label], { encoding: 'utf8' }).status === 0) spawnSync('launchctl', ['remove', label]);
+  }
   rmSync(SB, { recursive: true, force: true });
   console.log(existsSync(SB) ? `could not remove ${SB}` : `sandbox at ${SB} removed`);
 }

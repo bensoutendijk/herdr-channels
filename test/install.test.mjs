@@ -343,3 +343,59 @@ test('an install starts the restart of the chats behind it and doesn\'t wait for
   assert.equal(calls.length, 1);
   rmSync(store, { recursive: true, force: true });
 });
+
+test('the session host: an agent of its own, never replaced while a session is at work', async (t) => {
+  const { home } = setup(t);
+  const { installHost, hostLabel, plistPath, parse, installArgs, LABEL } = await import('../install.mjs');
+  assert.equal(hostLabel(LABEL), 'dev.herdr-channels.host');
+  assert.equal(hostLabel('dev.herdr-channels.sb.x'), 'dev.herdr-channels.sb.x.host');
+  const store = join(home, 'store');
+  const calls = [];
+  let loaded = false;
+  const run = (args) => {
+    calls.push(args[0]);
+    if (args[0] === 'print') return { status: loaded ? 0 : 1 };
+    if (args[0] === 'bootstrap') loaded = true;
+    if (args[0] === 'bootout') loaded = false;
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  let working = false;
+  const o = { label: 'dev.herdr-channels.test.abc', node: '/opt/node', store, wrapper: join(home, 'bin', 'channels'), home, path: '/opt:/usr/bin', platform: 'darwin', run, sdk: () => ({ ok: true }), busy: () => working, wait: () => {} };
+  const first = installHost(o);
+  assert.equal(first.plist, plistPath(home, 'dev.herdr-channels.test.abc.host'));
+  const plist = readFileSync(first.plist, 'utf8');
+  for (const s of ['<string>/opt/node</string>', `<string>--dir</string><string>${store}</string>`, `<string>--sidekick</string><string>${o.wrapper}</string>`, '<key>KeepAlive</key><true/>', '<key>PATH</key><string>/opt:/usr/bin</string>']) assert.ok(plist.includes(s), s);
+  assert.deepEqual(calls.splice(0), ['print', 'bootstrap']);
+  // Installed again with nothing to change: left running.
+  installHost(o);
+  assert.deepEqual(calls.splice(0), ['print']);
+  working = true;
+  assert.match(installHost({ ...o, path: '/elsewhere' }).state, /left running/);
+  assert.deepEqual(calls.splice(0), ['print']);
+  working = false;
+  installHost({ ...o, path: '/elsewhere' });
+  assert.deepEqual(calls.splice(0), ['print', 'bootout', 'bootstrap']);
+  // Without the SDK there is no host, and the install says why.
+  assert.match(installHost({ ...o, sdk: () => ({ ok: false, why: 'npm wasn\'t found' }) }).state, /not added \(npm wasn't found\)/);
+  assert.equal(installHost({ ...o, platform: 'linux' }).plist, null);
+  assert.deepEqual(installArgs(parse(['--no-host'], { HERDR_APP_HOME: '' }, home), 'channels').slice(-1), ['--no-host']);
+});
+
+test('the SDK is installed only when it isn\'t there at the version package.json names', async (t) => {
+  const { home } = setup(t);
+  const { installSdk } = await import('../install.mjs');
+  const clone = join(home, 'clone');
+  const sdk = join(clone, 'node_modules', '@anthropic-ai', 'claude-agent-sdk');
+  mkdirSync(sdk, { recursive: true });
+  writeFileSync(join(clone, 'package.json'), JSON.stringify({ dependencies: { '@anthropic-ai/claude-agent-sdk': '1.2.3' } }));
+  const bin = join(home, 'node-bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'npm'), '');
+  const calls = [];
+  const run = (cmd, args) => { calls.push(args.join(' ')); writeFileSync(join(sdk, 'package.json'), JSON.stringify({ version: '1.2.3' })); return { status: 0 }; };
+  assert.deepEqual(installSdk({ node: join(bin, 'node'), repo: clone, run }), { ok: true });
+  assert.deepEqual(installSdk({ node: join(bin, 'node'), repo: clone, run }), { ok: true });
+  assert.deepEqual(calls, ['ci --omit=optional --omit=dev --no-audit --no-fund']);
+  writeFileSync(join(sdk, 'package.json'), JSON.stringify({ version: '1.0.0' }));
+  assert.match(installSdk({ node: join(bin, 'node'), repo: clone, run: () => ({ status: 1, stderr: 'offline' }) }).why, /offline/);
+});

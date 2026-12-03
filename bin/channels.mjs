@@ -31,6 +31,9 @@
 //   channels listen <channel> [--once]        what the chat runs beside itself; by hand, for a look at what it would do
 //   channels pending <channel> [--hook]       events waiting for the chat's next message; --hook is the chat's own hook
 //   channels chat <channel> --bg [--json]     make sure the chat runs, in a herdr-core terminal; prints that terminal
+//   channels host [status] | move <channel> | release <channel> [--force]   the session host, which runs chats with
+//                                             no terminal; move one to it, or give it back to a terminal
+//   channels attend                           internal: what the session host runs beside itself for those chats
 //   channels routine list|add|edit|rm|run|on|off ...   prompts the chat gets on a schedule (see "routines" below)
 //   channels refresh [--auto] [--all] [--json]  restart idle chats on what is installed now (--all: every chat; see "updates" below)
 //   channels update [--check | --status] [--bg] [--json]   install the latest herdr-channels release; --check only looks,
@@ -93,6 +96,8 @@ import { checkRelease, CLONE, readInstall, releaseStatus, update as updateClone,
 import { cloudId, cloudUrl, listCloudSessions, probeAttach, sendToCloudSession, startCloudSession } from './cloud.mjs';
 import * as claude from './harness/claude.mjs';
 import { askClaude } from './slash.mjs';
+import * as hosted from './hosted.mjs';
+import { hostClient } from './host/client.mjs';
 import { alive, cleanEnv, clearedTo, exited, findTranscript, installedClaude, promptDraft, readJson, readLive, readTranscript, remoteOn, remoteUrl, renameJob } from './harness/claude.mjs';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from './harness/index.mjs';
 import { FEED_WAIT, feedApproved, feedServer, inboxDir, jobHasFeed, messageState, pushWaiting, queueMessage, sessionsWaiting, waitingFor } from './feed.mjs';
@@ -1922,7 +1927,7 @@ function everythingIntro(dir) {
   ].join('\n');
 }
 
-export function chatPrompt(dir, name, { projects = projectsDir(), harness = DEFAULT_HARNESS } = {}) {
+export function chatPrompt(dir, name, { projects = projectsDir(), harness = DEFAULT_HARNESS, hosted: byHost = false } = {}) {
   const path = descriptionPath(dir, name);
   const description = existsSync(path) ? readFileSync(path, 'utf8').trim() : '';
   const cx = harness === 'codex';
@@ -1953,7 +1958,7 @@ export function chatPrompt(dir, name, { projects = projectsDir(), harness = DEFA
     ...(codexOn() ? [codexPromptLine(dir, name)] : []),
     ...(remoteOn() ? ['- Remote Control is on: `channels link <session>` prints a task\'s claude.ai/code link.'] : []),
     '',
-    `Task events come from the channels listener, never the user: ${cx ? 'one-line notices (a message opening with "[task notice]")' : 'one-line notices (a <channel source="tasks"> event, or a message opening with "[task notice]")'}, and "[channels] Background from" context; \`channels read <session>\` has a task's full message. Acknowledge one in a line, more only when it bears on what the user is doing; relay a task's result in a line or two${cx ? ': the outcome, what changes for the user, anything they must do' : ''}.`,
+    `Task events come from the channels listener, never the user: ${cx || byHost ? 'one-line notices (a message opening with "[task notice]")' : 'one-line notices (a <channel source="tasks"> event, or a message opening with "[task notice]")'}, and "[channels] Background from" context; \`channels read <session>\` has a task's full message. Acknowledge one in a line, more only when it bears on what the user is doing; relay a task's result in a line or two${cx ? ': the outcome, what changes for the user, anything they must do' : ''}.`,
     '',
     'A task that "needs you" (a question, a hand-off, a permission prompt or approval): a question or hand-off the user already settled here, act on; the rest goes to the user. Several in one prompt: ask in turn, then send the answers together, numbered as the task numbered them. Pass the user\'s answer on as they said it, adding only what the task can\'t know, marked as yours; then say the task has it.',
     '',
@@ -2824,6 +2829,15 @@ export async function tick({ dir, deps, now = Date.now(), ensure = ensureChat })
     // through an earlier failure.
     for (const c of readStore(dir).channels) {
       if (c.archived_at || !c.queue.length) continue;
+      if (hosted.isHosted(c)) {
+        // `channels attend`, beside the session host, hands it the runs.
+        if (!(await hostClient(dir).running())) {
+          errors++;
+          tickLog(dir, `#${c.name}'s chat runs on the session host, which isn't running`);
+          updateStore(dir, (s) => { const ch = s.channels.find((x) => x.id === c.id); for (const e of ch?.queue ?? []) R.markWaiting(ch, e.id, 'the session host isn\'t running'); });
+        }
+        continue;
+      }
       try {
         const r = await ensure({ dir, deps, channel: c.name });
         if (r.started) tickLog(dir, `started #${c.name}'s chat in the background in ${r.address}`);
@@ -2907,6 +2921,10 @@ export async function deliverQueue({ dir, channel, deliver }) {
 async function runRoutine({ dir, deps, channel, name, by = null, now = Date.now(), ensure = ensureChat }) {
   const entry = updateStore(dir, (store) => R.runNow(channelOf(store, channel), name, { now, by, ...WORDS }));
   try {
+    if (hosted.isHosted(channelOf(readStore(dir), channel))) {
+      if (!(await hostClient(dir).running())) fail(hosted.NO_HOST);
+      return { hosted: true, run: entry.id };
+    }
     return { ...(await ensure({ dir, deps, channel })), run: entry.id };
   } catch (err) {
     updateStore(dir, (s) => { const ch = s.channels.find((x) => x.name === channel); if (ch) R.markWaiting(ch, entry.id, `the chat couldn't start: ${err.message}`); });
@@ -2945,12 +2963,15 @@ const shq = (s) => `'${`${s}`.replace(/'/g, `'\\''`)}'`;
 // and machine. An environment variable (CLAUDE_CODE_NO_FLICKER=0), a screen reader, managed settings or Claude Code's
 // own crash guard still win over it. Claude Code's built-in Concise output style (`outputStyle`): the chat answers
 // short, leading with the result, as its prompt asks too; tasks run with Proactive (bin/harness/claude.mjs, TASK_STYLE).
-export function chatSettings(dir, channelId, { remote = remoteOn() } = {}) {
+export function chatSettings(dir, channelId, { remote = remoteOn(), hosted: byHost = false } = {}) {
   const command = `CHANNELS_DIR=${shq(dir)} ${shq(process.execPath)} ${shq(fileURLToPath(import.meta.url))} pending ${shq(channelId)} --hook`;
   // What the chat itself waits on (a permission prompt, a question it asks) is held the way a task's is
   // (bin/prompts.mjs), so the web app can show and answer it. In a terminal the dialog shows as ever, and the first
   // answer wins.
   const hold = `CHANNELS_DIR=${shq(dir)} ${shq(process.execPath)} ${shq(fileURLToPath(import.meta.url))} prompt-hook`;
+  // Run by the session host there is no terminal to lay out, no dialog to hold beside it (the host is asked itself),
+  // and no Remote Control.
+  if (byHost) return { disableAgentView: true, promptSuggestionEnabled: false, outputStyle: CHAT_STYLE, hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command, timeout: 10 }] }] } };
   return { disableAgentView: true, promptSuggestionEnabled: false, tui: 'fullscreen', outputStyle: CHAT_STYLE, ...(remote ? { remoteControlAtStartup: true } : {}), hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command, timeout: 10 }] }], PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command: hold, timeout: P.HOOK_TIMEOUT_S }] }] } };
 }
 
@@ -2978,6 +2999,15 @@ export function chatHarnessOf(c) {
   const id = c?.harness?.chat || DEFAULT_HARNESS;
   if (!HARNESSES[id] || !harnessOn(HARNESSES[id])) return DEFAULT_HARNESS;
   return id;
+}
+
+// Puts the harness's own chat in place as the channel's chat, keeping the other harness's aside (`chat_was`).
+export function useChatHarness(c, want) {
+  if (!c.chat || (c.chat.harness || DEFAULT_HARNESS) === want) return;
+  c.chat_was = { ...(c.chat_was ?? {}), [c.chat.harness || DEFAULT_HARNESS]: c.chat };
+  c.chat = c.chat_was[want] ?? null;
+  delete c.chat_was[want];
+  if (!Object.keys(c.chat_was).length) delete c.chat_was;
 }
 
 // The environment a chat runs in, whatever its harness: the chat runs `channels` in its shell, so this command's
@@ -3027,16 +3057,11 @@ export function followChat({ dir, deps, name }) {
 // beside it for as long as it runs.
 async function chat({ dir, deps, name }) {
   try { followChat({ dir, deps, name }); } catch { /* no such channel yet, or nothing to follow: below says so */ }
-  const { id, recorded, channelId, harness } = updateStore(dir, (store) => {
+  const { id, recorded, channelId, harness, byHost } = updateStore(dir, (store) => {
     const c = channelOf(store, name);
     const want = chatHarnessOf(c);
-    if (c.chat && (c.chat.harness || DEFAULT_HARNESS) !== want) {
-      c.chat_was = { ...(c.chat_was ?? {}), [c.chat.harness || DEFAULT_HARNESS]: c.chat };
-      c.chat = c.chat_was[want] ?? null;
-      delete c.chat_was[want];
-      if (!Object.keys(c.chat_was).length) delete c.chat_was;
-    }
-    if (c.chat) return { id: c.chat.session_id, recorded: false, channelId: c.id, harness: want };
+    useChatHarness(c, want);
+    if (c.chat) return { id: c.chat.session_id, recorded: false, channelId: c.id, harness: want, byHost: hosted.isHosted(c) };
     if (want !== DEFAULT_HARNESS) return { id: null, recorded: false, channelId: c.id, harness: want };
     const fresh = randomUUID();
     c.chat = { machine: LOCAL, session_id: fresh, started_at: new Date().toISOString() };
@@ -3054,6 +3079,8 @@ async function chat({ dir, deps, name }) {
   // What it runs on, for a refresh to compare with what is installed later: the build install.mjs stamped, and
   // whether it runs in the restart loop (chatArgv), so that exiting with RESTART brings it back.
   const loop = process.env.CHANNELS_CHAT_LOOP === '1';
+  // The session host runs it: nothing is opened here.
+  if (byHost) return hosted.waitHosted({ dir, deps, channelId, name, loop });
   if (!existsSync(deps.projects)) mkdirSync(deps.projects, { recursive: true });
   const env = chatEnv(dir, deps, channelId);
   if (harness === 'codex') return codexChat({ dir, deps, name, channelId, threadId: id, terminal, loop, env });
@@ -3349,14 +3376,14 @@ async function codexChatState(info) {
   } catch { return null; } finally { try { c?.close(); } catch { /* gone */ } }
 }
 
-// Restarts one idle chat on what is installed now (see above). Answers { did: 'restarted' | 'waits' | 'failed', why }.
-async function restartChat({ dir, deps, chat: x, ensure, self = false }) {
-  if (!x.terminal) return { did: 'failed', why: 'it runs outside herdr' };
-  if (!x.claude_pid) return { did: 'waits', why: 'it is starting' };
+// Why a running terminal chat can't be stopped right now, as { why, draft }, or null when its turn is over and its
+// prompt is empty.
+export async function chatBusy({ deps, chat: x }) {
+  if (!x.claude_pid) return { why: 'it is starting' };
   const term = await deps.run(deps.hc, ['get', x.terminal, '--json'], { timeout: 15_000 });
   let busy = 'herdr-core can\'t see its terminal';
   try { const st = JSON.parse(term.out).status?.state ?? null; busy = st === 'working' || st === 'blocked' ? `its terminal is ${st}` : null; } catch { /* busy stays */ }
-  if (busy) return { did: 'waits', why: busy };
+  if (busy) return { why: busy };
   const codex = x.harness === 'codex';
   const draftOf = codex ? HARNESSES.codex.chatDraft : promptDraft;
   const prompt = async () => { const r = await deps.run(deps.hc, ['read', x.terminal], { timeout: 15_000 }); return r.code === 0 ? draftOf(r.out) : null; };
@@ -3370,16 +3397,26 @@ async function restartChat({ dir, deps, chat: x, ensure, self = false }) {
     await deps.run(deps.hc, ['keys', x.terminal, 'backspace'], { timeout: 30_000 });
     if (typed === 'x') draft = '';
   }
-  if (draft === null) return { did: 'waits', why: 'its prompt isn\'t on screen', draft: true };
-  if (draft) return { did: 'waits', why: 'a draft is typed in its prompt', draft: true };
+  if (draft === null) return { why: 'its prompt isn\'t on screen', draft: true };
+  if (draft) return { why: 'a draft is typed in its prompt', draft: true };
   // The agent's own word, read again the moment before: still idle, still the same process.
   if (codex) {
     const st = await codexChatState(x);
-    if (st !== 'idle' || !alive(x.claude_pid)) return { did: 'waits', why: `its Codex thread is ${st ?? 'unreachable'}` };
+    if (st !== 'idle' || !alive(x.claude_pid)) return { why: `its Codex thread is ${st ?? 'unreachable'}` };
   } else {
     const now = readLive(deps.home).get(x.session_id);
-    if (now?.pid !== x.claude_pid || now.status !== 'idle') return { did: 'waits', why: `its claude is ${now?.status ?? 'gone'}` };
+    if (now?.pid !== x.claude_pid || now.status !== 'idle') return { why: `its claude is ${now?.status ?? 'gone'}` };
   }
+  return null;
+}
+
+// Restarts one idle chat on what is installed now (see above). Answers { did: 'restarted' | 'waits' | 'failed', why }.
+async function restartChat({ dir, deps, chat: x, ensure, self = false }) {
+  if (!x.terminal) return { did: 'failed', why: 'it runs outside herdr' };
+  if (!x.claude_pid) return { did: 'waits', why: 'it is starting' };
+  const busy = await chatBusy({ deps, chat: x });
+  if (busy) return { did: 'waits', ...busy };
+  const codex = x.harness === 'codex';
   writeAtomic(restartFile(dir, x.id), `${JSON.stringify({ pid: x.pid, at: new Date().toISOString() })}\n`);
   try { process.kill(x.claude_pid, 'SIGTERM'); } catch (err) {
     rmSync(restartFile(dir, x.id), { force: true });
@@ -3552,7 +3589,7 @@ export function parseArgs(args) {
   const pos = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--json' || a === '--all' || a === '--once' || a === '--hook' || a === '--bg' || a === '--off' || a === '--on' || a === '--take' || a === '--open' || a === '--cloud' || a === '--auto' || a === '--check' || a === '--status' || a === '--empty' || a === '--none' || a === '--stop' || a === '--follow') opts[a.slice(2)] = true;
+    if (a === '--json' || a === '--all' || a === '--once' || a === '--hook' || a === '--bg' || a === '--off' || a === '--on' || a === '--take' || a === '--open' || a === '--cloud' || a === '--auto' || a === '--check' || a === '--status' || a === '--empty' || a === '--none' || a === '--stop' || a === '--follow' || a === '--force') opts[a.slice(2)] = true;
     else if (a === '--no-remote-control') opts.noRemoteControl = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (VALUED.has(a) || REPEATED.has(a) || (a.includes('=') && (VALUED.has(a.split('=')[0]) || REPEATED.has(a.split('=')[0])))) {
@@ -3571,7 +3608,7 @@ export function parseArgs(args) {
 
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | host [status|move <channel>|release <channel> [--force]] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
 
 async function routineCommand({ dir, deps, pos, opts }) {
@@ -3755,6 +3792,35 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
         return 0;
       }
       return await chat({ dir, deps, name: channelName(pos[0]) });
+    }
+    if (sub === 'attend') {
+      if (pos.length) fail('channels attend [--once]   (the session host runs this beside itself)');
+      return await hosted.attend({ dir, deps, once: Boolean(opts.once) });
+    }
+    if (sub === 'host') {
+      const [verb = 'status', raw, ...rest] = pos;
+      const usage = 'channels host [status] | move <channel> [--json] | release <channel> [--force] [--json]';
+      if (rest.length || !['status', 'move', 'release'].includes(verb) || (verb === 'status') !== (raw === undefined)) fail(usage);
+      if (verb === 'status') {
+        let st = null;
+        try { st = await hostClient(dir).status(); } catch { /* not running */ }
+        if (opts.json) { console.log(JSON.stringify(st ? { running: true, ...st } : { running: false })); return 0; }
+        if (!st) { console.log(hosted.NO_HOST); return 1; }
+        console.log([`The session host is running (pid ${st.pid}).`, ...st.sessions.map((x) => `  ${x.name}  ${x.failed ? 'failed' : x.state}${x.live ? '' : ', not open'}${x.waiting ? `, ${x.waiting} waiting` : ''}`)].join('\n'));
+        return 0;
+      }
+      const name = channelName(raw);
+      if (verb === 'move') {
+        if (name === EVERYTHING) ensureEverything(dir);
+        const r = await hosted.moveChat({ dir, deps, name });
+        console.log(opts.json ? JSON.stringify(r) : r.hosted ? `#${name}'s chat runs on the session host now: no terminal.` : r.why);
+        return r.hosted || opts.json ? 0 : 1;
+      }
+      const r = await hosted.releaseChat({ dir, deps, name, force: Boolean(opts.force) });
+      // Back in its terminal: the one waiting for it starts it, or a new one does.
+      if (r.released) { try { r.address = (await ensureChat({ dir, deps, channel: name })).address; } catch (err) { r.note = err.message; } }
+      console.log(opts.json ? JSON.stringify(r) : r.released ? `#${name}'s chat runs in a terminal again${r.address ? ` (${r.address})` : ''}.` : r.why);
+      return r.released || opts.json ? 0 : 1;
     }
     if (sub === 'routine' || sub === 'routines') return await routineCommand({ dir, deps, pos, opts });
     if (sub === 'refresh') {

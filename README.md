@@ -79,6 +79,7 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | `bin/codex-rpc.mjs` | [Codex tasks](#codex-tasks): every call to Codex's app-server (its background service), standalone |
 | `bin/cloud.mjs` | [Cloud tasks](#cloud-tasks): every call to Claude Code's private sessions API, standalone |
 | `bin/release.mjs` | [Versions and updates](#updating): the installed version, the check against GitHub Releases, `channels update` |
+| `bin/host/`, `bin/hosted.mjs` | [The session host](#the-session-host), and what moves a chat to it |
 | `bin/web.mjs`, `web/` | [The web app](#the-web-app): the server behind `channels web`, and the page it serves (plain JavaScript and CSS, no build step) |
 | `bin/slash.mjs` | The web app's `/` menu: asking Claude Code what a session can run, and typing a command into its terminal |
 | `bin/threads.mjs`, `bin/catalog.mjs` | [How the web app gets its data](#how-the-web-app-gets-its-data): conversations held open and read by what their transcripts gain, and the record of what every session published |
@@ -93,7 +94,7 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 - The [Herdr desktop app](https://herdr.dev/download) (Herdr.app, Apple silicon), opened at least
   once (this creates `~/.config/herdr-app` and installs `hc`, the herdr-core CLI). The separate
   `herdr` terminal app (TUI) can't load mods, so it isn't enough on its own.
-- Node.js 20 or later (`brew install node`)
+- Node.js 20 or later, with npm (`brew install node`)
 - [Claude Code](https://claude.com/claude-code), signed in
 - `python3` and `git`, both included with the Xcode Command Line Tools
 
@@ -187,7 +188,8 @@ on). Running the installer again updates a previous installation in place.
 | `--no-cloud` | | Turn cloud tasks off again |
 | `--codex` | on when `codex` is found | Let tasks run on OpenAI's Codex CLI as well as Claude Code (see [Codex tasks](#codex-tasks)) |
 | `--no-codex` | | Turn Codex tasks off again |
-| `--no-timer` | | Install without the routines timer |
+| `--no-timer` | | Install without the routines timer and the session host |
+| `--no-host` | | Install without [the session host](#the-session-host) |
 | `--no-switch` | | Install without selecting the layout |
 | `--dry-run` | | Show what would be installed without writing anything |
 | `--name <name>` | `channels` (or the next free name) | The mod and layout's name, to install beside another channels mod |
@@ -736,7 +738,12 @@ channels web --port 5000
 - **The chat is a conversation.** What you and the chat said shows as bubbles. The chat's work in
   between (commands, files read, edits) folds into one line, such as "Ran 2 commands, edited a file",
   that opens to the steps. While a turn runs you see what it is doing, and **Stop** interrupts it.
-  A message sent meanwhile is queued for the turn's end.
+- **A chat needs no terminal.** With the channels' own store on this Mac, a channel's chat is run by
+  the [session host](#the-session-host): its replies appear as they are written, a message sent while
+  it works is read mid-turn, and it comes back by itself after a crash or a restart of the Mac. When it
+  can't answer, a line above the message box says why, and what you typed stays in the box.
+
+  <img src="docs/web-host-notice.png" width="720" alt="The #cafe chat in the web app: a message asking for a door sign, the answer We now open at 7 a.m. on Saturdays, and above the message box the line: The session host isn't running on this computer, so this chat can't answer. Installing channels again (node install.mjs) starts it.">
 - **A task shows up where it happened.** When the chat starts a task, and each time a task reports,
   a label with the task's name and where it stands (Working, Needs you, New replies, Ready for
   review) sits in the chat at that point. The label follows the task: an old one shows today's state.
@@ -768,7 +775,7 @@ channels web --port 5000
   browser, which asks your leave at your first message.
 
   <img src="docs/web-pictures.png" width="720" alt="The #design chat in the web app: a message asking it to look at an image, the folded line Read a file with a thumbnail of the image under it, and a question above the message box, which parts of the screen should be tidied, with Sidebar and Task panel ticked in their boxes, Header not, the words Pick one or more, and a Send button.">
-- **When only the terminal can answer.** A dialog Claude Code draws only in a terminal (a sign-in, an
+- **When only the terminal can answer.** For a chat still in a terminal, and for tasks. A dialog Claude Code draws only in a terminal (a sign-in, an
   MCP server's question, a settings screen) is said above the message box, with **Close it** for a
   chat; words sent while one is open are held back, not typed into it.
 
@@ -993,6 +1000,33 @@ the message that was at the top of the screen, and what was typed is back in the
 
 Not in it yet: routines, notification rules, and harness
 controls. Use the Herdr layout or the command for those.
+
+### The session host
+
+The installer adds a second background service beside the routines timer, `<label>.host`, which runs
+channel chats through Claude Code's programmatic interface (the Agent SDK, installed with `npm ci` in
+this clone, using your own `claude` and its sign-in). It is a separate process from `channels web`, so
+closing or updating the web app doesn't stop a chat's turn.
+
+- **Moving a chat.** A chat moves to the host with your first message to it from the web app: same
+  conversation, same history, its terminal closed. One that is mid-turn or has words typed in its
+  prompt isn't moved yet: the message goes to its terminal and the page says why.
+- **One owner.** A chat the host runs is opened nowhere else: its terminal in Herdr only says where it
+  went. `channels host release <channel>` gives it back to a terminal.
+- **Nothing is lost.** A message is written down before it is handed over. If the host is killed or the
+  Mac restarts, each chat is brought back, checks what was already done and finishes its turn. An
+  update waits until no turn is running.
+- **Not there.** These chats don't show at claude.ai/code or in the Claude apps. Tasks, Codex chats and
+  chats of a store on another machine run in terminals as before.
+- **Permission mode.** The `permissions.defaultMode` your Claude Code settings name, otherwise auto.
+
+```
+channels host                      # whether it runs, and each chat it holds
+channels host move <channel>       # move a chat to it now
+channels host release <channel>    # give it back to a terminal (--force while it works)
+```
+
+`node install.mjs --no-host` installs without it. Its log is `host/host.log` in the store.
 
 ### The web app on a server
 
@@ -1500,6 +1534,9 @@ channels refresh [--auto] [--all] [--json]
 channels update [--check] [--bg] [--json]
 channels web [--port <n>] [--open]
 channels web --stop
+channels host [status]
+channels host move <channel>
+channels host release <channel> [--force]
 channels tick
 ```
 

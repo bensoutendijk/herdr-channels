@@ -1,0 +1,12 @@
+{
+  "name": "herdr-channels",
+  "private": true,
+  "description": "Channels for Claude Code. The one dependency is the Agent SDK, which the session host runs sessions with.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.335"
+  }
+}
