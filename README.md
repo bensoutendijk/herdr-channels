@@ -779,7 +779,7 @@ channels web --port 5000
   browser, which asks your leave at your first message.
 
   <img src="docs/web-pictures.png" width="720" alt="The #design chat in the web app: a message asking it to look at an image, the folded line Read a file with a thumbnail of the image under it, and a question above the message box, which parts of the screen should be tidied, with Sidebar and Task panel ticked in their boxes, Header not, the words Pick one or more, and a Send button.">
-- **When only the terminal can answer.** For a chat still in a terminal, and for tasks. A dialog Claude Code draws only in a terminal (a sign-in, an
+- **When only the terminal can answer.** For a chat or a task still in a terminal. A dialog Claude Code draws only in a terminal (a sign-in, an
   MCP server's question, a settings screen) is said above the message box, with **Close it** for a
   chat; words sent while one is open are held back, not typed into it.
 
@@ -798,7 +798,10 @@ channels web --port 5000
   it works in, its branch, and a link for each pull request its conversation names. A folded line of
   work opens to every step in full: a command and what it printed, an edit as the lines taken out and
   put in. The message box shows the model the task runs on, and **Stop** while it works, for a task
-  that runs in a terminal of its own. What you type there shows at once, as your own message.
+  the session host runs or one in a terminal of its own. What you type there shows at once, as your own
+  message, and a hosted task's reply grows as it is written.
+
+  <img src="docs/web-task-working.png" width="420" alt="A task named Autumn menu copy open in the web app, its header saying Working, with labels for the folder shop and the branch main. Your message asks for a note under each dish on what to pour with it; below it the reply is being written, Roasted Squash Soup finished and Apple and Sage Pork Chop part way through a sentence, then a Working line. The message box shows the model Haiku and a Stop button.">
 
   <img src="docs/web-task-steps.png" width="720" alt="A task named Cart total counts quantity open in the web app, Ready for review. Under its name, three labels: the folder shop, the branch fix-cart-qty, and a link shop #12. Below, a line Ran 2 commands, edited a file is open: Edited src/cart.js with a red line taken out and green lines put in, then Ran Run test after adding comment with the command node test.js and its output ok, then the commit command. The message box at the bottom shows Opus 5.5.">
 - **Files and pictures.** Paste a picture, drop files on the chat or a task, or pick them with the +
@@ -1021,7 +1024,8 @@ closing or updating the web app doesn't stop a turn.
   typed in its prompt or has a background command running waits until it is done. A message sent to
   one that is still waiting goes to its terminal, and the page says why.
 - **One owner.** A session the host runs is opened nowhere else: a chat's terminal in Herdr only says
-  where it went, and a task has none to open (read and message it in the web app). `channels host release <channel>` gives it back to a terminal.
+  where it went, and a task has none to open: clicking one in Herdr's tasks panel says to open it in the
+  web app. `channels host release <channel>` gives it back to a terminal.
 - **Nothing is lost.** A message is written down before it is handed over. If the host is killed or the
   Mac restarts, each chat and task is brought back, checks what was already done and finishes its turn. An
   update waits until no turn is running.

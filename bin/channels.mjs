@@ -779,12 +779,13 @@ async function start({ dir, deps, name, repo, title, model, mode = null, brief, 
   const label = cut(oneLine(title || brief || 'New session'), 60);
   // With the session host running here, a Claude Code task is its to run (bin/hosted.mjs): no job and no terminal.
   const client = hostClient(dir);
-  const onHost = h.id === DEFAULT_HARNESS && !claude.codeMode(extras) && (await hosted.takesTasks(client));
+  // An empty session is one someone is about to type into in Herdr's panel: that one gets a terminal, and moves later.
+  const onHost = h.id === DEFAULT_HARNESS && !empty && !claude.codeMode(extras) && (await hosted.takesTasks(client));
   let made;
   if (onHost) {
     const given = extras ?? {};
     const launch = { mode: mode ?? null, model: model ?? null, ...(given.env && Object.keys(given.env).length ? { env: given.env } : {}), ...(given.settings && Object.keys(given.settings).length ? { settings: given.settings } : {}), ...(given.args?.length ? { args: given.args.map(String) } : {}) };
-    const sessionId = await hosted.startTask({ dir, deps, channel: ch, folder: cwd, brief: empty ? null : brief, name: label, launch, client });
+    const sessionId = await hosted.startTask({ dir, deps, channel: ch, folder: cwd, brief, name: label, launch, client });
     made = { session_id: sessionId, job: null, launch, runs_on: 'host' };
   } else made = empty ? await h.startEmpty({ deps, dir, cwd, name: label, model, mode, launch: extras }) : await h.start({ deps, dir, cwd, brief, name: label, model, mode, launch: extras });
   const task = {

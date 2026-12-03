@@ -206,13 +206,13 @@ export function trusted(home, folder) {
 // is still draining, and a task it ran could ask something nobody would see.
 export const takesTasks = async (client) => { try { return (await client.status()).protocol >= 2; } catch { return false; } };
 
-// A new task, run by the host from the start. `brief` null: an empty session.
+// A new task, run by the host from the start.
 export async function startTask({ dir, deps, channel, folder, brief, name, launch, client = hostClient(dir) }) {
   if (!trusted(deps.home, folder)) throw new claude.HarnessError(`Claude Code didn't start a session in ${folder}: Workspace not trusted. Run \`claude\` in ${folder} once and accept the trust prompt, then retry.`);
   const task = { session_id: randomUUID(), folder, launch, name };
   await registerTask(client, { dir, deps, channel, task });
   // The brief is the user's side's first message to it.
-  if (brief != null) await client.send(task.session_id, { text: brief, from: 'person' });
+  await client.send(task.session_id, { text: brief, from: 'person' });
   return task.session_id;
 }
 
@@ -252,6 +252,11 @@ export async function moveTask({ dir, deps, channel, task: t, client = hostClien
     if (!t.terminal && running.kind === 'interactive') return { hosted: false, why: 'it is open in Claude Code somewhere else' };
     const st = claude.sessionState(deps.home, sid, { live: running, job });
     if (running.status !== 'idle' || st.background || ['working', 'waiting_on_user', 'waiting_on_job'].includes(st.state)) return { hosted: false, why: `it isn’t idle (${st.state})` };
+    // Someone typing in its terminal keeps it there until the words are gone.
+    if (t.terminal) {
+      const busy = await chatBusy({ deps, chat: { terminal: t.terminal, suggestions: true, session_id: sid, claude_pid: running.pid, harness: DEFAULT_HARNESS } });
+      if (busy) return { hosted: false, why: busy.why };
+    }
   }
   if (!findTranscript(deps.home, sid)) return { hosted: false, why: 'it has no transcript here' };
   const name = running?.nameSource === 'derived' ? t.name : job?.name || running?.name || t.name;

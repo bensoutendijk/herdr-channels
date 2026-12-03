@@ -510,6 +510,8 @@ const showTasks = ({ remember: keep = true } = {}) => {
 // Opens a task in the panel: a background session is attached to; one from before tasks were all
 // background sessions (a plain `claude`, no job) is resumed.
 async function openTask(task, where) {
+  // The session host runs it: a Claude Code opened on it here would be a second one writing the same session.
+  if (task.runs_on === "host") throw new Error("This task runs without a terminal. Open it in the web app: run channels web --open");
   if (isCloud(task)) return openCloud(task, where);
   if (isOther(task)) return openOther(task, where);
   if (task.terminal && has("task-terminal")) return openOwnTerminal(task, where);
