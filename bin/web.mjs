@@ -16,8 +16,10 @@ import { fileURLToPath } from 'node:url';
 import { findTranscript } from './harness/claude.mjs';
 
 import * as P from './prompts.mjs';
+import { ART_ID, artifactsIn, keepArtifacts, pageHtml, pagePolicy, publishOf, publishTracker } from './artifacts.mjs';
 export const WEB = { port: 4780, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'web');
+const MORE = { '.csv': 'text/csv; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.woff2': 'font/woff2', '.woff': 'font/woff', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm' };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 
 const textOf = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') : '');
@@ -38,7 +40,10 @@ export function stepOf(name, input = {}) {
     case 'Agent': case 'Task': return { kind: 'agent', verb: 'Asked a helper to', what: oneLine(input.description, 60) };
     case 'Workflow': return { kind: 'workflow', verb: 'Ran the workflow', what: oneLine(input.name || /name:\s*['"]([^'"]+)['"]/.exec(`${input.script ?? ''}`)?.[1] || 'workflow', 60) };
     case 'AskUserQuestion': return { kind: 'ask', verb: 'Asked', what: oneLine(input.questions?.map((q) => q.question).join(' '), 90) };
-    default: return { kind: 'tool', verb: 'Used', what: name.replace(/^mcp__/, '').replace(/__/g, ' · ') };
+    case 'Artifact': if ((input.action ?? 'publish') === 'publish' && !input.asset) return { kind: 'write', verb: 'Published', what: file(input.file_path) || oneLine(input.title, 60) || 'an artifact' };
+    // falls through
+    default: if (publishOf(name, input)) return { kind: 'write', verb: 'Published', what: oneLine(input.title, 60) || 'an artifact' };
+      return { kind: 'tool', verb: 'Used', what: name.replace(/^mcp__/, '').replace(/__/g, ' · ') };
   }
 }
 
@@ -128,6 +133,8 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 //   { t: 'relay', id, at, via, text }          the person's words, passed on to a task by a chat or the panel
 //   { t: 'asked', id, at, questions }          a question the session put with its question tool
 //   { t: 'stopped', id, at }                   the person stopped the turn here
+//   { t: 'artifact', id, at, art, url, title, n, page, call }   a page it published to claude.ai (bin/artifacts.mjs):
+//                                              once for each artifact, where it was last published, `n` times so far
 // and `working`: whether a turn is under way (something was said to it after its last turn ended).
 // The tools a session keeps its own list of things to do with: the list is drawn as a list, never as steps.
 const TODO_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
@@ -193,6 +200,8 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
   let cwd = null;
   let branch = null;
   const prs = new Map();
+  const tracker = publishTracker();
+  const arts = []; // every publish, with what it sent, for the server to keep a copy from
   const seePrs = (s) => { for (const m of `${s ?? ''}`.matchAll(PR)) { prs.delete(m[0]); prs.set(m[0], { url: m[0], repo: m[1], number: Number(m[2]) }); } };
   const push = (it) => {
     steps = null;
@@ -254,6 +263,16 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
           const said = textOf(b.content) || (typeof b.content === 'string' ? b.content : '');
           const m = STARTED.exec(said.trim());
           if (m) push({ t: 'started', id: `${id}-s`, at, ref: m[1], channel: m[2] });
+          const pub = tracker.result(b, r, { at, cwd });
+          if (pub) {
+            arts.push(pub);
+            const was = items.findIndex((i) => i.t === 'artifact' && i.art === pub.id);
+            const old = was < 0 ? null : items.splice(was, 1)[0];
+            // The work either side of where its card was is one run of work again.
+            const [a, b] = old ? [items[was - 1], items[was]] : [];
+            if (a?.t === 'steps' && b?.t === 'steps') { a.steps.push(...b.steps); a.line = stepsLine(a.steps); items.splice(was, 1); }
+            push({ t: 'artifact', id: `${id}-p`, at, art: pub.id, url: pub.url, title: pub.title ?? old?.title ?? '', n: (old?.n ?? 0) + 1, page: pub.page, call: pub.call });
+          }
           const step = calls.get(b.tool_use_id);
           if (step && b.is_error) step.failed = true;
           if (step?.kind === 'command') seePrs(said);
@@ -277,6 +296,7 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
           push({ t: 'asked', id: `${id}-${i}`, at, questions: b.input.questions.map((q) => ({ question: q.question, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: o.label, description: o.description ?? '' })) })) });
           continue;
         }
+        tracker.use(b);
         inputs.set(b.id, b);
         if (TODO_TOOLS.has(b.name)) { todoUse(b); continue; }
         const step = stepOf(b.name, b.input ?? {});
@@ -297,7 +317,7 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
   const more = items.length > keep;
   // A helper the turn was waiting for ended with the turn, whatever else is recorded.
   if (!working) for (const j of jobs.values()) if (j.fg && j.state === 'running') j.state = 'stopped';
-  return { title, model, working, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: [...jobs.values()].sort((a, b) => a.seq - b.seq).slice(-80), items: more ? items.slice(-keep) : items };
+  return { title, model, working, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: [...jobs.values()].sort((a, b) => a.seq - b.seq).slice(-80), items: more ? items.slice(-keep) : items, arts };
 }
 
 // ---------- what runs beside a conversation, as it is right now ----------
@@ -374,10 +394,12 @@ export function jobsLive(file, thread, open = null) {
 
 // A request this server answers: one addressed to this computer by name, and, when a page sent it, by a page this
 // server served. Anything else is another site reaching in through the browser.
-export function allowed(req, port) {
+export function allowed(req, port, { framed = false } = {}) {
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
   if (!hosts.has(`${req.headers.host ?? ''}`.toLowerCase())) return false;
   const origin = req.headers.origin;
+  // An artifact's page runs in a frame with an origin of its own ("null"), and may read the files beside it.
+  if (framed) return req.method === 'GET';
   if (origin == null) return req.method === 'GET';
   try { return hosts.has(new URL(origin).host.toLowerCase()); } catch { return false; }
 }
@@ -443,6 +465,72 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   const lines = new Map(); // a chat's address → the last thing being typed into it, so messages land in order
 
   const uploads = dir ? join(dir, 'uploads') : null;
+  const artDir = dir ? join(dir, 'artifacts') : null;
+  // A conversation's items with its artifacts as the store has them: whether there is a copy to draw, and its title.
+  const withArts = (data) => {
+    const pubs = data.arts ?? [];
+    delete data.arts;
+    if (!pubs.length) return data;
+    const now = keepArtifacts(artDir, pubs);
+    for (const it of data.items) {
+      if (it.t !== 'artifact') continue;
+      const m = now.get(it.art);
+      Object.assign(it, { page: Boolean(m?.page), title: m?.title || it.title || 'Untitled page', v: m?.v ?? null, behind: Boolean(m?.behind) });
+    }
+    return data;
+  };
+  const scans = new Map(); // a transcript → { sig, pubs }: its publishes, read again only when it has grown
+  const found = new Map(); // a session → its transcript, once found
+  const publishesOf = (session) => {
+    let file = found.get(session);
+    if (!file || !existsSync(file)) { file = findTranscript(home, session); if (file) found.set(session, file); }
+    if (!file) return [];
+    const st = statSync(file);
+    const sig = `${st.size}:${st.mtimeMs}`;
+    const had = scans.get(file);
+    if (had?.sig === sig) return had.pubs;
+    const pubs = artifactsIn(readFileSync(file, 'utf8'));
+    scans.set(file, { sig, pubs });
+    return pubs;
+  };
+  // A channel's artifacts, newest first: each once, with the chat or task that last published it.
+  async function artifactsOf(name) {
+    const data = JSON.parse(listText ?? await list());
+    const ch = (data.channels ?? []).find((c) => c.name === name);
+    if (!ch) return [];
+    const from = new Map();
+    const all = [];
+    const see = (session, who) => {
+      if (!session || !SESSION.test(session)) return;
+      for (const p of publishesOf(session)) {
+        all.push(p);
+        const was = from.get(p.id);
+        if (!was || Date.parse(p.at ?? 0) >= Date.parse(was.at ?? 0)) from.set(p.id, { at: p.at, who, n: (was?.n ?? 0) + 1 }); else was.n += 1;
+      }
+    };
+    for (const c of ch.everything ? data.channels ?? [] : [ch]) {
+      if (c === ch || !c.everything) see(c.chat?.session_id, { kind: 'chat', channel: c.name });
+      if (!c.everything) for (const t of c.tasks ?? []) if (t.machine === data.machine && !t.superseded_by) see(t.session_id, { kind: 'task', channel: c.name, ref: t.id ?? `${t.machine}/${t.session_id}`, name: t.name || 'Task' });
+    }
+    const now = keepArtifacts(artDir, all);
+    return [...from].map(([id, f]) => { const m = now.get(id); return { art: id, url: m.url, title: m.title || 'Untitled page', page: Boolean(m.page), behind: Boolean(m.behind), v: m.v ?? null, at: f.at, n: f.n, from: f.who }; }).sort((a, b) => Date.parse(b.at ?? 0) - Date.parse(a.at ?? 0)).slice(0, 60);
+  }
+  // One file of an artifact's copy, for the frame that shows it. The page itself goes out whole and dark, under
+  // a policy that lets it run and load only what claude.ai lets it.
+  function artifact(req, res, url) {
+    const m = /^\/artifact\/([^/]+)(\/.*)?$/.exec(url.pathname);
+    const id = m?.[1] ?? '';
+    if (!artDir || !ART_ID.test(id)) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
+    if (!m[2]) { res.writeHead(302, { location: `/artifact/${id}/${url.search}` }); return res.end(); }
+    const home = join(artDir, id);
+    const rel = normalize(decodeURIComponent(m[2])).replace(/^\/+/, '') || 'index.html';
+    const path = join(home, rel);
+    if (!path.startsWith(`${home}/`) || rel === 'meta.json' || !existsSync(path) || !statSync(path).isFile()) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
+    const self = `http://${req.headers.host}/artifact/${id}/`;
+    const ext = extname(path).toLowerCase();
+    res.writeHead(200, { 'content-type': TYPES[ext] ?? MORE[ext] ?? 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': pagePolicy(self), 'access-control-allow-origin': '*', 'referrer-policy': 'no-referrer' });
+    return res.end(rel === 'index.html' ? pageHtml(readFileSync(path, 'utf8')) : readFileSync(path));
+  }
   // Old attachments go: a conversation that long ago has been read.
   const prune = () => {
     try { for (const f of readdirSync(uploads)) { const p = join(uploads, f); if (Date.now() - statSync(p).mtimeMs > WEB.uploadDays * 86_400_000) rmSync(p, { force: true }); } } catch { /* none yet */ }
@@ -481,7 +569,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const file = findTranscript(home, session);
     if (!file) return { file: null, sig: 'none', data: { session, missing: true, items: [], working: false, title: '', model: null, more: false } };
     const st = statSync(file);
-    return { file, sig: `${st.size}:${st.mtimeMs}`, read: () => ({ session, ...parseThread(readFileSync(file, 'utf8')) }) };
+    return { file, sig: `${st.size}:${st.mtimeMs}`, read: () => withArts({ session, ...parseThread(readFileSync(file, 'utf8')) }) };
   }
   function lookThreads() {
     for (const c of clients) {
@@ -568,6 +656,11 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (!REF.test(ref)) return send(res, 400, { error: 'No such task.' });
       const r = await run(['read', ref, '--json']);
       return r.code === 0 ? send(res, 200, r.out.trim()) : send(res, 502, { error: oneLine(r.err || r.out, 300) });
+    }
+    if (req.method === 'GET' && path === 'artifacts') {
+      const channel = url.searchParams.get('channel') ?? '';
+      if (!NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
+      return send(res, 200, { channel, artifacts: await artifactsOf(channel) });
     }
     if (req.method === 'GET' && path === 'describe') {
       const channel = url.searchParams.get('channel') ?? '';
@@ -678,8 +771,10 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
 
   return createServer(async (req, res) => {
     try {
-      if (!allowed(req, port)) return send(res, 403, { error: 'This page only answers this computer.' });
       const url = new URL(req.url, `http://127.0.0.1:${port}`);
+      const framed = url.pathname.startsWith('/artifact/');
+      if (!allowed(req, port, { framed })) return send(res, 403, { error: 'This page only answers this computer.' });
+      if (framed) return artifact(req, res, url);
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
       if (req.method !== 'GET') return send(res, 405, 'No', 'text/plain');
       return file(res, url);
