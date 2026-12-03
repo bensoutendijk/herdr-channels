@@ -31,7 +31,7 @@
 //   channels listen <channel> [--once]        what the chat runs beside itself; by hand, for a look at what it would do
 //   channels pending <channel> [--hook]       events waiting for the chat's next message; --hook is the chat's own hook
 //   channels chat <channel> --bg [--json]     make sure the chat runs, in a herdr-core terminal; prints that terminal
-//   channels host [status] | move <channel> | release <channel> [--force]   the session host, which runs chats with
+//   channels host [status] | move <channel> | release <channel> [--force]   the session host, which runs chats and tasks with
 //                                             no terminal; move one to it, or give it back to a terminal
 //   channels attend                           internal: what the session host runs beside itself for those chats
 //   channels routine list|add|edit|rm|run|on|off ...   prompts the chat gets on a schedule (see "routines" below)
@@ -98,6 +98,7 @@ import * as claude from './harness/claude.mjs';
 import { askClaude } from './slash.mjs';
 import * as hosted from './hosted.mjs';
 import { hostClient } from './host/client.mjs';
+import { readJournal } from './host/store.mjs';
 import { alive, cleanEnv, clearedTo, exited, findTranscript, installedClaude, promptDraft, readJson, readLive, readTranscript, remoteOn, remoteUrl, renameJob } from './harness/claude.mjs';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from './harness/index.mjs';
 import { FEED_WAIT, feedApproved, feedServer, inboxDir, jobHasFeed, messageState, pushWaiting, queueMessage, sessionsWaiting, waitingFor } from './feed.mjs';
@@ -495,6 +496,8 @@ function taskRow(t, sessionId, name, remote = null) {
     // A Claude Code task that runs in a hidden terminal of its own: that terminal's name (`channels terminal` starts it
     // again when it has stopped). The panel shows that terminal.
     terminal: t.terminal ?? null,
+    // Set when the session host runs it (bin/hosted.mjs).
+    ...(t.runs_on ? { runs_on: t.runs_on } : {}),
     remote_url: remote,
   };
 }
@@ -535,7 +538,7 @@ export function listChannels({ dir, home = homedir(), all = false, only = null, 
   const store = readStore(dir);
   if (only) channelOf(store, only, { archived: true });
   const scans = new Map(given ?? []);
-  scans.set(claude.id, claude.scan({ deps: { home } }));
+  scans.set(claude.id, claude.scan({ deps: { home, hosted: () => readJournal(dir).sessions } }));
   const cache = readCloudCache(dir);
   const position = new Map(store.channels.filter((c) => !c.archived_at && !c.everything).map((c, i) => [c, i + 1]));
   return {
@@ -774,11 +777,22 @@ async function start({ dir, deps, name, repo, title, model, mode = null, brief, 
   const cwd = repo ? join(deps.projects, repo) : deps.projects;
   if (!existsSync(cwd)) fail(`The projects folder ${cwd} doesn't exist. Make it, or set CHANNELS_PROJECTS.`);
   const label = cut(oneLine(title || brief || 'New session'), 60);
-  const made = empty ? await h.startEmpty({ deps, dir, cwd, name: label, model, mode, launch: extras }) : await h.start({ deps, dir, cwd, brief, name: label, model, mode, launch: extras });
+  // With the session host running here, a Claude Code task is its to run (bin/hosted.mjs): no job and no terminal.
+  const client = hostClient(dir);
+  // An empty session is one someone is about to type into in Herdr's panel: that one gets a terminal, and moves later.
+  const onHost = h.id === DEFAULT_HARNESS && !empty && !claude.codeMode(extras) && (await hosted.takesTasks(client));
+  let made;
+  if (onHost) {
+    const given = extras ?? {};
+    const launch = { mode: mode ?? null, model: model ?? null, ...(given.env && Object.keys(given.env).length ? { env: given.env } : {}), ...(given.settings && Object.keys(given.settings).length ? { settings: given.settings } : {}), ...(given.args?.length ? { args: given.args.map(String) } : {}) };
+    const sessionId = await hosted.startTask({ dir, deps, channel: ch, folder: cwd, brief, name: label, launch, client });
+    made = { session_id: sessionId, job: null, launch, runs_on: 'host' };
+  } else made = empty ? await h.startEmpty({ deps, dir, cwd, name: label, model, mode, launch: extras }) : await h.start({ deps, dir, cwd, brief, name: label, model, mode, launch: extras });
   const task = {
     machine: LOCAL, session_id: made.session_id, job: made.job, ...(h.id === DEFAULT_HARNESS ? {} : { harness: h.id, [h.id]: made[h.id] ?? null }),
     // A Claude Code task in a hidden terminal of its own (bin/harness/claude-terminal.mjs): the terminal's name.
     ...(made.terminal ? { terminal: made.terminal } : {}),
+    ...(made.runs_on ? { runs_on: made.runs_on } : {}),
     // How it was started (permission mode, model, and any --env, --settings and --claude-arg), so every resume, copy
     // and refresh starts it the same way.
     ...(made.launch ? { launch: made.launch } : {}),
@@ -1077,10 +1091,11 @@ async function renameTask({ dir, deps, ref, name }) {
   const kept = [];
   for (const x of targets) {
     const h = x.task ? harnessOf(x.task) : claude;
-    const held = h && h.id !== DEFAULT_HARNESS ? harnessOn(h) && capsOf(x.task).rename && (await h.rename({ deps, task: x.task, name })) : Boolean(x.job && (await renameJob(deps, x.job, name)));
+    // One the host runs takes the name with its next spec.
+    const held = hosted.isHostedTask(x.task) ? true : h && h.id !== DEFAULT_HARNESS ? harnessOn(h) && capsOf(x.task).rename && (await h.rename({ deps, task: x.task, name })) : Boolean(x.job && (await renameJob(deps, x.job, name)));
     (held ? renamed : kept).push(x);
   }
-  const lagging = await laggingNames(deps, renamed.filter((x) => !x.task || harnessId(x.task) === DEFAULT_HARNESS), name);
+  const lagging = await laggingNames(deps, renamed.filter((x) => !x.task || (harnessId(x.task) === DEFAULT_HARNESS && !hosted.isHostedTask(x.task))), name);
   const inClaude = new Set(renamed.map((x) => x.ref));
   if (hit) {
     updateStore(dir, (s) => {
@@ -1095,7 +1110,11 @@ async function renameTask({ dir, deps, ref, name }) {
       for (const e of c.inbox ?? []) if (refs.has(e.task)) e.name = name;
     });
   }
-  return { channel: hit?.c.name ?? null, ref: hit ? taskRef(hit.t) : targets[0].ref, name, renamed: renamed.map((x) => x.ref), kept: kept.map((x) => x.ref), lagging, harness: hit ? harnessId(hit.t) : DEFAULT_HARNESS };
+  // The host takes the new name with the session's next spec: now when it is idle, else when it next is.
+  if (hit && hosted.isHostedTask(hit.t)) {
+    try { await hosted.renameTask({ dir, deps, channel: hit.c, task: { ...hit.t, name } }); } catch { /* with its next message */ }
+  }
+  return { hosted: Boolean(hit && hosted.isHostedTask(hit.t)), channel: hit?.c.name ?? null, ref: hit ? taskRef(hit.t) : targets[0].ref, name, renamed: renamed.map((x) => x.ref), kept: kept.map((x) => x.ref), lagging, harness: hit ? harnessId(hit.t) : DEFAULT_HARNESS };
 }
 
 // The Claude Code sessions renamed in their job whose running process still shows another name, as `claude agents`
@@ -1335,7 +1354,7 @@ async function read({ dir, deps, ref, limit }) {
   if (off) out.summary.not_on_claude_ai = off;
   // The prompt its hook holds, which the chat can answer (bin/prompts.mjs).
   if (!other && out.summary.state === 'waiting_on_user') {
-    const open = P.promptOf(dir, out.summary.id);
+    const open = promptFor(dir, out.summary.id);
     out.summary.prompt = open ? { kind: open.kind, tool: open.tool, lines: P.promptLines(open), ...(P.planOf(open) === null ? {} : { plan: P.planOf(open) }), ...(open.kind === 'question' ? { questions: open.input.questions.map((q) => ({ question: `${q.question ?? ''}`, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: `${o.label ?? ''}`, description: `${o.description ?? ''}` })) })) } : {}) } : null;
   }
   return out;
@@ -1657,15 +1676,18 @@ async function deliver({ dir, deps, sessionId = null, budgetMs = DELIVER.budgetM
 // `from`, so the line names nobody.
 export const relayLine = (via, text) => `${via} — ${text}`;
 
+// What a session asks: the session host's request for one it runs, else its prompt hook's.
+const promptFor = (dir, sessionId) => hosted.hostedPrompt(dir, sessionId) ?? P.promptOf(dir, sessionId);
+
 // A message to a session. A Claude Code task in a channel gets it only through its channel (the feed), as one line
 // in its view, never as a prompt, and always: it is queued in the task's inbox, and handed over now when the task
 // can take it (running, or stopped and started again for it; one without the channel is moved onto it first), or by
 // `channels deliver` as soon as it can (see deliverWaiting). Only a task that can never get the channel on this Mac
 // is refused. A session in no channel is woken with the message (the harness's send: stopped, then resumed with it;
 // typed into its view while background work it started runs; a copy Claude Code starts instead is reported).
-async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
+async function send({ dir, deps, ref, text, wake = null, by = 'chat', asTyped = false }) {
   if (!text.trim()) fail('A message needs some text.');
-  text = plainWords(text);
+  if (!asTyped) text = plainWords(text);
   const target = parseSessionRef(ref, await othersFor(deps, dir, ref));
   if (target.remote) {
     if (wake) fail(`--wake-on is for a task on ${LOCAL}: ${target.machine}/${target.id} is on ${target.machine}.`);
@@ -1681,7 +1703,8 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   const body = `${viaLine(channel, by)}${text}`;
   // A question or permission prompt it shows, through its prompt hook: the user's words answer it, and the task goes
   // on with the same turn.
-  const open = f.st.state === 'waiting_on_user' ? P.promptOf(dir, s.session_id) : null;
+  if (asTyped && !hosted.isHostedTask(filed?.task)) fail('--as-typed is for a task the session host runs.');
+  const open = !asTyped && f.st.state === 'waiting_on_user' ? promptFor(dir, s.session_id) : null;
   if (open) return answerPrompt({ dir, ref: `${LOCAL}/${s.session_id}`, record: open, said: text, by });
   const asked = chatAsked(by === 'user' ? 'panel' : 'send', text);
   // A task gets the message only as a channel event, one line in its view, never as a prompt, and it is never
@@ -1693,7 +1716,12 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
   const via = `${channel ? `#${channel}` : 'a channel'} ${by === 'user' ? 'panel' : 'chat'}`;
   const ref0 = `${LOCAL}/${s.session_id}`;
   let sent;
-  if (filed) {
+  if (filed && hosted.isHostedTask(filed.task)) {
+    // The host holds the message until the session takes it: nothing to queue or move here.
+    const channelRow = channelOf(readStore(dir), filed.channel);
+    try { await hosted.sendTask({ dir, deps, channel: channelRow, task: filed.task, text: asTyped ? text.trim() : relayLine(via, text) }); } catch (err) { fail(`${ref0} didn't get the message: ${err.message}. Nothing was sent.`); }
+    sent = { delivered_as: 'channel_event', job: null };
+  } else if (filed) {
     const cant = cantReach({ deps, filed, job });
     if (cant) fail(`${ref0} can't get the message through its channel: ${cant}. Nothing was sent.`);
     const id = queueMessage({ store: dir, sessionId: s.session_id, content: relayLine(via, text), meta: { from: 'user', via } });
@@ -1745,6 +1773,8 @@ async function send({ dir, deps, ref, text, wake = null, by = 'chat' }) {
 async function taskTerminal({ dir, deps, ref }) {
   const { machine, id } = parseSessionRef(ref);
   const hit = machine === LOCAL ? terminalTaskOf(dir, id) : null;
+  const filed = !hit && machine === LOCAL ? readStore(dir).channels.flatMap((c) => c.tasks).find((t) => t.session_id?.startsWith(id)) : null;
+  if (hosted.isHostedTask(filed)) fail(`${ref} runs without a terminal: it is read and messaged in the web app (channels web).`);
   if (!hit) fail(`${ref} isn't a Claude Code task that runs in a terminal of its own.`);
   const t = await claude.wakeTerminal({ deps, dir, task: hit.task });
   return { terminal: t.terminal, address: t.address, started: !t.already };
@@ -1787,7 +1817,7 @@ async function answerPrompt({ dir, ref, record, said = '', decision = null, by =
       ? fail(`${ref} asks a question, not for a permission: send the user's answer with \`channels send ${ref} -\`.`)
       : record.kind === 'question' ? { decision: 'answer', answers: P.answersFrom(record, said.trim()) } : { decision: 'allow' };
   let result;
-  try { result = await P.deliverAnswer(dir, record, answer); } catch (err) { fail(err.message); }
+  try { result = record.host ? await hosted.answerPrompt({ dir, record, answer }) : await P.deliverAnswer(dir, record, answer); } catch (err) { fail(err.message); }
   if (result === 'answered_elsewhere') fail(`${ref}'s prompt was answered in its view before this reached it. Nothing was sent; read it to see where it stands.`);
   if (result !== 'applied') fail(`${ref} didn't take the answer (${result}). Read it to see whether its prompt is still open.`);
   dropWaiting(dir, ref);
@@ -1807,7 +1837,7 @@ async function approve({ dir, deps, ref, decision, said = '' }) {
     const r = parseSessionRef(ref);
     if (r.machine === CLOUD_MACHINE) fail(`${ref} is a cloud task: its prompts are answered on claude.ai (\`channels link ${ref} --open\`).`);
     const facts = await sessionFacts(deps, ref);
-    const open = facts.st.state === 'waiting_on_user' ? P.promptOf(dir, facts.s.session_id) : null;
+    const open = facts.st.state === 'waiting_on_user' ? promptFor(dir, facts.s.session_id) : null;
     if (!open) fail(facts.st.state === 'waiting_on_user'
       ? `${ref} shows a prompt that can't be answered from here (it was started before channels could, or isn't a channels task): the user answers it in its view in the panel.`
       : `${ref} isn't waiting on a prompt (${facts.st.state}: ${facts.st.doing}).`);
@@ -2117,7 +2147,7 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     const used = d.who !== 'user' && (now.kind === 'done' || !prompt);
     // Its one line for the panel, whether or not the chat is told: what it asks, or how its turn ended.
     if (!repeat) {
-      const held = now.kind !== 'done' && prompt && !now.approval ? P.promptOf(dir, now.sid) : null;
+      const held = now.kind !== 'done' && prompt && !now.approval ? promptFor(dir, now.sid) : null;
       recordSaid(dir, channelId, t, { ...saidOf({ kind: now.kind, prompt, waiting: held ? P.promptLine(held) : waiting, needs: now.needs, last: now.last, result: now.result, failed }), at });
     }
     if (now.kind === 'done') {
@@ -2134,7 +2164,7 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     // chat nothing.
     if ((!prompt || d.do === 'wake') && !repeat) {
       const state = !prompt ? 'question' : now.approval ? HARNESSES[now.harness].approvalState?.(now.approval) ?? 'prompt' : /^answer\b/i.test(waiting ?? '') ? 'question' : 'prompt';
-      const held = prompt && !now.approval ? P.promptOf(dir, now.sid) : null;
+      const held = prompt && !now.approval ? promptFor(dir, now.sid) : null;
       const text = prompt
         ? promptNoticeText({ ref, name, waiting: held ? P.promptLine(held) : waiting, why: reg?.why })
         : needsNoticeText({ ref, name, needs: now.needs, last: now.last, result: now.result, detail: now.detail, why: reg?.why });
@@ -3277,7 +3307,7 @@ async function taskStatus({ dir, deps, version, allAt = NaN, only = null, sessio
   for (const c of readStore(dir).channels) {
     if (c.archived_at || (only && c.id !== only)) continue;
     for (const t of c.tasks) {
-      if (t.machine !== LOCAL || harnessId(t) !== DEFAULT_HARNESS || isCloud(t) || !t.session_id || t.superseded_by) continue;
+      if (t.machine !== LOCAL || harnessId(t) !== DEFAULT_HARNESS || isCloud(t) || !t.session_id || t.superseded_by || hosted.isHostedTask(t)) continue;
       if (sessionId ? t.session_id !== sessionId : t.dismissed_at) continue;
       const l = live.get(t.session_id);
       // Not running, or held only by someone's own Claude Code (it isn't the task's process to restart).
@@ -3590,6 +3620,7 @@ export function parseArgs(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--json' || a === '--all' || a === '--once' || a === '--hook' || a === '--bg' || a === '--off' || a === '--on' || a === '--take' || a === '--open' || a === '--cloud' || a === '--auto' || a === '--check' || a === '--status' || a === '--empty' || a === '--none' || a === '--stop' || a === '--follow' || a === '--force') opts[a.slice(2)] = true;
+    else if (a === '--as-typed') opts.asTyped = true;
     else if (a === '--no-remote-control') opts.noRemoteControl = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (VALUED.has(a) || REPEATED.has(a) || (a.includes('=') && (VALUED.has(a.split('=')[0]) || REPEATED.has(a.split('=')[0])))) {
@@ -3729,7 +3760,9 @@ function printList(out, all) {
   }
 }
 
-export async function channels(args, { deps = defaultDeps(), dir = channelsDir(deps.home) } = {}) {
+export async function channels(args, { deps: base = defaultDeps(), dir = channelsDir(base.home) } = {}) {
+  // What the session host says of each session it runs, for whoever looks at a task (bin/harness/claude.mjs).
+  const deps = { ...base, hosted: base.hosted ?? (() => readJournal(dir).sessions) };
   const [sub = 'list', ...rest] = args[0]?.startsWith('--') ? ['list', ...args] : args;
   try {
     const { opts, pos } = parseArgs(rest);
@@ -3989,7 +4022,7 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       const text = pos.length === 2 && pos[1] === '-' ? readStdin() : pos.slice(1).join(' ');
       const wake = opts.wakeOn == null ? null : wakeOn(opts.wakeOn);
       if (opts.by != null && opts.by !== 'chat' && opts.by !== 'user') fail('--by is chat (the default: the chat sent it, and hears how the turn ends) or user (the user sent it from the panel).');
-      const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat' });
+      const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped) });
       if (opts.json) console.log(JSON.stringify(r));
       else console.log(r.delivered_as === 'copy_started' ? r.note : `${r.delivered_as === 'queued' ? 'Queued for' : 'Sent to'} ${r.machine}/${r.id}. ${r.note}`);
       return 0;
@@ -4078,7 +4111,8 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
         return 0;
       }
       const lines = [];
-      if (r.renamed.length) lines.push(`Renamed ${r.ref}${where} to "${r.name}" in Claude Code${r.renamed.length > 1 ? `, with its ${r.renamed.length - 1} ${r.renamed.length === 2 ? 'copy' : 'copies'}` : ''}${r.lagging.length ? ' (in its job\'s record)' : ''}: ${agentsShow(r.lagging, r.name)}`);
+      if (r.hosted) lines.push(`Renamed ${r.ref}${where} to "${r.name}".`);
+      else if (r.renamed.length) lines.push(`Renamed ${r.ref}${where} to "${r.name}" in Claude Code${r.renamed.length > 1 ? `, with its ${r.renamed.length - 1} ${r.renamed.length === 2 ? 'copy' : 'copies'}` : ''}${r.lagging.length ? ' (in its job\'s record)' : ''}: ${agentsShow(r.lagging, r.name)}`);
       if (r.kept.length) {
         if (!r.channel) fail(`${r.ref} isn't a background session, so Claude Code can't rename it from outside: use /rename in the session itself.`);
         lines.push(`${r.kept.join(', ')} ${r.kept.length > 1 ? 'aren\'t background sessions' : 'isn\'t a background session'}, so Claude Code can't rename ${r.kept.length > 1 ? 'them' : 'it'} from outside (only /rename inside does): the panel shows "${r.name}", \`claude agents\` keeps the old name.`);

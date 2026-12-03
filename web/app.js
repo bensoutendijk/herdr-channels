@@ -745,7 +745,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const working = !asks && ((Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || pending.length > 0);
   if (working) {
     // What it is writing now, until the conversation has it.
-    const writing = chat ? S.partials.get(chat.chat?.session_id) : null;
+    const writing = chat ? S.partials.get(chat.chat?.session_id) : task ? S.partials.get(task.session_id) : null;
     if (writing && !(last?.t === 'ai' && writing.trim().endsWith(last.text))) for (const b of bubbles(writing, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}" data-writing><div class="bub">${b.html}</div></div>`);
     const run = last?.t === 'steps' ? last.steps[last.steps.length - 1] : null;
     out.push(`<div class="live">${st.w}<span>${run ? `${esc(run.verb)} ${esc(run.what)}` : 'Working'}</span></div>`);
@@ -875,11 +875,11 @@ function promptHtml(t, summary) {
 // asks leave to do. Typing in the message box answers it too.
 // What to know about a chat the session host runs, in lines above the message box: it can't be reached, it was
 // given up, it waits for another program to let go of it, a call was blocked.
-function hostedHtml(c) {
-  const h = S.data?.hosted?.[c.chat?.session_id];
-  const said = S.note?.channel === c.id ? S.note.text : null;
+const hostedHtml = (c) => hostLinesHtml(c.chat?.session_id, 'chat', S.note?.channel === c.id ? S.note.text : null);
+function hostLinesHtml(sid, what, said = null) {
+  const h = S.data?.hosted?.[sid];
   const lines = [];
-  if (h?.down) lines.push(['bad', 'The session host isn’t running on this computer, so this chat can’t answer. Installing channels again (node install.mjs) starts it.']);
+  if (h?.down) lines.push(['bad', `The session host isn’t running on this computer, so this ${what} can’t answer. Installing channels again (node install.mjs) starts it.`]);
   else if (h?.failed) lines.push(['bad', h.failed]);
   else if (h?.blocked) lines.push(['', h.blocked]);
   else if (h?.error && !h.working) lines.push(['', `Its Claude Code ended: ${h.error}`]);
@@ -889,11 +889,13 @@ function hostedHtml(c) {
   return lines.map(([kind, text]) => `<div class="hostline${kind ? ` ${kind}` : ''}" role="${kind ? 'alert' : 'status'}">${esc(text)}</div>`).join('');
 }
 
+function elicitationHtml(p) {
+  return `<div class="dock" role="group" aria-label="A tool server asks for something"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>${esc(p.tool)} asks for something</span></div><div>${esc((p.lines ?? []).join('\n'))}</div>${p.url ? `<div><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Open its page</a>, then say it is done.</div>` : '<div class="help">It asks with a form this page can’t fill in yet, so it can only be declined.</div>'}<div class="btns">${p.url ? `<button class="btn pri" data-act="chat-allow" data-id="${esc(p.id)}">Done</button>` : ''}<button class="btn" data-act="chat-deny" data-id="${esc(p.id)}">Decline</button></div></div>`;
+}
+
 function chatDockHtml(c) {
   const p = chatPrompt(c);
-  if (p?.kind === 'elicitation') {
-    return `<div class="dock" role="group" aria-label="A tool server asks for something"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>${esc(p.tool)} asks for something</span></div><div>${esc((p.lines ?? []).join('\n'))}</div>${p.url ? `<div><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Open its page</a>, then say it is done.</div>` : '<div class="help">It asks with a form this page can’t fill in yet, so it can only be declined.</div>'}<div class="btns">${p.url ? `<button class="btn pri" data-act="chat-allow" data-id="${esc(p.id)}">Done</button>` : ''}<button class="btn" data-act="chat-deny" data-id="${esc(p.id)}">Decline</button></div></div>`;
-  }
+  if (p?.kind === 'elicitation') return elicitationHtml(p);
   if (!p) return stuckHtml(c.chat?.session_id, 'The chat', `<button class="btn pri" data-act="unstick">Close it</button><span class="help" style="flex:1;text-align:right">Closing is pressing Esc there.</span>`);
   if (p.plan) return planDock(p.plan, 'The chat', `data-act="chat-allow" data-id="${esc(p.id)}"`, `data-act="chat-deny" data-id="${esc(p.id)}"`);
   if (p.kind !== 'question') {
@@ -1068,14 +1070,14 @@ function render() {
     if (put('pan-top', inTask ? taskHtml() : listHtml()) && !inTask && $('#pan-top .pan-body')) $('#pan-top .pan-body').scrollTop = at;
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
-    put('pan-dock', inTask && t ? `${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${promptHtml(t, S.reads.get(refOf(t))?.summary)}` : '');
+    put('pan-dock', inTask && t ? `${t.runs_on === 'host' && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${S.data?.chat_prompts?.[t.session_id]?.kind === 'elicitation' ? elicitationHtml(S.data.chat_prompts[t.session_id]) : promptHtml(t, S.reads.get(refOf(t))?.summary)}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     S.panKey = S.route.task;
     $('#pan-cmp').hidden = !t || !readable(t);
     const tth = t?.session_id ? S.threads.get(t.session_id) : null;
     drawModel('tsay', tth?.model);
-    $('#tstop').hidden = !(t && t.terminal && !t.dismissed && t.standing === 'working');
+    $('#tstop').hidden = !(t && (t.terminal || t.runs_on === 'host') && !t.dismissed && t.standing === 'working');
     $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && t.standing === 'working'));
     if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : needs(t) ? 'Or answer in your own words' : 'Message this task';
   }

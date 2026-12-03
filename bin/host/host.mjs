@@ -19,7 +19,7 @@ import { alive, killLeft } from './procs.mjs';
 import { createRunner } from './runner.mjs';
 import { readJournal, writeJournal } from './store.mjs';
 
-export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, protocol: 1 };
+export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, protocol: 2 };
 
 // What a session that was cut off is told. The words are the host's, never the person's.
 export const RESUMED = '[from channels, not the user] This session was restarted while a turn was running. Nobody has sent anything new. Check what was already done before repeating any step, then finish the work.';
@@ -137,8 +137,8 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
           partial: current((text) => emit({ type: 'partial', id, text })),
           background: current((list) => { r.background = list; save(); changed(id); settle(id); }),
           info: current((info) => { x.notice = { ...info, at: Date.now() }; changed(id); }),
-          request: current(() => { r.state = 'waiting'; save(); changed(id); }),
-          requestGone: current(() => changed(id)),
+          request: current(() => { r.state = 'waiting'; r.requests = made.requests(); save(); changed(id); }),
+          requestGone: current(() => { r.requests = made.requests(); save(); changed(id); }),
           result: current((res) => { x.notice = null; if (res.ok) { r.recoveries = 0; save(); } emit({ type: 'result', id, ...res }); }),
           exit: (end) => { if (x.runner === made) onExit(id, end); },
         },
@@ -226,7 +226,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
   function onState(id, state) {
     const r = record(id);
     r.state = state;
-    if (state === 'idle') drop(id, new Set(rt(id).started));
+    if (state === 'idle') { drop(id, new Set(rt(id).started)); r.endedAt = new Date().toISOString(); r.requests = []; }
     save();
     changed(id);
     if (state === 'idle') settle(id);
@@ -251,6 +251,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     x.started.clear();
     if (!r) return;
     r.child = null;
+    r.requests = [];
     if (expected) { save(); changed(id); return; }
     log(`${r.name}: its claude ended${error ? `: ${error}` : ''}`);
     x.error = error;
@@ -272,6 +273,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     // The host's own earlier words are replaced by what is true now.
     r.queue = r.queue.filter((i) => i.from !== 'host' && !has(i.uuid));
     r.background = [];
+    r.requests = [];
     r.state = 'idle';
     if (!busy && !lost.length) { save(); changed(id); return pump(id); }
     r.recoveries = (r.recoveries ?? 0) + 1;

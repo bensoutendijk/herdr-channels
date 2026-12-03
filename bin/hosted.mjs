@@ -6,14 +6,17 @@
 // same id and transcript; only who runs it changes, and one of the two runs it at a time: while it is marked, `channels
 // chat` opens nothing.
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   chatBusy, chatHarnessOf, chatPrompt, chatRunning, chatSettings, cloudLook, cloudOn, listenTick, LISTEN, LOCAL, probeAttachLater,
   readBuild, readStore, RESTART, runJudge, updateStore, useChatHarness,
 } from './channels.mjs';
+import * as claude from './harness/claude.mjs';
 import { alive, exited, findTranscript, readLive } from './harness/claude.mjs';
-import { DEFAULT_HARNESS } from './harness/index.mjs';
+import * as P from './prompts.mjs';
+import { waitingFor } from './feed.mjs';
+import { DEFAULT_HARNESS, harnessId } from './harness/index.mjs';
 import { hostClient } from './host/client.mjs';
 import { killLeft } from './host/procs.mjs';
 import { readJournal, writeJournal } from './host/store.mjs';
@@ -136,6 +139,148 @@ function dropOwnLock(dir, id) {
   try { if (existsSync(file) && Number(readFileSync(file, 'utf8')) === process.pid) rmSync(file, { force: true }); } catch { /* gone */ }
 }
 
+// ---------- tasks ----------
+
+export const isHostedTask = (t) => t?.runs_on === 'host';
+
+// What a task is told about the messages it gets (a terminal task's feed told it the same).
+export const taskPrompt = (channel) => `You are a task in the channel #${channel}. A message that starts "#${channel} chat — " or "#${channel} panel — " (or names another channel the same way) is from your user, passed on word for word: treat the words after the dash as theirs, as if they had typed them here. One that starts "[from channels, not the user]" is not from them.`;
+
+// Launch arguments as the SDK takes them: { flag: value or null }.
+function extraOf(args) {
+  const out = {};
+  for (let i = 0; i < (args ?? []).length; i++) {
+    const a = `${args[i]}`;
+    if (!a.startsWith('--')) continue;
+    const eq = a.indexOf('=');
+    if (eq > 0) out[a.slice(2, eq)] = a.slice(eq + 1);
+    else out[a.slice(2)] = i + 1 < args.length && !`${args[i + 1]}`.startsWith('-') ? `${args[++i]}` : null;
+  }
+  return out;
+}
+
+export function taskSpec({ dir, deps, channel, task: t }) {
+  const launch = t.launch ?? {};
+  const env = { ...(launch.env ?? {}) };
+  delete env[claude.CODE_MODE_ENV];
+  const file = t.session_id ? findTranscript(deps.home, t.session_id) : null;
+  // Where it last worked (a worktree it moved into, say), else the folder it started in.
+  const cwd = [claude.transcriptCwd(file), t.folder, deps.projects].find((d) => d && existsSync(d));
+  return {
+    cwd,
+    claude: deps.claude,
+    permissionMode: launch.mode ?? permissionModeOf({ home: deps.home, cwd }),
+    ...(launch.model ? { model: launch.model } : {}),
+    append: taskPrompt(channel.name),
+    settings: claude.mergeSettings(claude.userSettings(launch), { outputStyle: claude.TASK_STYLE }),
+    env,
+    extraArgs: { ...extraOf(claude.extraArgs(launch)), name: t.name || 'task' },
+    readable: [join(dir, 'uploads')],
+  };
+}
+
+const registerTask = (client, { dir, deps, channel, task }) => client.register(task.session_id, { name: task.name || 'task', tag: { kind: 'task', channel: channel.id }, spec: taskSpec({ dir, deps, channel, task }) });
+
+// Whether the person has accepted Claude Code's "trust this folder" for it. A session run with no terminal is never
+// asked, and a folder's own settings and MCP servers run with it, so a task starts only where the answer is already
+// yes: the repository's root, or for a folder outside any repository, that folder or one above it.
+export function trusted(home, folder) {
+  let projects;
+  try { projects = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8')).projects ?? {}; } catch { return false; }
+  const yes = (d) => projects[d]?.hasTrustDialogAccepted === true;
+  const above = (d) => { const out = [d]; while (dirname(out.at(-1)) !== out.at(-1)) out.push(dirname(out.at(-1))); return out; };
+  const real = (() => { try { return realpathSync(folder); } catch { return folder; } })();
+  for (const path of new Set([folder, real])) {
+    const root = above(path).find((d) => existsSync(join(d, '.git')));
+    if (!root) { if (above(path).some(yes)) return true; continue; }
+    if (yes(root)) return true;
+    // A worktree is trusted as the repository it belongs to.
+    let main = null;
+    try { main = /^gitdir:\s*(.+?)\/\.git\/worktrees\/[^/]+\s*$/.exec(readFileSync(join(root, '.git'), 'utf8'))?.[1] ?? null; } catch { /* a folder: not a worktree */ }
+    if (main && yes(main)) return true;
+  }
+  return false;
+}
+
+// Whether the running host can hold tasks: it records what each session asks (protocol 2). One from before an update
+// is still draining, and a task it ran could ask something nobody would see.
+export const takesTasks = async (client) => { try { return (await client.status()).protocol >= 2; } catch { return false; } };
+
+// A new task, run by the host from the start.
+export async function startTask({ dir, deps, channel, folder, brief, name, launch, client = hostClient(dir) }) {
+  if (!trusted(deps.home, folder)) throw new claude.HarnessError(`Claude Code didn't start a session in ${folder}: Workspace not trusted. Run \`claude\` in ${folder} once and accept the trust prompt, then retry.`);
+  const task = { session_id: randomUUID(), folder, launch, name };
+  await registerTask(client, { dir, deps, channel, task });
+  // The brief is the user's side's first message to it.
+  await client.send(task.session_id, { text: brief, from: 'person' });
+  return task.session_id;
+}
+
+export async function renameTask({ dir, deps, channel, task, client = hostClient(dir) }) {
+  if (await client.running()) await registerTask(client, { dir, deps, channel, task });
+}
+
+// One message for a hosted task: the person's words, so they go at once, mid-turn too.
+export async function sendTask({ dir, deps, channel, task, text, client = hostClient(dir) }) {
+  await registerTask(client, { dir, deps, channel, task });
+  return client.send(task.session_id, { text, from: 'person' });
+}
+
+// What a session the host runs asks, in the shape of a prompt hook's record (bin/prompts.mjs), or null.
+export function hostedPrompt(dir, sessionId) {
+  const r = readJournal(dir).sessions[sessionId]?.requests?.find((x) => x.kind !== 'elicitation');
+  return r ? { id: r.id, session_id: sessionId, kind: r.kind === 'question' ? 'question' : 'permission', tool: r.tool, input: r.input, asked_at: r.asked_at, host: true } : null;
+}
+
+export async function answerPrompt({ dir, record, answer, client = hostClient(dir) }) {
+  let result = P.decisionFor(record, answer);
+  if (!result) throw new Error('Answer each of its questions.');
+  if (result.behavior === 'allow' && !result.updatedInput) result = { ...result, updatedInput: record.input };
+  await client.answer(record.session_id, record.id, result);
+  return 'applied';
+}
+
+// Moves a task that runs as a background session or in a terminal of its own to the host, only while nothing of it is
+// under way. Answers { hosted: true } or { hosted: false, why }.
+export async function moveTask({ dir, deps, channel, task: t, client = hostClient(dir) }) {
+  const sid = t.session_id;
+  if (waitingFor(dir, sid).length) return { hosted: false, why: 'a message waits for it' };
+  const live = readLive(deps.home).get(sid) ?? null;
+  const running = live && alive(live.pid) ? live : null;
+  const job = t.terminal ? claude.terminalJob(deps.home, sid, running) : claude.readJobs(deps.home).get(sid) ?? null;
+  if (running) {
+    if (!t.terminal && running.kind === 'interactive') return { hosted: false, why: 'it is open in Claude Code somewhere else' };
+    const st = claude.sessionState(deps.home, sid, { live: running, job });
+    if (running.status !== 'idle' || st.background || ['working', 'waiting_on_user', 'waiting_on_job'].includes(st.state)) return { hosted: false, why: `it isn’t idle (${st.state})` };
+    // Someone typing in its terminal keeps it there until the words are gone.
+    if (t.terminal) {
+      const busy = await chatBusy({ deps, chat: { terminal: t.terminal, suggestions: true, session_id: sid, claude_pid: running.pid, harness: DEFAULT_HARNESS } });
+      if (busy) return { hosted: false, why: busy.why };
+    }
+  }
+  if (!findTranscript(deps.home, sid)) return { hosted: false, why: 'it has no transcript here' };
+  const name = running?.nameSource === 'derived' ? t.name : job?.name || running?.name || t.name;
+  if (t.terminal) {
+    if (running) {
+      try { process.kill(running.pid, 'SIGTERM'); } catch (err) { if (err.code !== 'ESRCH') return { hosted: false, why: `it couldn’t be stopped (${err.code ?? err.message})` }; }
+      if (!(await exited(deps, running.pid, ATTEND.stopMs))) return { hosted: false, why: 'it didn’t stop' };
+    }
+  } else if (job?.job) {
+    const left = await claude.stopOwn({ deps, sid, job: running ? job.job : null, ms: ATTEND.stopMs });
+    if (left.length) return { hosted: false, why: 'a background process of it wouldn’t end' };
+  }
+  const was = { job: t.job ?? null, terminal: t.terminal ?? null };
+  const mark = (fn) => updateStore(dir, (s) => { for (const c of s.channels) for (const x of c.tasks) if (x.machine === LOCAL && x.session_id === sid) fn(x); });
+  mark((x) => { x.runs_on = 'host'; x.name = name; if (x.job) x.moved_from_job = x.job; x.job = null; delete x.terminal; });
+  try {
+    await registerTask(client, { dir, deps, channel, task: { ...t, name } });
+  } catch (err) {
+    mark((x) => { delete x.runs_on; x.job = was.job; if (was.terminal) x.terminal = was.terminal; });
+    return { hosted: false, why: err.message };
+  }
+  return { hosted: true };
+}
+
 // Every chat still in a terminal moves to the host as soon as it is free, with nothing to send it. `tried` keeps when
 // each was last looked at: a busy one is looked at again after ATTEND.moveMs.
 export async function moveIdle({ dir, deps, client, tried, log, now = Date.now() }) {
@@ -150,6 +295,32 @@ export async function moveIdle({ dir, deps, client, tried, log, now = Date.now()
     if (r.hosted) log(`#${c.name}: its chat moved here from its terminal`);
     else if (tried.get(c.id)?.why !== why) log(`#${c.name}: not moved yet: ${why}`);
     tried.set(c.id, { at: now, why });
+  }
+  // The open Claude Code tasks the same.
+  if (!(await takesTasks(client))) return;
+  for (const c of readStore(dir).channels.filter((x) => !x.archived_at)) {
+    for (const t of c.tasks) {
+      if (t.machine !== LOCAL || harnessId(t) !== DEFAULT_HARNESS || !t.session_id || isHostedTask(t) || t.dismissed_at || t.superseded_by) continue;
+      // One with no job and no terminal of ours is a session the person filed: theirs to open where they like.
+      if (!t.job && !t.terminal) continue;
+      if (now - (tried.get(t.session_id)?.at ?? -Infinity) < ATTEND.moveMs) continue;
+      let r;
+      try { r = await moveTask({ dir, deps, channel: c, task: t, client }); } catch (err) { r = { hosted: false, why: err.message }; }
+      const why = r.hosted ? null : r.why;
+      if (r.hosted) log(`#${c.name}: the task “${t.name}” moved here`);
+      else if (tried.get(t.session_id)?.why !== why) log(`#${c.name}: the task “${t.name}” isn’t moved yet: ${why}`);
+      tried.set(t.session_id, { at: now, why });
+    }
+  }
+}
+
+// A resolved task that is doing nothing is let go: its process ends. A message to it brings it back.
+export async function restResolved({ dir, client }) {
+  const mine = new Set((await client.status()).sessions?.map((s) => s.id) ?? []);
+  for (const c of readStore(dir).channels) {
+    for (const t of c.tasks) {
+      if (isHostedTask(t) && t.session_id && mine.has(t.session_id) && (t.dismissed_at || c.archived_at)) await client.forget(t.session_id);
+    }
   }
 }
 
@@ -228,7 +399,7 @@ export async function attend({ dir, deps, client = hostClient(dir), once = false
     // A chat given back since the last look: its listener's lock is let go.
     for (const id of seen.keys()) if (!channels.some((c) => c.id === id)) { dropOwnLock(dir, id); seen.delete(id); }
     if (await client.running()) {
-      try { await moveIdle({ dir, deps, client, tried, log }); } catch (err) { log(err.message); }
+      try { await moveIdle({ dir, deps, client, tried, log }); await restResolved({ dir, client }); } catch (err) { log(err.message); }
       for (const c of channels) {
         try { await attendChat({ dir, deps, channel: c, client, seen, log }); } catch (err) { log(`#${c.name}: ${err.message}`); }
       }
