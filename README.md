@@ -643,6 +643,10 @@ it, and `channels seen <session>` clears a task's dot.
 
 ### Messages into a task
 
+A task the [session host](#the-session-host) runs takes each message as soon as it is sent, mid-turn
+too, as the line `#design chat — …`. What follows is about a task that runs in a terminal or as a
+background session: on a store on another machine, or not moved yet.
+
 `channels send` (the chat, or the tasks panel) hands a Claude Code task its message as one line in
 the task's view, `← channel: #design chat — …` with the user's words as they said them, the way
 task notices reach the chat. It
@@ -738,10 +742,10 @@ channels web --port 5000
 - **The chat is a conversation.** What you and the chat said shows as bubbles. The chat's work in
   between (commands, files read, edits) folds into one line, such as "Ran 2 commands, edited a file",
   that opens to the steps. While a turn runs you see what it is doing, and **Stop** interrupts it.
-- **A chat needs no terminal.** With the channels' own store on this Mac, a channel's chat is run by
-  the [session host](#the-session-host): its replies appear as they are written, a message sent while
-  it works is read mid-turn, and it comes back by itself after a crash or a restart of the Mac. When it
-  can't answer, a line above the message box says why, and what you typed stays in the box.
+- **No terminal.** With the channels' own store on this Mac, channel chats and Claude Code tasks are
+  run by the [session host](#the-session-host): their replies appear as they are written, a message
+  sent while one works is read mid-turn, and each comes back by itself after a crash or a restart of
+  the Mac. When one can't answer, a line above its message box says why.
 
   <img src="docs/web-host-notice.png" width="720" alt="The #cafe chat in the web app: a message asking for a door sign, the answer We now open at 7 a.m. on Saturdays, and above the message box the line: The session host isn't running on this computer, so this chat can't answer. Installing channels again (node install.mjs) starts it.">
 - **A task shows up where it happened.** When the chat starts a task, and each time a task reports,
@@ -1004,25 +1008,29 @@ controls. Use the Herdr layout or the command for those.
 ### The session host
 
 The installer adds a second background service beside the routines timer, `<label>.host`, which runs
-channel chats through Claude Code's programmatic interface (the Agent SDK, installed with `npm ci` in
+channel chats and Claude Code tasks through Claude Code's programmatic interface (the Agent SDK, installed with `npm ci` in
 this clone, using your own `claude` and its sign-in). It is a separate process from `channels web`, so
-closing or updating the web app doesn't stop a chat's turn.
+closing or updating the web app doesn't stop a turn.
 
-- **Moving a chat.** Chats move to the host by themselves, each as soon as it is free: same
-  conversation, same history, its terminal closed. One that is mid-turn, asks something, has words
+- **Tasks.** A new task is run by the host from the start, with no terminal and no background job. It
+  starts only in a folder you have trusted in Claude Code (run `claude` there once). Its questions and
+  permission prompts are answered in the web app or by the chat. A resolved task's process ends; a
+  message to it brings it back.
+- **Moving.** Chats and open tasks move to the host by themselves, each as soon as it is free: same
+  conversation, same history, its terminal or background job ended. One that is mid-turn, asks something, has words
   typed in its prompt or has a background command running waits until it is done. A message sent to
   one that is still waiting goes to its terminal, and the page says why.
-- **One owner.** A chat the host runs is opened nowhere else: its terminal in Herdr only says where it
-  went. `channels host release <channel>` gives it back to a terminal.
+- **One owner.** A session the host runs is opened nowhere else: a chat's terminal in Herdr only says
+  where it went, and a task has none to open (read and message it in the web app). `channels host release <channel>` gives it back to a terminal.
 - **Nothing is lost.** A message is written down before it is handed over. If the host is killed or the
-  Mac restarts, each chat is brought back, checks what was already done and finishes its turn. An
+  Mac restarts, each chat and task is brought back, checks what was already done and finishes its turn. An
   update waits until no turn is running.
-- **Not there.** These chats don't show at claude.ai/code or in the Claude apps. Tasks, Codex chats and
-  chats of a store on another machine run in terminals as before.
+- **Not there.** These sessions don't show at claude.ai/code or in the Claude apps. Codex chats and
+  tasks, and everything of a store on another machine, run as before.
 - **Permission mode.** The `permissions.defaultMode` your Claude Code settings name, otherwise auto.
 
 ```
-channels host                      # whether it runs, and each chat it holds
+channels host                      # whether it runs, and each chat and task it holds
 channels host move <channel>       # move a chat to it now
 channels host release <channel>    # give it back to a terminal (--force while it works), until you message it there again
 ```

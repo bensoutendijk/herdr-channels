@@ -771,7 +771,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   // The chats the session host runs (bin/host/), each as the host says it stands. `host` is its client; without one
   // (a store with a command of its own) every chat is a terminal's.
   const hosted = new Map(); // session id → the host's summary
-  const hostedIds = new Set(); // the chats the store says the host runs, whether or not the host answers
+  const hostedIds = new Set(); // the chats and tasks the store says the host runs, whether or not the host answers
+  const hostedChats = new Set();
   const partials = new Map(); // session id → the words being written now
   let hostUp = false;
   let stopWatch = null;
@@ -818,6 +819,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     }
   }
 
+  const hostedTaskRef = (ref) => hostedIds.has(`${ref ?? ''}`.split('/').pop());
+
   // The session the page speaks of: a channel's chat, or a task, with the folder it runs in and how a command
   // reaches it: 'terminal' (typed into its own terminal), or 'none'.
   async function sessionOf({ channel, ref }) {
@@ -828,8 +831,9 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (!t) throw new Error('That task is gone.');
       const local = t.machine === data.machine;
       const cwd = local && t.session_id ? (await conv(t.session_id)).th?.facts().cwd ?? null : null;
-      const how = !local ? 'none' : t.terminal && can('task-terminal') ? 'terminal' : 'words';
-      return { task: t, ref, cwd: cwd && existsSync(cwd) ? cwd : null, how, why: !local ? `This task runs on ${t.machine}: commands can’t reach it from here.` : null };
+      const mine = Boolean(host) && local && t.runs_on === 'host';
+      const how = !local ? 'none' : mine || (t.terminal && can('task-terminal')) ? 'terminal' : 'words';
+      return { task: t, ref, hosted: mine, cwd: cwd && existsSync(cwd) ? cwd : null, how, why: !local ? `This task runs on ${t.machine}: commands can’t reach it from here.` : null };
     }
     const c = (data.channels ?? []).find((x) => x.name === need(channel, NAME, 'a channel'));
     if (!c) throw new Error('That channel is gone.');
@@ -1083,7 +1087,12 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     try { held = promptDir ? P.pendingPrompts(promptDir) : []; } catch { /* none readable: the list alone */ }
     const data = JSON.parse(text);
     hostedIds.clear();
-    for (const c of data.channels ?? []) if (host && c.chat?.runs_on === 'host') hostedIds.add(c.chat.session_id);
+    hostedChats.clear();
+    for (const c of data.channels ?? []) {
+      if (!host) break;
+      if (c.chat?.runs_on === 'host') { hostedChats.add(c.chat.session_id); hostedIds.add(c.chat.session_id); }
+      for (const t of c.tasks ?? []) if (t.runs_on === 'host' && !t.dismissed) hostedIds.add(t.session_id);
+    }
     if (hostedIds.size) await hostNow();
     const stuck = stuckNow(data, held);
     if (!held.length && !features && !Object.keys(stuck).length && !hostedIds.size) return text;
@@ -1096,7 +1105,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       data.hosted = Object.fromEntries([...hostedIds].map((id) => [id, hostedView(hosted.get(id))]));
       for (const id of hostedIds) {
         const first = hosted.get(id)?.requests?.[0];
-        if (first) data.chat_prompts = { ...data.chat_prompts, [id]: requestView(first) };
+        // A task's question or permission is read with the task; what a tool server asks of one has no other way in.
+        if (first && (hostedChats.has(id) || first.kind === 'elicitation')) data.chat_prompts = { ...data.chat_prompts, [id]: requestView(first) };
       }
     }
     // A store with a command of its own: what that command can do, and whether tasks on its other machines read here.
@@ -1469,7 +1479,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const m = models.find((x) => x.name === data.model);
       if (!m) return send(res, 422, { error: 'That isn’t a model this session offers.' });
       if (s.hosted) {
-        try { await host.model(s.channel.chat.session_id, m.value); } catch (err) { return send(res, 502, { error: err.message }); }
+        try { await host.model(s.task ? s.task.session_id : s.channel.chat.session_id, m.value); } catch (err) { return send(res, 502, { error: err.message }); }
         return send(res, 200, { ok: true });
       }
       const address = s.task ? await taskAddress(s.ref) : (await chatOf(s.channel.name)).address;
@@ -1514,7 +1524,34 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       lookList();
       return send(res, 200, { ok: true, started: Boolean(chat.started), ...note });
     }
-    if (path === 'task-send' && /^!\s*\S/.test(`${data.text ?? ''}`.trimStart())) {
+    if (path === 'task-send' || path === 'task-stop') {
+      // A task the session host runs: no terminal to type into.
+      const s = host ? await sessionOf({ ref: need(data.ref, REF, 'a task') }).catch(() => null) : null;
+      if (s?.hosted) {
+        if (path === 'task-stop') {
+          try { await host.interrupt(s.task.session_id); } catch (err) { return send(res, 502, { error: err.message }); }
+          lookList({ all: true });
+          return send(res, 200, { ok: true });
+        }
+        const typed = `${data.text ?? ''}`.trim();
+        const shell = /^!\s*\S/.test(typed);
+        const sl = !shell && !data.files?.length ? slashOf(typed) : null;
+        if (shell || sl) {
+          // A command goes as it was typed; a shell command is run here and the task handed what it printed.
+          let text = typed;
+          if (sl) { const ok = await slashCheck(s, sl); if (ok.error) return send(res, 422, { error: ok.error }); }
+          else {
+            if (!s.cwd) return send(res, 422, { error: 'The task’s folder isn’t there, so the command wasn’t run.' });
+            const command = typed.replace(/^!\s*/, '');
+            text = shellWords(command, await sh(command, s.cwd));
+          }
+          const r = await run(['send', s.ref, '--by', 'user', '--as-typed', '-'], { input: text });
+          lookList({ all: true });
+          return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
+        }
+      }
+    }
+    if (path === 'task-send' && !hostedTaskRef(data.ref) && /^!\s*\S/.test(`${data.text ?? ''}`.trimStart())) {
       // A shell command is typed into the task's own terminal, where Claude Code runs it: a channel can't carry one.
       const t = await run(['terminal', need(data.ref, REF, 'a task'), '--json']);
       let address = null;
@@ -1536,7 +1573,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const r = await run(['send', data.ref, '--by', 'user', '-'], { input: shellWords(command, printed) });
       return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
     }
-    if (path === 'task-send' && !data.files?.length && slashOf(`${data.text ?? ''}`)) {
+    if (path === 'task-send' && !hostedTaskRef(data.ref) && !data.files?.length && slashOf(`${data.text ?? ''}`)) {
       // A slash command for a task: typed into the task's own terminal, where Claude Code runs it.
       const sl = slashOf(data.text);
       const s = await sessionOf({ ref: data.ref });

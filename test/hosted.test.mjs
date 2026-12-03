@@ -9,7 +9,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { LOCAL, readStore, updateStore } from '../bin/channels.mjs';
-import { attendChat, messageId, moveChat, moveIdle, permissionModeOf, releaseChat, NO_HOST } from '../bin/hosted.mjs';
+import { answerPrompt, attendChat, hostedPrompt, messageId, moveChat, moveIdle, moveTask, permissionModeOf, releaseChat, startTask, taskSpec, trusted, NO_HOST } from '../bin/hosted.mjs';
+import { hostedView } from '../bin/harness/claude.mjs';
+import { readJournal, writeJournal } from '../bin/host/store.mjs';
 import { createApp, parseThread } from '../bin/web.mjs';
 
 const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
@@ -34,7 +36,7 @@ function fakeHost({ up = true, sessions = [], busy = false } = {}) {
   return {
     calls,
     running: async () => up,
-    status: async () => ({ sessions }),
+    status: async () => ({ protocol: 2, sessions }),
     watch: () => () => {},
     register: record('register'),
     send: record('send'),
@@ -95,6 +97,97 @@ test('a terminal chat moves by itself once it is free, and one given back stays'
   await moveChat({ dir, deps, name: 'storefront', client: host });
   assert.equal(channel().chat.runs_on, 'host');
   assert.equal(channel().chat.keep, undefined);
+});
+
+const TASK = '7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
+const trust = (home, folder) => writeFileSync(join(home, '.claude.json'), JSON.stringify({ projects: { [folder]: { hasTrustDialogAccepted: true } } }));
+const transcript = (home, sid, lines) => {
+  const d = join(home, '.claude', 'projects', 'x');
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, `${sid}.jsonl`), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+};
+
+test('a task starts on the host only in a folder the person has trusted', async (t) => {
+  const { home, projects, dir, deps, channel } = setup(t);
+  const repo = join(projects, 'toy');
+  mkdirSync(join(repo, '.git'), { recursive: true });
+  const host = fakeHost();
+  const start = () => startTask({ dir, deps, channel: channel(), folder: repo, brief: 'do it', name: 'toy task', launch: { mode: null, model: 'haiku' }, client: host });
+  trust(home, projects);
+  // The folder above a repository doesn't speak for it.
+  await assert.rejects(start(), /Workspace not trusted/);
+  assert.equal(host.calls.length, 0);
+  trust(home, repo);
+  const id = await start();
+  const [[, registered, { name, tag, spec }], [, sent, message]] = host.calls;
+  assert.equal(registered, id);
+  assert.equal(name, 'toy task');
+  assert.deepEqual(tag, { kind: 'task', channel: channel().id });
+  assert.equal(spec.cwd, repo);
+  assert.equal(spec.model, 'haiku');
+  assert.equal(spec.settings.outputStyle, 'Proactive');
+  assert.equal(spec.extraArgs.name, 'toy task');
+  assert.equal(sent, id);
+  assert.deepEqual(message, { text: 'do it', from: 'person' });
+
+  // A worktree is trusted as its repository; a folder outside any repository as the folder above it.
+  const wt = join(home, 'wt');
+  mkdirSync(wt);
+  writeFileSync(join(wt, '.git'), `gitdir: ${repo}/.git/worktrees/wt\n`);
+  assert.equal(trusted(home, wt), true);
+  mkdirSync(join(projects, 'plain'));
+  trust(home, projects);
+  assert.equal(trusted(home, join(projects, 'plain')), true);
+  assert.equal(trusted(home, repo), false);
+});
+
+test('what a task was started with goes into its spec', (t) => {
+  const { dir, deps, channel } = setup(t);
+  const spec = taskSpec({ dir, deps, channel: channel(), task: { session_id: TASK, name: 'n', launch: { mode: 'plan', env: { A: '1' }, settings: { model: 'x' }, args: ['--add-dir', '/a', '--verbose', '--agent=reviewer'] } } });
+  assert.equal(spec.permissionMode, 'plan');
+  assert.equal(spec.env.A, '1');
+  assert.equal(spec.settings.model, 'x');
+  assert.deepEqual(spec.extraArgs, { 'add-dir': '/a', verbose: null, agent: 'reviewer', name: 'n' });
+});
+
+test('a hosted task is judged by the host’s record, and its question answered through the host', async (t) => {
+  const { home, dir } = setup(t);
+  const record = { name: 'n', spec: { cwd: home }, state: 'running', queue: [], background: [], requests: [] };
+  const view = () => hostedView(home, TASK, record);
+  transcript(home, TASK, [{ type: 'assistant', uuid: 'a1', timestamp: '2026-01-05T10:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'All set.\n\nresult: shipped' }] } }]);
+  assert.equal(view().job.state, 'working');
+  record.state = 'idle';
+  assert.deepEqual([view().job.state, view().job.result], ['done', 'shipped']);
+  record.queue = [{ uuid: 'q', from: 'person', text: 'more' }];
+  assert.equal(view().job.state, 'working', 'a message on its way');
+  record.queue = [];
+  record.failed = 'It was brought back 3 times';
+  assert.equal(view().job.state, 'failed');
+
+  const request = { id: 'toolu_1', kind: 'question', tool: 'AskUserQuestion', input: { questions: [{ question: 'Which?', options: [{ label: 'A' }] }] }, asked_at: '2026-01-05T10:00:00.000Z' };
+  writeJournal(dir, { sessions: { [TASK]: { ...record, failed: null, state: 'waiting', requests: [request] } } });
+  assert.equal(hostedView(home, TASK, readJournal(dir).sessions[TASK]).live.status, 'waiting');
+  const prompt = hostedPrompt(dir, TASK);
+  assert.equal(prompt.kind, 'question');
+  const host = fakeHost();
+  assert.equal(await answerPrompt({ dir, record: prompt, answer: { decision: 'allow', answers: { 'Which?': 'A' } }, client: host }), 'applied');
+  const [, sid, id, result] = host.calls[0];
+  assert.deepEqual([sid, id, result.behavior, result.updatedInput.answers], [TASK, 'toolu_1', 'allow', { 'Which?': 'A' }]);
+});
+
+test('a task with no process left moves to the host by itself, and not while a message waits for it', async (t) => {
+  const { home, dir, deps, channel } = setup(t);
+  updateStore(dir, (s) => { s.channels[0].tasks.push({ machine: LOCAL, session_id: TASK, job: null, terminal: 'task-x', name: 'old task', folder: home, added_at: '2026-01-05T10:00:00.000Z' }); });
+  const host = fakeHost();
+  const task = () => channel().tasks[0];
+  assert.deepEqual(await moveTask({ dir, deps, channel: channel(), task: task(), client: host }), { hosted: false, why: 'it has no transcript here' });
+  transcript(home, TASK, [{ type: 'user', uuid: 'u1', message: { role: 'user', content: 'hi' } }]);
+  const said = [];
+  await moveIdle({ dir, deps, client: host, tried: new Map(), log: (m) => said.push(m), now: 1000 });
+  assert.deepEqual(said, ['#storefront: the task “old task” moved here']);
+  assert.equal(task().runs_on, 'host');
+  assert.equal(task().terminal, undefined);
+  assert.equal(host.calls[0][1], TASK);
 });
 
 test('a hosted chat starts in the permission mode the person’s settings name', (t) => {

@@ -11,7 +11,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, rea
 import { dirname, join } from 'node:path';
 import { promptSettings } from '../prompts.mjs';
 import { feedFlags } from '../feed.mjs';
-import { launch as launchTerminal, newSessionId, runningTerm, terminalArgs, termJobOf, termName } from './claude-terminal.mjs';
+import { launch as launchTerminal, newSessionId, runningTerm, terminalArgs, termJobOf, termName, termJob } from './claude-terminal.mjs';
 
 // A refusal the user can act on: bin/channels.mjs prints its message and exits 1, as for its own.
 export class HarnessError extends Error {
@@ -677,10 +677,37 @@ export { termName };
 // The job-like record of a session that runs in a terminal (claude-terminal.mjs, termJob), for the looks below.
 export const terminalJob = (home, sessionId, live) => termJobOf({ home, sessionId, live, findTranscript, turnEnd, parseTranscript });
 
+// A session the session host runs (bin/host/) has no job, and its transcript doesn't say where a turn ends: the host's
+// record of it does. Answers the { live, job } the rest of this module reads for any session.
+const lastSaid = new Map(); // transcript → { key, last }
+export function hostedView(home, sid, r) {
+  const waiting = r.requests?.[0] ?? null;
+  const queued = !r.failed && (r.queue ?? []).some((i) => i.from !== 'other');
+  const status = waiting ? 'waiting' : r.state !== 'idle' || queued ? 'busy' : r.background?.length ? 'shell' : 'idle';
+  const live = { sessionId: sid, status, waitingFor: waiting ? waiting.tool : null, pid: r.child?.pid ?? null, kind: 'hosted', name: r.name, nameSource: 'user', cwd: r.spec?.cwd ?? null };
+  const file = findTranscript(home, sid);
+  let last = null;
+  if (file) {
+    try {
+      const st = statSync(file);
+      const key = `${st.size}:${st.mtimeMs}`;
+      const was = lastSaid.get(file);
+      last = was?.key === key ? was.last : parseTranscript(readFileSync(file, 'utf8')).last;
+      lastSaid.set(file, { key, last });
+    } catch { last = null; }
+  }
+  const over = status === 'idle' || status === 'shell';
+  let job = termJob({ sessionId: sid, live: { ...live, status: over ? 'idle' : status }, file, turn: { ended: over, at: r.endedAt ?? null, touchedAt: null }, last });
+  if (r.failed) job = { ...job, state: 'failed', detail: r.failed };
+  return { live, job };
+}
+const hostedOf = (home, hosted, sid) => (sid && hosted?.[sid] ? hostedView(home, sid, hosted[sid]) : null);
+
 // One cheap look at every session, for the looks that follow (look, row): the jobs and the running processes.
 export function scan({ deps }) {
+  const hosted = deps.hosted?.() ?? {};
   const live = readLive(deps.home);
-  return { home: deps.home, jobs: readJobs(deps.home), live, names: liveNames(live) };
+  return { home: deps.home, jobs: readJobs(deps.home), live, names: liveNames(live), hosted };
 }
 
 // The name of each running Claude Code process's session. A name Claude Code made up from the folder
@@ -712,8 +739,9 @@ export function keptName(t, job) {
 export function look(sc, t) {
   const { home, jobs, live } = sc;
   const sid = sessionIdOf(home, t);
-  const l = sid ? live.get(sid) ?? null : null;
-  const job = sid ? (t.terminal ? terminalJob(home, sid, l) : jobs.get(sid) ?? null) : null;
+  const mine = hostedOf(home, sc.hosted, sid);
+  const l = mine ? mine.live : sid ? live.get(sid) ?? null : null;
+  const job = mine ? mine.job : sid ? (t.terminal ? terminalJob(home, sid, l) : jobs.get(sid) ?? null) : null;
   const st = sessionState(home, sid, { live: l, job });
   const kind = st.state === 'done' || st.state === 'failed' ? 'done' : st.state === 'waiting_on_user' || st.state === 'blocked' ? 'needs' : null;
   let work = job?.work ?? 0;
@@ -762,8 +790,9 @@ export const standingOf = (st) => (!st ? null : st.state === 'waiting_on_user' |
 function standingRow(sc, t, sid, local) {
   const none = { standing: null, state: null, doing: null, ended_at: null, background: null, stale: false, since: null };
   if (t.machine !== local || t.dismissed_at || !sid) return none;
-  const l = sc.live.get(sid) ?? null;
-  const job = t.terminal ? terminalJob(sc.home, sid, l) : sc.jobs.get(sid) ?? null;
+  const mine = hostedOf(sc.home, sc.hosted, sid);
+  const l = mine ? mine.live : sc.live.get(sid) ?? null;
+  const job = mine ? mine.job : t.terminal ? terminalJob(sc.home, sid, l) : sc.jobs.get(sid) ?? null;
   if (!job && !l) return none; // not a background session, or its records are gone: the store's word stands
   const st = sessionState(sc.home, sid, { live: l, job });
   return { standing: standingOf(st), state: st.state, doing: st.doing ?? null, ended_at: st.ended_at ?? null, background: st.background ?? null, stale: Boolean(st.stale), since: st.since ?? null };
@@ -815,6 +844,14 @@ export async function find({ deps, id, machine }) {
 // A session found by `find`, with where it stands: { s, job, live, st }.
 // `terminal`: the session is a task that runs in a terminal of its own (no job), so its record is made (terminalJob).
 export async function facts({ deps, id, machine, terminal = false }) {
+  const hosted = deps.hosted?.() ?? {};
+  // One the host runs is found in its records: before its first turn it has no transcript yet.
+  const ids = Object.keys(hosted).filter((k) => k === id || (id.length >= 6 && k.startsWith(id)));
+  if (ids.length === 1) {
+    const r = hosted[ids[0]];
+    const { live, job } = hostedView(deps.home, ids[0], r);
+    return { s: { session_id: ids[0], job: null, name: r.name, cwd: r.spec?.cwd ?? null }, job, live, st: sessionState(deps.home, ids[0], { live, job }) };
+  }
   const s = await find({ deps, id, machine });
   const l = readLive(deps.home).get(s.session_id) ?? null;
   const job = terminal ? terminalJob(deps.home, s.session_id, l) : readJobs(deps.home).get(s.session_id) ?? null;
