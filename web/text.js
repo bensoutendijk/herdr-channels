@@ -3,17 +3,33 @@
 
 export const esc = (s) => `${s ?? ''}`.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
+const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const FENCE = /^\s*```/;
+const indentOf = (line) => /^\s*/.exec(line)[0].replace(/\t/g, '    ').length;
+
 // The blocks a message is made of, each its own bubble: paragraphs, and a list, table or code block whole. A
-// line that ends with a colon stays with the block it introduces.
+// line that ends with a colon stays with the block it introduces. A list stays one block through the blank lines
+// between its items and the code inside them.
 export function blocksOf(text) {
   const out = [];
   let cur = [];
   let fence = false;
-  const flush = () => { if (cur.length) out.push(cur.join('\n')); cur = []; };
-  for (const line of `${text ?? ''}`.replace(/\r/g, '').split('\n')) {
-    if (/^\s*```/.test(line)) { fence = !fence; cur.push(line); if (!fence) flush(); continue; }
+  const lines = `${text ?? ''}`.replace(/\r/g, '').split('\n');
+  const inList = () => cur.length > 0 && ITEM.test(cur[0]);
+  const flush = () => { while (cur.length && !cur[cur.length - 1].trim()) cur.pop(); if (cur.length) out.push(cur.join('\n')); cur = []; };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (FENCE.test(line)) { fence = !fence; cur.push(line); if (!fence && !inList()) flush(); continue; }
     if (fence) { cur.push(line); continue; }
-    if (!line.trim()) { flush(); continue; }
+    if (!line.trim()) {
+      // A blank line ends the block, unless a list goes on after it (its next item, or more of this one).
+      let j = i + 1;
+      while (j < lines.length && !lines[j].trim()) j++;
+      if (inList() && j < lines.length && (ITEM.test(lines[j]) || indentOf(lines[j]) >= 2)) { cur.push(''); continue; }
+      flush();
+      continue;
+    }
+    if (inList() && !ITEM.test(line) && indentOf(line) < 2 && cur[cur.length - 1] === '') flush();
     cur.push(line);
   }
   flush();
@@ -28,25 +44,88 @@ export function blocksOf(text) {
 }
 
 const SAFE_URL = /^(https?:\/\/|mailto:)/i;
+// An address: no spaces, and brackets only in pairs (one level), so "(see https://x.y/z)" ends before the bracket.
+const URL_BODY = '(?:[^\\s()<\\u0000]|\\([^\\s()<\\u0000]*\\))+';
+const MD_LINK = new RegExp(`\\[([^\\]\\n]+)\\]\\((${URL_BODY})\\)`, 'g');
+const BARE_URL = new RegExp(`(^|[\\s(]|&quot;|&#39;)(https?:\\/\\/${URL_BODY})`, 'g');
+const TAIL = /^([\s\S]*?)((?:[.,;:!?]|&quot;|&#39;)*)$/;
+const ext = (url, label) => `<a class="tl ext" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 
-// Inline markdown to HTML. `links` turns plain words into links first (tasks, channels): it gets escaped text and
-// answers HTML, and is never run inside code.
+// Inline markdown to HTML. `links` turns plain words into links (tasks, channels): it gets escaped text and
+// answers HTML, and never sees what is inside code.
 export function inline(text, links = (s) => s) {
-  const parts = `${text ?? ''}`.split(/(`[^`\n]+`)/g);
-  return parts.map((part, i) => {
-    if (i % 2) return `<code class="c">${esc(part.slice(1, -1))}</code>`;
-    let s = esc(part);
-    const held = [];
-    const hold = (html) => { held.push(html); return `\u0000${held.length - 1}\u0000`; };
-    s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (m, label, url) => (SAFE_URL.test(url) ? hold(`<a class="tl ext" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`) : m));
-    s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, (m, pre, url) => `${pre}${hold(`<a class="tl ext" href="${url}" target="_blank" rel="noopener noreferrer">${url.replace(/^https?:\/\//, '')}</a>`)}`);
-    s = links(s, hold);
-    s = s.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[^\w*])\*([^*\n]+)\*(?!\w)/g, '$1<i>$2</i>').replace(/(^|[^\w_])_([^_\n]+)_(?!\w)/g, '$1<i>$2</i>');
-    return s.replace(/\u0000(\d+)\u0000/g, (_, n) => held[Number(n)]);
-  }).join('');
+  const held = [];
+  const hold = (html) => { held.push(html); return `\u0000${held.length - 1}\u0000`; };
+  let s = esc(`${text ?? ''}`.replace(/\u0000/g, ''));
+  s = s.replace(/`([^`\n]+)`/g, (m, code) => hold(`<code class="c">${code}</code>`));
+  s = s.replace(MD_LINK, (m, label, url) => (SAFE_URL.test(url) ? hold(ext(url, label)) : m));
+  s = s.replace(/&lt;(https?:\/\/[^\s&\u0000]+)&gt;/g, (m, url) => hold(ext(url, url.replace(/^https?:\/\//, ''))));
+  s = s.replace(BARE_URL, (m, pre, found) => { const [, url, tail] = TAIL.exec(found); return `${pre}${hold(ext(url, url.replace(/^https?:\/\//, '')))}${tail}`; });
+  s = links(s, hold);
+  s = s.replace(/\*\*(?=\S)([^*\n]*[^*\s]|[^*\s])\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^\w*])\*(?=[^\s*])([^*\n]*[^*\s]|[^*\s])\*(?![\w*])/g, '$1<i>$2</i>')
+    .replace(/(^|[^\w_])_(?=[^\s_])([^_\n]*[^_\s]|[^_\s])_(?![\w_])/g, '$1<i>$2</i>');
+  const back = (x) => x.replace(/\u0000(\d+)\u0000/g, (_, n) => back(held[Number(n)] ?? ''));
+  return back(s);
 }
 
-const cells = (line) => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+// A table row's cells: split on the bars between them, never on one inside code or written "\|".
+function cells(line) {
+  const out = [];
+  let cur = '';
+  let code = false;
+  const row = line.trim();
+  for (let i = 0; i < row.length; i++) {
+    const ch = row[i];
+    if (ch === '\\' && row[i + 1] === '|') { cur += '|'; i++; continue; }
+    if (ch === '`') code = !code;
+    if (ch === '|' && !code) { out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  out.push(cur);
+  if (out.length && !out[0].trim()) out.shift();
+  if (out.length && !out[out.length - 1].trim()) out.pop();
+  return out.map((c) => c.trim());
+}
+
+// A fenced block that opens at lines[i]: its HTML and the line after it. Its own indent comes off every line.
+function fenced(lines, i) {
+  const pad = indentOf(lines[i]);
+  const body = [];
+  i++;
+  while (i < lines.length && !FENCE.test(lines[i])) { const l = lines[i++]; body.push(indentOf(l) >= pad ? l.replace(/\t/g, '    ').slice(pad) : l.trimStart()); }
+  return { html: `<pre>${esc(body.join('\n'))}</pre>`, next: i + 1 };
+}
+
+// A list that opens at lines[i]: items at its indent, lists inside items, code inside items, and blank lines
+// between items. A numbered list keeps the number it starts at.
+function list(lines, i, links) {
+  const base = indentOf(lines[i]);
+  const first = ITEM.exec(lines[i]);
+  const ordered = /\d/.test(first[2]);
+  const from = ordered ? Number.parseInt(first[2], 10) : 1;
+  const items = [];
+  let wide = false;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) {
+      let j = i + 1;
+      while (j < lines.length && !lines[j].trim()) j++;
+      if (j < lines.length && ((ITEM.test(lines[j]) && indentOf(lines[j]) >= base) || indentOf(lines[j]) > base)) { i = j; continue; }
+      break;
+    }
+    const pad = indentOf(line);
+    const m = ITEM.exec(line);
+    if (FENCE.test(line) && items.length) { const f = fenced(lines, i); items[items.length - 1].more += f.html; wide = true; i = f.next; continue; }
+    if (m && pad >= base + 2 && items.length) { const inner = list(lines, i, links); items[items.length - 1].more += inner.html; wide = wide || inner.wide; i = inner.next; continue; }
+    if (m && pad < base) break;
+    if (m) { items.push({ text: m[3], more: '' }); i++; continue; }
+    if (pad > base && items.length) { items[items.length - 1].text += ` ${line.trim()}`; i++; continue; }
+    break;
+  }
+  const tag = ordered ? 'ol' : 'ul';
+  return { html: `<${tag}${ordered && from !== 1 && Number.isFinite(from) ? ` start="${from}"` : ''}>${items.map((t) => `<li>${inline(t.text, links)}${t.more}</li>`).join('')}</${tag}>`, next: i, wide };
+}
 
 // One block to HTML, and whether it wants a wide bubble (a table or code).
 export function blockHtml(block, links) {
@@ -58,13 +137,11 @@ export function blockHtml(block, links) {
   const flushPara = () => { if (para.length) html.push(`<p>${para.map((l) => inline(l, links)).join('<br>')}</p>`); para.length = 0; };
   while (i < lines.length) {
     const line = lines[i];
-    if (/^\s*```/.test(line)) {
+    if (FENCE.test(line)) {
       flushPara();
-      const body = [];
-      i++;
-      while (i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]);
-      i++;
-      html.push(`<pre>${esc(body.join('\n'))}</pre>`);
+      const f = fenced(lines, i);
+      html.push(f.html);
+      i = f.next;
       wide = true;
       continue;
     }
@@ -78,27 +155,25 @@ export function blockHtml(block, links) {
       wide = true;
       continue;
     }
-    const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
-    if (item) {
+    if (ITEM.test(line)) {
       flushPara();
-      const ordered = /\d/.test(item[2]);
-      const items = [];
-      while (i < lines.length) {
-        const m = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i]);
-        if (m) items.push(m[3]);
-        else if (/^\s{2,}\S/.test(lines[i]) && items.length) items[items.length - 1] += ` ${lines[i].trim()}`;
-        else break;
-        i++;
-      }
-      html.push(`<${ordered ? 'ol' : 'ul'}>${items.map((t) => `<li>${inline(t, links)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`);
+      const l = list(lines, i, links);
+      html.push(l.html);
+      wide = wide || l.wide;
+      i = Math.max(l.next, i + 1);
       continue;
     }
     const h = /^#{1,6}\s+(.*)$/.exec(line);
     if (h) { flushPara(); html.push(`<h4>${inline(h[1], links)}</h4>`); i++; continue; }
-    const q = /^>\s?(.*)$/.exec(line);
-    if (q) { flushPara(); html.push(`<blockquote>${inline(q[1], links)}</blockquote>`); i++; continue; }
+    if (/^>\s?/.test(line)) {
+      flushPara();
+      const said = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) said.push(lines[i++].replace(/^>\s?/, ''));
+      html.push(`<blockquote>${said.map((l) => inline(l, links)).join('<br>')}</blockquote>`);
+      continue;
+    }
     if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { flushPara(); i++; continue; }
-    para.push(line);
+    if (line.trim()) para.push(line);
     i++;
   }
   flushPara();
@@ -107,33 +182,27 @@ export function blockHtml(block, links) {
 
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// The links a message gets from what exists: `tasks` are { ref, name } (a task's id is `machine/session`), and
-// `channels` are names. Answers a function for inline() and the refs it linked, in `seen`.
+// The links a message gets from what exists: `tasks` are { ref, name, live } (a task's id is `machine/session`;
+// `live` is false for one resolved or replaced), and `channels` are names. Answers a function for inline() and
+// the refs it linked, in `seen`.
 //   - a task's id, with or without its name before it in quotes: the task's link
-//   - a task's name in quotes, or bare when it is two words or more: the task's link
+//   - a task's name in quotes, or bare when it is two words or more: the task's link (of two tasks with one
+//     name, the live one, then the newer)
 //   - #name of a channel that exists: the channel's link
 export function linker({ tasks = [], channels = [], taskHtml, channelHtml }) {
   const seen = new Set();
   const byRef = new Map(tasks.map((t) => [t.ref.toLowerCase(), t]));
-  const named = tasks.filter((t) => t.name && t.name.length >= 3).sort((a, b) => b.name.length - a.name.length);
-  const chans = new Set(channels.map((c) => c.toLowerCase()));
+  const named = tasks.map((t, i) => ({ t, i })).filter(({ t }) => t.name && t.name.length >= 3)
+    .sort((a, b) => (b.t.name.length - a.t.name.length) || (Number(b.t.live ?? true) - Number(a.t.live ?? true)) || (b.i - a.i)).map(({ t }) => t);
+  const chans = new Map(channels.map((c) => [c.toLowerCase(), c]));
   const link = (s, hold) => {
     let out = s;
-    // "name" (machine/id), `machine/id` alone, and Task "name" (machine/id)
-    out = out.replace(/(?:(?:&quot;|“)([^”\n]{1,120}?)(?:&quot;|”)\s*)?\(?\b([\w.-]+\/(?:job:)?[0-9a-f]{8}-[0-9a-f-]{20,60})\)?/gi, (m, _name, ref) => {
+    // "name" (machine/id), `machine/id` alone, and Task "name" (machine/id). The name never crosses a quote.
+    out = out.replace(/(?:(?:&quot;|“)((?:(?!&quot;)[^“”\n]){1,120}?)(?:&quot;|”)\s*)?\(?\b([\w.-]+\/(?:job:)?[0-9a-f]{8}-[0-9a-f-]{20,60})\)?/gi, (m, _name, ref) => {
       const t = byRef.get(ref.toLowerCase());
       if (!t) return m;
       seen.add(t.ref);
       return hold(taskHtml(t));
-    });
-    // A short id after the name ("the pick a word task (studio/e350c233)") is the terminal's way of pointing: the
-    // link already does that, so the id goes, or becomes the link when the name wasn't there.
-    out = out.replace(/\s*\(?\b([\w.-]+\/[0-9a-f]{8})\b(?!-)\)?/gi, (m, short) => {
-      const t = tasks.find((x) => x.ref.toLowerCase().startsWith(short.toLowerCase()));
-      if (!t) return m;
-      if (seen.has(t.ref) || named.some((n) => n.ref === t.ref && s.includes(esc(n.name)))) return '';
-      seen.add(t.ref);
-      return ` ${hold(taskHtml(t))}`;
     });
     for (const t of named) {
       const n = reEsc(esc(t.name));
@@ -144,7 +213,16 @@ export function linker({ tasks = [], channels = [], taskHtml, channelHtml }) {
         out = out.replace(bare, (m, pre) => { seen.add(t.ref); return `${pre}${hold(taskHtml(t))}`; });
       }
     }
-    out = out.replace(/(^|[^\w&/])#([\w.-]{1,64})\b/g, (m, pre, name) => (chans.has(name.toLowerCase()) ? `${pre}${hold(channelHtml(name))}` : m));
+    // A short id after the name ("the pick a word task (studio/e350c233)") is the terminal's way of pointing: the
+    // link already does that, so the id goes when its task is linked on this line, and is the link when not.
+    out = out.replace(/\s*\(?\b([\w.-]+\/[0-9a-f]{8})\b(?!-)\)?/gi, (m, short) => {
+      const t = tasks.find((x) => x.ref.toLowerCase().startsWith(short.toLowerCase()));
+      if (!t) return m;
+      if (seen.has(t.ref)) return '';
+      seen.add(t.ref);
+      return ` ${hold(taskHtml(t))}`;
+    });
+    out = out.replace(/(^|[^\w&/])#([\w.-]{1,64})\b/g, (m, pre, name) => (chans.has(name.toLowerCase()) ? `${pre}${hold(channelHtml(chans.get(name.toLowerCase())))}` : m));
     return out;
   };
   return { link, seen };

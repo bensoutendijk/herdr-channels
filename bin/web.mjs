@@ -103,6 +103,7 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 //   { t: 'notice', id, at, task, text }        a task event the listener told a chat
 //   { t: 'relay', id, at, via, text }          the person's words, passed on to a task by a chat or the panel
 //   { t: 'asked', id, at, questions }          a question the session put with its question tool
+//   { t: 'stopped', id, at }                   the person stopped the turn here
 // and `working`: whether a turn is under way (something was said to it after its last turn ended).
 export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
   const items = [];
@@ -116,6 +117,25 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
   const prs = new Map();
   const seePrs = (s) => { for (const m of `${s ?? ''}`.matchAll(PR)) { prs.delete(m[0]); prs.set(m[0], { url: m[0], repo: m[1], number: Number(m[2]) }); } };
   const push = (it) => { steps = null; items.push(it); };
+  // What a person, or a channel on their behalf, said to the session.
+  const said = (raw, kind, id, at) => {
+    if (kind === 'channel' || raw.startsWith('<channel ')) {
+      const m = EVENT.exec(raw);
+      if (!m) return;
+      working = true;
+      const a = attrs(m[1]);
+      const words = m[2].trim();
+      if (a.source === 'tasks') push({ t: 'notice', id, at, task: a.task ?? null, text: words });
+      else { const rel = relayOf(words); push({ t: 'relay', id, at, via: rel?.via ?? null, channel: rel?.channel ?? null, text: rel ? rel.text : words }); }
+      return;
+    }
+    if (!raw || (!kind && raw.startsWith('<'))) return;
+    // Stop leaves this line in the person's name: the turn is over, and they said nothing.
+    if (/^\[Request interrupted by user/.test(raw)) { working = false; push({ t: 'stopped', id, at }); return; }
+    working = true;
+    const rel = relayOf(raw);
+    if (rel) push({ t: 'relay', id, at, via: rel.via, channel: rel.channel, text: rel.text }); else push({ t: 'me', id, at, text: raw });
+  };
   for (const line of text.split('\n')) {
     if (!line || line.length > 2_000_000) continue;
     // Lines the page never draws are skipped before they are parsed: a transcript is mostly these.
@@ -126,7 +146,14 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
     else if (r.type === 'agent-name' && r.agentName) title = r.agentName;
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
     else if (r.type === 'system' && r.subtype === 'turn_duration' && !r.isSidechain) working = false;
-    else if (r.type === 'queue-operation' && r.operation === 'enqueue') working = true;
+    else if (r.type === 'queue-operation' && r.operation === 'enqueue' && !`${r.content ?? ''}`.trimStart().startsWith('<task-notification')) working = true;
+    else if (r.type === 'attachment' && r.attachment?.type === 'queued_command' && !r.isSidechain) {
+      // Something said while a turn was under way: Claude Code takes it in mid-turn and records it here, never as
+      // a message of its own.
+      const a = r.attachment;
+      const kind = a.origin?.kind;
+      if (a.commandMode === 'prompt' && !a.isMeta && (kind === 'human' || kind === 'channel')) said(clean(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt)), kind, r.uuid || `${items.length}`, a.timestamp ?? r.timestamp ?? null);
+    }
     if ((r.type !== 'user' && r.type !== 'assistant') || r.isSidechain) continue;
     if (typeof r.cwd === 'string' && r.cwd) cwd = r.cwd;
     if (typeof r.gitBranch === 'string') branch = r.gitBranch && r.gitBranch !== 'HEAD' ? r.gitBranch : branch;
@@ -152,23 +179,12 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
       }
       const kind = r.origin?.kind;
       const raw = clean(textOf(content));
-      if (kind === 'channel' || raw.startsWith('<channel ')) {
-        const m = EVENT.exec(raw);
-        if (!m) continue;
-        working = true;
-        const a = attrs(m[1]);
-        const words = m[2].trim();
-        if (a.source === 'tasks') push({ t: 'notice', id, at, task: a.task ?? null, text: words });
-        else { const rel = relayOf(words); push({ t: 'relay', id, at, via: rel?.via ?? null, channel: rel?.channel ?? null, text: rel ? rel.text : words }); }
-        continue;
-      }
+      if (kind === 'channel' || raw.startsWith('<channel ')) { said(raw, 'channel', id, at); continue; }
       if (r.isMeta || r.isCompactSummary || r.isVisibleInTranscriptOnly || (kind && kind !== 'human')) continue;
-      if (!raw || (!kind && raw.startsWith('<'))) continue;
-      working = true;
-      const rel = relayOf(raw);
-      if (rel) push({ t: 'relay', id, at, via: rel.via, channel: rel.channel, text: rel.text }); else push({ t: 'me', id, at, text: raw });
+      said(raw, kind, id, at);
       continue;
     }
+    working = true; // the session is speaking or working: a turn is under way until its end is recorded
     for (const [i, b] of (Array.isArray(content) ? content : []).entries()) {
       if (b?.type === 'text' && b.text?.trim()) { seePrs(b.text); push({ t: 'ai', id: `${id}-${i}`, at, text: b.text.trim() }); }
       else if (b?.type === 'tool_use') {
@@ -257,6 +273,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   let listTimer = null;
   let threadTimer = null;
   let looking = false;
+  const lines = new Map(); // a chat's address → the last thing being typed into it, so messages land in order
 
   const send = (res, code, body, type = 'application/json') => {
     const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
@@ -382,10 +399,21 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const data = await body(req);
     if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open') {
       const channel = need(data.channel, NAME, 'a channel');
+      const text = path === 'chat-send' ? words(data.text) : null;
       const chat = await chatOf(channel);
       if (path === 'chat-open') return send(res, 200, { ok: true, started: Boolean(chat.started) });
-      if (chat.started && path === 'chat-send') await ready(chat.address);
-      const r = path === 'chat-stop' ? await hc(['interrupt', chat.address]) : await hc(['send', chat.address, words(data.text)]);
+      // Nothing was running, so there is nothing to stop (asking for the chat has started it, ready for next time).
+      if (path === 'chat-stop' && chat.started) return send(res, 200, { ok: true, started: true });
+      let r;
+      if (path === 'chat-stop') r = await hc(['interrupt', chat.address]);
+      else {
+        // One message at a time into a chat, each after the one before it, and the first only once a chat just
+        // started shows its prompt. "--" keeps words that open with a dash from being read as an option.
+        const before = lines.get(chat.address) ?? Promise.resolve();
+        const mine = before.catch(() => {}).then(async () => { if (chat.started) await ready(chat.address); return hc(['send', chat.address, '--', text]); });
+        lines.set(chat.address, mine);
+        try { r = await mine; } finally { if (lines.get(chat.address) === mine) lines.delete(chat.address); }
+      }
       if (r.code !== 0) return send(res, 502, { error: oneLine(r.err || r.out || 'The chat didn\'t take it.', 300) });
       lookList();
       return send(res, 200, { ok: true, started: Boolean(chat.started) });

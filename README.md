@@ -734,6 +734,11 @@ channels web --port 5000
   that runs in a terminal of its own. What you type there shows at once, as your own message.
 
   <img src="docs/web-task-steps.png" width="720" alt="A task named Cart total counts quantity open in the web app, Ready for review. Under its name, three labels: the folder shop, the branch fix-cart-qty, and a link shop #12. Below, a line Ran 2 commands, edited a file is open: Edited src/cart.js with a red line taken out and green lines put in, then Ran Run test after adding comment with the command node test.js and its output ok, then the commit command. The message box at the bottom shows Opus 5.5.">
+- **When it can't reach the computer.** If `channels web` stops or the computer sleeps, a bar under
+  the channel's name says so and the page keeps trying; it clears by itself when the server is back.
+  A message sent meanwhile isn't lost: it stays in the box, with a line saying nothing was sent.
+
+  <img src="docs/web-not-answering.png" width="720" alt="The #storefront chat with a bar under the channel's name: Channels on this computer isn't answering. Trying again. If it was stopped, start it with channels web. The sidebar's foot says studio, not answering. In the chat, a message with a bullet list and its answer pong, then a message, a folded line Ran a command, and a small line You stopped this. Above the message box a red line says Channels on this computer didn't answer. Nothing was sent, and the box still holds the words this must not be lost. A task is open beside the chat.">
 - **The tasks panel.** Tasks grouped as Needs you, Working, Ready for review and Resolved (folded).
   **Add a task…** at the bottom starts one from a line of text. In an open task, the tick resolves it,
   and **···** has **Rename** and **Move to** another channel (the address follows the task).
