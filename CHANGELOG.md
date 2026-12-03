@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.17.2](https://github.com/bensoutendijk/herdr-channels/compare/v2.17.1...v2.17.2) (2026-12-03)
+
+### Bug Fixes
+
+* A message from a channel's chat always reaches its task, queued and delivered by itself when the task can't take it at once ([#106](https://github.com/bensoutendijk/herdr-channels/issues/106)) ([4132e2f](https://github.com/bensoutendijk/herdr-channels/commit/4132e2f70e49a9fb53abeeb9955caa97f5f15e91))
+
 ## [2.17.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.17.0...v2.17.1) (2026-12-03)
 
 ### Bug Fixes
