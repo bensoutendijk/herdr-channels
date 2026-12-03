@@ -94,7 +94,7 @@ export function herdrMachine(task, { backend, data, known = [] }) {
 //   list --json, `tasks` in refresh --json
 // - everything: Everything, the built-in chat across all channels (`chat everything` makes it; list --json marks its
 //   channel `everything`), and each task's one line for the panel (`said` in list --json)
-export const ALL_FEATURES = ["chat-bg", "seen", "routines", "rename-task", "refresh", "update", "routine-edit-on", "routine-manual", "routine-dry-run", "routine-status", "routine-by", "routine-runs", "harnesses", "refresh-all", "send-by", "gate", "chat-harness", "move-task", "task-terminal", "refresh-tasks", "everything"];
+export const ALL_FEATURES = ["chat-bg", "seen", "routines", "rename-task", "refresh", "update", "routine-edit-on", "routine-manual", "routine-dry-run", "routine-status", "routine-by", "routine-runs", "harnesses", "refresh-all", "send-by", "gate", "chat-harness", "move-task", "task-terminal", "refresh-tasks", "everything", "chat-follow"];
 // What this repo's command could do before it listed its features.
 const UNLISTED = ["chat-bg", "seen", "routines", "rename-task", "refresh"];
 
