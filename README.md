@@ -734,6 +734,24 @@ channels web --port 5000
   that runs in a terminal of its own. What you type there shows at once, as your own message.
 
   <img src="docs/web-task-steps.png" width="720" alt="A task named Cart total counts quantity open in the web app, Ready for review. Under its name, three labels: the folder shop, the branch fix-cart-qty, and a link shop #12. Below, a line Ran 2 commands, edited a file is open: Edited src/cart.js with a red line taken out and green lines put in, then Ran Run test after adding comment with the command node test.js and its output ok, then the commit command. The message box at the bottom shows Opus 5.5.">
+- **Files and pictures.** Paste a picture, drop files on the chat or a task, or pick them with the +
+  button: they wait in the message box as chips and go with the message. A pasted text of more than
+  80 lines becomes a file too. They are kept in the store's `uploads` folder for 30 days (25 MB a
+  file at most), the chat or task reads them from there without asking, and a picture shows in the
+  conversation as a thumbnail that opens large.
+- **A menu on every message.** Right-click a message, or press and hold it: reply to it (or to the
+  words you selected), copy it, copy it as Markdown, copy a link to it, copy a code block, or edit
+  one of your own and send it again. The same three as buttons when the pointer is on a message.
+  Channels and tasks have a menu of their own; Shift with a right-click gives the browser's. ↑ in
+  an empty box brings back your last message.
+
+  <img src="docs/web-message-menu.png" width="720" alt="The #storefront chat. A message of the person's has a picture above it, a green thumbnail reading BLUE 42, and asks what two words are written in the image; the chat read the file and answered BLUE 42. A menu is open on that answer: Reply to this message, Copy message, Copy link to message. Below, a message that replies to it shows the quoted words BLUE 42 above Say only: got it.">
+- **Talking.** Hold Space in an empty message box (or with the keyboard nowhere) and talk; let go
+  to finish, Escape throws it away. The microphone button does the same by clicks. The words are
+  made by the browser's own speech recognition (in Chrome that is the browser maker's service, so
+  the sound leaves the computer), and nothing is sent until you press Enter.
+
+  <img src="docs/web-voice.png" width="720" alt="The message box of the #storefront chat while listening: a chip for a pasted image waiting to be sent, the words does the banner still overlap the cart button as they are heard, and under them moving bars, Listening, and Let go of Space to finish, esc throws it away. The microphone button is lit.">
 - **When it can't reach the computer.** If `channels web` stops or the computer sleeps, a bar under
   the channel's name says so and the page keeps trying; it clears by itself when the server is back.
   A message sent meanwhile isn't lost: it stays in the box, with a line saying nothing was sent.
