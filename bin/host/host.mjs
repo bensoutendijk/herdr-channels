@@ -12,7 +12,7 @@
 // Whose words: a message from the person goes at once, mid-turn too (it steers the turn). Anything else (a task's
 // notice, a routine) waits until the session is idle, because mid-turn the session reads any message as the person's.
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { cleanEnv, findTranscript, readLive } from '../harness/claude.mjs';
 import { alive, killLeft } from './procs.mjs';
@@ -88,6 +88,16 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     throw new HostError(`\`${name}\` isn’t on this computer’s PATH.`);
   };
 
+  // Which claude is on disk: an update (Claude Code's own, or a package's) changes the file or where it leads.
+  const stamp = (program) => {
+    try { const file = realpathSync(program); const st = statSync(file); return `${file}:${st.size}:${st.mtimeMs}`; } catch { return null; }
+  };
+  const outdated = (x) => {
+    if (!x.program) return false;
+    const now = stamp(x.program.path);
+    return now !== null && now !== x.program.stamp;
+  };
+
   const inTranscript = (id) => {
     const file = findTranscript(home, id);
     let text = '';
@@ -114,8 +124,10 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
       const spec = r.spec;
       const e = sessionEnv(spec);
       if (spec.cwd && !existsSync(spec.cwd)) mkdirSync(spec.cwd, { recursive: true });
+      const program = programIn(spec.claude ?? 'claude', e.PATH);
+      x.program = { path: program, stamp: stamp(program) };
       const options = {
-        cwd: spec.cwd, env: e, pathToClaudeCodeExecutable: programIn(spec.claude ?? 'claude', e.PATH),
+        cwd: spec.cwd, env: e, pathToClaudeCodeExecutable: program,
         ...(findTranscript(home, id) ? { resume: id } : { sessionId: id }),
         ...(r.model ?? spec.model ? { model: r.model ?? spec.model } : {}),
         ...(spec.permissionMode ? { permissionMode: spec.permissionMode } : {}),
@@ -174,6 +186,8 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     const r = journal.sessions[id];
     if (!r || draining || stopped || r.failed) return;
     const x = rt(id);
+    // A session left running across a Claude Code update takes its next message on the new one.
+    if (x.runner && outdated(x)) x.stale = true;
     if (x.stale && x.runner && quiet(id)) await close(id);
     const waiting = () => r.queue.filter((i) => !x.pushed.has(i.uuid));
     const free = () => r.state === 'idle' && !x.pushed.size;

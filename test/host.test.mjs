@@ -253,6 +253,32 @@ test('a changed spec is taken up once the session is idle, in the same conversat
   assert.equal(t2.options.resume, ID);
 });
 
+test('a session left running across a Claude Code update takes its next message on the new program', async (t) => {
+  const { root, sdk, make, spec, transcript } = setup(t);
+  const claude = join(root, 'claude');
+  writeFileSync(claude, '#!/bin/sh\n', { mode: 0o755 });
+  const host = make();
+  host.register(ID, { name: 'chat', spec: spec({ claude }) });
+  host.send(ID, { uuid: 'u1', text: 'Go.' });
+  const s = await until(() => sdk.last()?.pushed.length && sdk.last());
+  s.take();
+  s.done();
+  transcript('{"uuid":"u1"}\n');
+  await tick();
+  host.send(ID, { uuid: 'u2', text: 'Same program: same process.' });
+  await until(() => s.pushed.length === 2);
+  s.take();
+  s.done();
+  await tick();
+  writeFileSync(claude, '#!/bin/sh\n# newer\n');
+  assert.equal(s.closed, false, 'nothing ends until there is something to say');
+  host.send(ID, { uuid: 'u3', text: 'Next.' });
+  const t2 = await until(() => sdk.sessions.length === 2 && sdk.last().pushed.length && sdk.last());
+  assert.equal(s.closed, true);
+  assert.equal(t2.options.resume, ID);
+  assert.deepEqual(t2.pushed.map((m) => m.uuid), ['u3']);
+});
+
 test('an asked-for stop takes no new turn and ends once every turn and background job has', async (t) => {
   const { sdk, make, spec, journal } = setup(t);
   const host = make();
