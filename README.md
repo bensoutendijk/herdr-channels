@@ -190,6 +190,8 @@ on). Running the installer again updates a previous installation in place.
 | `--no-codex` | | Turn Codex tasks off again |
 | `--no-timer` | | Install without the routines timer and the session host |
 | `--no-host` | | Install without [the session host](#the-session-host) |
+| `--no-web` | | Install without the service that keeps [the web app](#the-web-app) running |
+| `--web-port <n>` | 4780 | The port that service serves it on |
 | `--no-switch` | | Install without selecting the layout |
 | `--dry-run` | | Show what would be installed without writing anything |
 | `--name <name>` | `channels` (or the next free name) | The mod and layout's name, to install beside another channels mod |
@@ -934,10 +936,18 @@ channels web --port 5000
 
 To keep it as an app of its own, use your browser's install button (in Chrome, the icon at the right
 of the address bar, or ⋮ → Cast, save and share → Install page as app): Channels then opens in its own
-window with its own Dock icon. `channels web` still has to be running.
+window with its own Dock icon. The app has to be running.
+
+**It is always running.** Where the installer adds [the session host](#the-session-host) (macOS), it
+also adds a background service, `<label>.web`, that keeps the app at http://localhost:4780 from login
+on and starts it again if it dies; `channels web` there only says where it is (and `--open` opens it).
+`channels web --stop` stops it until the next login or install. `--web-port <n>` at install moves it,
+and `--no-web` leaves the service out: then start it yourself, as above. A `channels web` you had
+started yourself makes way for the service, unless you gave it options of your own (`--host`,
+another port), which is then left alone.
 
 **It keeps itself up to date.** A new release installs by itself (the app looks for one every
-minute while a page is open, as the Herdr sidebar does), and the app moves to it by itself: the
+minute: all the time as a background service, otherwise while a page is open), and the app moves to it by itself: the
 server starts again on the new version at the same address, and each open page loads itself again
 a moment later. Nothing is run or restarted by hand. What you are typing stays: a page waits until
 you have stopped typing for a few seconds and nothing is half done (a dialog, a file on its way, a

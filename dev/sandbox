@@ -115,10 +115,12 @@ async function up(argv) {
     config.push('', '[model_providers.mock]', 'name = "mock"', `base_url = "http://127.0.0.1:${s.mockPort}/v1"`, 'wire_api = "responses"', 'env_key = "MOCK_KEY"');
   }
   writeFileSync(join(home, '.codex', 'config.toml'), `${config.join('\n')}\n`);
+  // A web app of its own, never on the port yours is on.
+  if (s.timer) s.webPort = await freePort();
   save(s);
 
   // herdr-channels from this working tree, with a launchd label of its own.
-  const inst = sh(s, process.execPath, [join(REPO, 'install.mjs'), '--projects', projects, '--label', s.label, ...(s.timer ? [] : ['--no-timer'])]);
+  const inst = sh(s, process.execPath, [join(REPO, 'install.mjs'), '--projects', projects, '--label', s.label, ...(s.timer ? ['--web-port', `${s.webPort}`] : ['--no-timer'])]);
   if (inst.status !== 0) die(`install failed:\n${inst.stdout}${inst.stderr}`);
   const wrapper = join(home, '.local', 'bin', 'channels');
   if (existsSync(wrapper)) {

@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  chatBusy, chatHarnessOf, chatPrompt, chatRunning, chatSettings, cloudLook, cloudOn, listenTick, LISTEN, LOCAL, probeAttachLater,
+  chatBusy, chatHarnessOf, ensureEverything, chatPrompt, chatRunning, chatSettings, cloudLook, cloudOn, listenTick, LISTEN, LOCAL, probeAttachLater,
   readBuild, readStore, RESTART, runJudge, updateStore, useChatHarness,
 } from './channels.mjs';
 import * as claude from './harness/claude.mjs';
@@ -392,6 +392,8 @@ export async function attend({ dir, deps, client = hostClient(dir), once = false
   let over = false;
   const stop = () => { over = true; };
   for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.once(sig, stop);
+  // Everything is there from the start: the web app has no other way to make it.
+  try { ensureEverything(dir); } catch (err) { log(err.message); }
   while (!over) {
     if ((readBuild(dir)?.id ?? null) !== build) return RESTART;
     let channels = [];

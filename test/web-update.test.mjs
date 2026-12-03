@@ -293,3 +293,16 @@ test('where the pages would be, the app says artifacts are off: in the conversat
   transcript([said(use('p1', 'Artifact', { file_path: '/work/a.html' })), result('p1', 'Published /work/a.html at https://claude.ai/artifact/QRQy2adGZUnfRrpVcKDPjb (Version 1, version id 1-0)')]);
   assert.equal((await (await fetch(`${at}/api/artifacts`)).json()).off, null);
 });
+
+test('one that is kept running installs a release with no page open', async (t) => {
+  const calls = [];
+  const run = async (args) => {
+    calls.push(args.join(' '));
+    if (args[0] === 'update' && args[1] === '--status') return { code: 0, out: JSON.stringify({ available: true, latest: '2.24.0', current: '2.23.0', update: null }), err: '' };
+    if (args[0] === 'update') return { code: 0, out: '{"started":true,"pid":1}', err: '' };
+    return { code: 0, out: JSON.stringify({ machine: 'studio', channels: [] }), err: '' };
+  };
+  await serve(t, { run, app: { selfUpdate: true, keepUpdating: true, warm: true } });
+  await new Promise((done) => setTimeout(done, 80));
+  assert.ok(calls.includes('update --bg --json'), calls.join(', '));
+});

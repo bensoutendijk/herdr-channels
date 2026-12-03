@@ -399,3 +399,28 @@ test('the SDK is installed only when it isn\'t there at the version package.json
   writeFileSync(join(sdk, 'package.json'), JSON.stringify({ version: '1.0.0' }));
   assert.match(installSdk({ node: join(bin, 'node'), repo: clone, run: () => ({ status: 1, stderr: 'offline' }) }).why, /offline/);
 });
+
+test('the web app is kept running: installed beside the host, taking over from one started by hand, never beside one with options of your own', async (t) => {
+  const { installWeb, webLabel, LABEL } = await import('../install.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'web-agent-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const store = join(home, 'store');
+  assert.equal(webLabel(LABEL), 'dev.herdr-channels.web');
+  let loaded = false;
+  const seen = [];
+  const run = (args) => { seen.push(args[0]); if (args[0] === 'print') return { status: loaded ? 0 : 1 }; if (args[0] === 'bootstrap') loaded = true; return { status: 0 }; };
+  const o = { label: LABEL, script: '/clone/bin/channels.mjs', wrapper: join(home, 'channels'), store, home, path: '/usr/bin', platform: 'darwin', run, wait: () => {} };
+  const mine = installWeb({ ...o, servers: () => [{ pid: 9, store, args: ['--port', '4999'] }] });
+  assert.equal(mine.plist, null);
+  assert.match(mine.state, /options of your own/);
+  const did = [];
+  const first = installWeb({ ...o, servers: () => [{ pid: 9, store, args: ['--open'] }], stop: () => did.push('stop'), kill: (pid) => did.push(pid) });
+  assert.deepEqual(did, ['stop', 9]);
+  assert.match(first.state, /localhost:4780/);
+  const plist = readFileSync(first.plist, 'utf8');
+  assert.match(plist, /<string>web<\/string><\/array>/);
+  assert.match(plist, /SuccessfulExit/);
+  seen.length = 0;
+  installWeb({ ...o, servers: () => [] });
+  assert.deepEqual(seen, ['print', 'kickstart'], 'left as it is, and started again if it had been stopped');
+});
