@@ -8,7 +8,8 @@
 //   /c/<channel>?pane=tasks                   …with its task list open
 //   /c/<channel>?pane=tasks&task=<task id>    …with one task open beside it
 import { ic, st } from './icons.js';
-import { age, blockHtml, blocksOf, dayLine, esc, linker, promptOptions } from './text.js';
+import { age, blockHtml, blocksOf, dayLine, esc, linker, promptOptions, quoted, quoteOf } from './text.js';
+import { joinWords, listen, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const EVERYTHING = 'everything';
@@ -27,6 +28,14 @@ const S = {
   overlay: null, // { kind: 'new-channel' | 'channel-menu' | 'task-menu', … }
   source: null,
   sourceKey: '',
+  atts: new Map(), // a message box's key → the files waiting to go with its next message
+  reply: new Map(), // a message box's key → { who, text } it replies to
+  notes: {}, // a message box → a line it has to say (why it can't listen, a file still going)
+  menu: null, // the menu open at the pointer
+  lightbox: null, // { list: [{ url, name }], i }: a picture shown large
+  voice: null, // { box, held, stop, cancel } while listening
+  lastBox: 'say', // the message box last written in
+  pt: { x: 0, y: 0 }, // where the pointer last pressed
   offline: false, // the server stopped answering
   routedKey: null, // the channel and task the page last set itself up for
   feedKey: null, // the chat and message the feed was last scrolled for
@@ -242,6 +251,20 @@ function factsHtml(th) {
   return `<div class="facts">${folder ? `<span class="fact" title="${esc(th.cwd)}">${ic('repo', 13)}${esc(folder)}</span>` : ''}${th.branch ? `<span class="fact">${ic('branch', 13)}${esc(th.branch)}</span>` : ''}${(th.prs ?? []).map((p) => `<a class="fact pr" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${ic('out', 12)}${esc(p.repo.split('/')[1])} #${p.number}</a>`).join('')}</div>`;
 }
 
+// A message's own buttons, shown while the pointer is on it. Its menu has the rest.
+const ACTBAR = `<div class="acts"><button class="ib sm" data-act="msg-reply" aria-label="Reply" title="Reply">${ic('reply', 15)}</button><button class="ib sm" data-act="msg-copy" aria-label="Copy" title="Copy">${ic('copy', 14)}</button><button class="ib sm" data-act="msg-more" aria-label="More" title="More">${ic('more', 15)}</button></div>`;
+// The files that went with a message: pictures as thumbnails that open large, the rest as files to open.
+function filesHtml(files = []) {
+  const shown = files.filter((f) => f.kind === 'image' && fileUrl(f));
+  const rest = files.filter((f) => !(f.kind === 'image' && fileUrl(f)));
+  return `${shown.length ? `<div class="thumbs">${shown.map((f) => `<button class="thumb" data-act="zoom" data-url="${esc(fileUrl(f))}" data-name="${esc(f.name)}" aria-label="Open ${esc(f.name)}"><img src="${esc(fileUrl(f))}" alt="${esc(f.name)}"></button>`).join('')}</div>` : ''}${rest.map((f) => (fileUrl(f) ? `<a class="att sent" href="${esc(fileUrl(f))}" download="${esc(f.name)}"><span class="th">${ic('file', 16)}</span><span class="an">${esc(f.name)}</span></a>` : `<span class="att sent"><span class="th">${ic('file', 16)}</span><span class="an">${esc(f.name)}</span></span>`)).join('')}`;
+}
+// One of the person's own messages: what it replies to, its files, its words.
+function mineHtml(it, { cls = '', attrs = '', cap = '', bar = true } = {}) {
+  const { quote, text } = quoted(it.text);
+  return `<div class="msg me${cls}" ${attrs} data-kind="me">${quote ? `<div class="quote"><span class="bar"></span>${ic('reply', 12)}<span class="qt">${esc(quote)}</span></div>` : ''}${filesHtml(it.files)}${text ? `<div class="bub">${bubbles(text, (s) => s).map((b) => b.html).join('')}</div>` : ''}${cap}${bar ? ACTBAR : ''}</div>`;
+}
+
 // A conversation's items as HTML. `chat` is the channel whose chat this is (null for a task's own view).
 function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const known = chat ? tasksFor(chat) : [];
@@ -260,13 +283,13 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     const hl = S.route.m === it.id ? ' hl' : '';
     if (it.t === 'me') {
       if (idx === first) { out.push(`<div class="brief" ${mark}><span style="display:flex;gap:8px;align-items:center">${ic('file', 14)}<b>Brief</b></span><span>${bubbles(it.text, links).map((b) => b.html).join('')}</span></div>`); return; }
-      out.push(`<div class="msg me${hl}" ${mark}><div class="bub">${bubbles(it.text, (s) => s).map((b) => b.html).join('')}</div></div>`);
+      out.push(mineHtml(it, { cls: hl, attrs: `${mark} data-mid="${esc(it.id)}"` }));
     } else if (it.t === 'relay') {
       // What you typed into the task is your message, plain. What the chat passed on says so.
-      out.push(`<div class="msg me${it.via === 'panel' ? '' : ' relay'}${hl}" ${mark}><div class="bub">${bubbles(it.text, (s) => s).map((b) => b.html).join('')}</div>${it.via === 'panel' ? '' : `<span class="cap">${ic('chat', 12)}You, passed on by ${it.channel ? `the #${esc(it.channel)} chat` : 'the chat'}</span>`}</div>`);
+      out.push(mineHtml(it, { cls: `${it.via === 'panel' ? '' : ' relay'}${hl}`, attrs: `${mark} data-mid="${esc(it.id)}"`, cap: it.via === 'panel' ? '' : `<span class="cap">${ic('chat', 12)}You, passed on by ${it.channel ? `the #${esc(it.channel)} chat` : 'the chat'}</span>` }));
     } else if (it.t === 'ai') {
       seen.clear();
-      for (const b of bubbles(it.text, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark}><div class="bub">${b.html}</div></div>`);
+      for (const b of bubbles(it.text, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="ai"><div class="bub">${b.html}</div>${ACTBAR}</div>`);
       lastSeen = [...seen];
     } else if (it.t === 'steps') {
       const open = S.open.has(it.id);
@@ -286,7 +309,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       for (const q of it.questions) out.push(`<div class="msg" ${mark}><div class="bub"><p>${esc(q.question)}</p>${q.options.length ? `<ul>${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? `: ${esc(o.description)}` : ''}</li>`).join('')}</ul>` : ''}</div></div>`);
     }
   });
-  for (const p of pending) out.push(`<div class="msg me" style="opacity:.6"><div class="bub"><p>${esc(p.text).replace(/\n/g, '<br>')}</p></div></div>`);
+  for (const p of pending) out.push(mineHtml(p, { attrs: 'style="opacity:.6"', bar: false }));
   const last = items[items.length - 1];
   // A task that waits on you isn't working, though its turn hasn't ended: its question is what shows.
   const asks = chat ? chatPrompt(chat) : null;
@@ -317,7 +340,7 @@ function sideHtml() {
     const n = c.everything ? total : needCount(c);
     const unseen = !n && liveTasks(c).some((t) => t.unread);
     const draft = c.name !== sel && localStorage.getItem(`draft:${c.id}`);
-    return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav title="${esc(c.everything ? 'Everything' : c.name)}" aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
+    return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}" title="${esc(c.everything ? 'Everything' : c.name)}" aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
   };
   const v = S.data?.updates?.build?.version;
   return `<div class="side-top"><span class="brand">Channels</span></div>
@@ -332,7 +355,7 @@ function archivedHtml() {
   const gone = allChannels().filter((c) => c.archived_at && !c.everything);
   if (!gone.length) return '';
   const open = S.archivedOpen || gone.some((c) => c.name === S.route.channel);
-  return `<button class="row" data-act="archived" title="Archived channels" aria-label="Archived channels" aria-expanded="${open}"><span class="chi">${ic('archive', 15)}</span><span class="nm">Archived</span><span class="tail" style="display:inline-flex;color:var(--mut)">${ic(open ? 'down' : 'right', 13)}</span></button>${open ? gone.map((c) => `<a class="row off${c.name === S.route.channel ? ' sel' : ''}" href="${esc(pathOf(c.name))}" data-nav>${chi(c)}<span class="nm">${esc(c.name)}</span></a>`).join('') : ''}`;
+  return `<button class="row" data-act="archived" title="Archived channels" aria-label="Archived channels" aria-expanded="${open}"><span class="chi">${ic('archive', 15)}</span><span class="nm">Archived</span><span class="tail" style="display:inline-flex;color:var(--mut)">${ic(open ? 'down' : 'right', 13)}</span></button>${open ? gone.map((c) => `<a class="row off${c.name === S.route.channel ? ' sel' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}">${chi(c)}<span class="nm">${esc(c.name)}</span></a>`).join('') : ''}`;
 }
 
 function headHtml() {
@@ -361,7 +384,7 @@ function chatParts() {
 function taskRow(t, { showChannel = false } = {}) {
   const ref = refOf(t);
   const sub = t.dismissed ? '' : `<span class="${stateClass(t)}">${stateWords(t)}</span>${t.said?.text ? ` · ${esc(t.said.text.replace(/^asks: /, ''))}` : t.doing && t.standing === 'working' ? ` · ${esc(t.doing)}` : ''}`;
-  return `<a class="task${t.dismissed ? ' dim' : ''}" href="${esc(href({ pane: 'tasks', task: ref }))}" data-nav style="color:inherit;text-decoration:none">${ringOf(t)}
+  return `<a class="task${t.dismissed ? ' dim' : ''}" href="${esc(href({ pane: 'tasks', task: ref }))}" data-nav data-ref="${esc(ref)}" style="color:inherit;text-decoration:none">${ringOf(t)}
 <div class="bd"><span class="t">${esc(t.name || 'Task')}${t.unread && !t.dismissed ? '<span class="dot" aria-label="Not seen yet"></span>' : ''}</span>${sub ? `<span class="s">${sub}</span>` : ''}<span class="m">${ic(machineIcon(t.machine), 12)}${esc(t.machine)}${showChannel ? ` · #${esc(t.channel)}` : ''}</span></div>
 <span class="age">${esc(age(t.said?.at ?? t.added_at))}</span></a>`;
 }
@@ -557,6 +580,14 @@ function render() {
     $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && t.standing === 'working'));
     if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : needs(t) ? 'Or answer in your own words' : 'Message this task';
   }
+  for (const box of ['say', 'tsay']) {
+    put(`${box}-top`, topHtml(box));
+    const on = S.voice?.box === box;
+    $(`#${box}-v`).hidden = !on;
+    if (on) $(`#${box}-v .vhint`).textContent = S.voice.held ? 'Let go of Space to finish · esc throws it away' : 'Click the microphone to finish · esc throws it away';
+    $(`#${box}-mic`).classList.toggle('rec', on);
+    $(`#${box}`).closest('.cmp').classList.toggle('drop', S.dropBox === box);
+  }
   put('over', overlayHtml());
   const total = allChannels().filter((x) => !x.archived_at).reduce((n, x) => n + needCount(x), 0);
   document.title = `${total ? `(${total}) ` : ''}${c ? (c.everything ? 'Everything' : `#${c.name}`) : 'Channels'}`;
@@ -577,7 +608,7 @@ function routed() {
   }
   const t = S.route.task ? taskByRef(S.route.task) : null;
   const tsay = $('#tsay');
-  if (tsay.dataset.task !== (S.route.task ?? '')) { tsay.dataset.task = S.route.task ?? ''; tsay.value = ''; grow(tsay); }
+  if (tsay.dataset.task !== (S.route.task ?? '')) { tsay.dataset.task = S.route.task ?? ''; tsay.value = S.route.task ? localStorage.getItem(`draft:t:${S.route.task}`) ?? '' : ''; grow(tsay); }
   if (t?.unread) post('task-seen', { ref: refOf(t) });
   if (t && t.session_id && !S.threads.has(t.session_id)) fetch(`/api/thread?session=${t.session_id}`).then((r) => r.json()).then((d) => { if (d.session) { S.threads.set(d.session, d); render(); } }).catch(() => {});
   // The chat goes to its end (or to the linked message) when it is another chat or another message: opening the
@@ -600,39 +631,41 @@ function grow(ta) {
 }
 
 // ---------- doing ----------
-async function say(text) {
+async function say(text, files = []) {
   const c = current();
   const words = text.trim();
-  if (!c || !words) return;
+  if (!c || (!words && !files.length)) return;
   localStorage.removeItem(`draft:${c.id}`);
   // What didn't go is put back: in the box when it is empty and still this channel's, and as the channel's draft.
   const back = () => {
     const ta = $('#say');
     if (current()?.id === c.id && !ta.value) { ta.value = words; grow(ta); }
-    if (!localStorage.getItem(`draft:${c.id}`)) localStorage.setItem(`draft:${c.id}`, words);
+    if (words && !localStorage.getItem(`draft:${c.id}`)) localStorage.setItem(`draft:${c.id}`, words);
+    if (files.length) S.atts.set(`c:${c.id}`, [...files.map((f) => ({ ...f, key: f.id, sub: 'Not sent yet' })), ...(S.atts.get(`c:${c.id}`) ?? [])]);
   };
   const held = chatPrompt(c);
   if (held) { if (!(await post('chat-answer', held.kind === 'question' ? { id: held.id, said: words } : { id: held.id, decision: 'deny', said: words }))) back(); return; }
-  const mine = { text: words, at: Date.now() };
+  const mine = { text: words, at: Date.now(), files };
   S.pending.set(c.id, [...(S.pending.get(c.id) ?? []), mine]);
   if (S.route.m && current()?.id === c.id) go({ pane: S.route.pane, task: S.route.task }, { replace: true }); // back to following the chat
   render();
   const f = $('#feed');
   f.scrollTop = f.scrollHeight;
-  const r = await post('chat-send', { channel: c.name, text: words });
+  const r = await post('chat-send', { channel: c.name, text: words, files: files.map((f) => f.id) });
   if (!r) { S.pending.set(c.id, (S.pending.get(c.id) ?? []).filter((p) => p !== mine)); back(); render(); }
 }
-async function tell(ref, text) {
+async function tell(ref, text, files = []) {
   const words = text.trim();
-  if (!words) return;
+  if (!ref || (!words && !files.length)) return;
   S.picks.delete(ref);
   // It shows at once, as sent, and settles when the task's conversation has it.
-  const mine = { text: words, at: Date.now() };
+  const mine = { text: words, at: Date.now(), files };
   S.pending.set(ref, [...(S.pending.get(ref) ?? []), mine]);
   render();
   const f = $('#tfeed');
   if (f) f.scrollTop = f.scrollHeight;
-  if (!(await post('task-send', { ref, text: words }))) {
+  if (!(await post('task-send', { ref, text: words, files: files.map((f) => f.id) }))) {
+    if (files.length) S.atts.set(`t:${ref}`, [...files.map((f) => ({ ...f, key: f.id, sub: 'Not sent yet' })), ...(S.atts.get(`t:${ref}`) ?? [])]);
     S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p !== mine));
     const ta = $('#tsay');
     if (S.route.task === ref && !ta.value) { ta.value = words; grow(ta); }
@@ -640,7 +673,269 @@ async function tell(ref, text) {
   }
 }
 
+// ---------- what goes with a message: files, a reply, words spoken ----------
+// A message box's things are kept by what it writes to: a channel's chat, or a task.
+const keyOf = (box) => (box === 'say' ? (current() ? `c:${current().id}` : null) : S.route.task ? `t:${S.route.task}` : null);
+const boxOpen = (box) => { const w = $(`#${box}`)?.closest('.cmp-wrap'); return Boolean(w) && !w.hidden && !(box === 'tsay' && $('#pan').hidden); };
+const sizeWords = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+const fileUrl = (f) => f.url ?? (f.id ? `/api/file/${encodeURIComponent(f.id)}` : null);
+function note(box, text) { if (text) S.notes[box] = text; else delete S.notes[box]; render(); }
+
+// Above the words in a message box: what it replies to, the files going with it, and anything it has to say.
+function topHtml(box) {
+  const key = keyOf(box);
+  const r = key ? S.reply.get(key) : null;
+  const list = key ? S.atts.get(key) ?? [] : [];
+  const says = S.notes[box];
+  return `${r ? `<div class="rstrip">${ic('reply', 14)}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Replying to <b>${esc(r.who)}</b> · ${esc(r.text)}</span><span class="sp"></span><button type="button" class="ib sm" data-act="reply-cancel" data-box="${box}" aria-label="Cancel reply">${ic('x', 14)}</button></div>` : ''}${list.length ? `<div class="atts">${list.map((a) => `<div class="att${a.error ? ' bad' : ''}"><span class="th">${a.kind === 'image' && a.url ? `<img src="${esc(a.url)}" alt="">` : ic('file', 16)}</span><span class="an">${esc(a.name)}<small>${esc(a.error ?? (a.busy ? 'Sending…' : a.sub))}</small></span><button type="button" class="ib sm" data-act="att-remove" data-box="${box}" data-key="${esc(a.key)}" aria-label="Remove ${esc(a.name)}">${ic('x', 13)}</button></div>`).join('')}</div>` : ''}${says ? `<div class="cmp-note" role="status">${ic('mic', 15)}<span>${esc(says)}</span></div>` : ''}`;
+}
+
+// Files picked, dropped or pasted go to the server at once, and wait in the box as chips until the message is sent.
+async function addFiles(box, files, { label = null, sub = null } = {}) {
+  const key = keyOf(box);
+  if (!key || !boxOpen(box) || !files.length) return;
+  delete S.notes[box];
+  const made = [...files].slice(0, 12).map((f, i) => {
+    const image = /^image\/(png|jpeg|gif|webp)$/.test(f.type);
+    const pasted = image && /^image\.\w+$/.test(f.name ?? '');
+    return { f, a: { key: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}`, name: label ?? (pasted ? 'Pasted image' : f.name || 'file'), kind: image ? 'image' : 'file', url: image ? URL.createObjectURL(f) : null, sub: sub ?? sizeWords(f.size), busy: true } };
+  });
+  S.atts.set(key, [...(S.atts.get(key) ?? []), ...made.map((m) => m.a)]);
+  render();
+  await Promise.all(made.map(async ({ f, a }) => {
+    try {
+      const r = await fetch(`/api/upload?name=${encodeURIComponent(label && !f.name ? label : f.name || 'file')}`, { method: 'POST', headers: { 'content-type': f.type || 'application/octet-stream' }, body: f });
+      const out = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(out.error || 'That file didn\'t go.');
+      a.id = out.id;
+    } catch (err) { a.error = err instanceof TypeError ? 'Not sent: no answer' : err.message; }
+    a.busy = false;
+    render();
+  }));
+}
+
+function replyTo(box, who, text) {
+  const key = keyOf(box);
+  if (!key) return;
+  const words = `${text}`.replace(/\s+/g, ' ').trim();
+  S.reply.set(key, { who, text: words.length > 280 ? `${words.slice(0, 279).trimEnd()}…` : words });
+  render();
+  $(`#${box}`).focus();
+}
+function editAgain(box, text) {
+  const ta = $(`#${box}`);
+  ta.value = text;
+  grow(ta);
+  ta.focus();
+  ta.setSelectionRange(text.length, text.length);
+  saveDraft(box);
+}
+const draftKey = (box) => (box === 'say' ? (current() ? `draft:${current().id}` : null) : S.route.task ? `draft:t:${S.route.task}` : null);
+function saveDraft(box) {
+  const k = draftKey(box);
+  if (!k) return;
+  const v = $(`#${box}`).value;
+  if (v) localStorage.setItem(k, v); else localStorage.removeItem(k);
+}
+
+// Enter, or the send button: the words, with the reply they answer and the files that arrived.
+function submit(box) {
+  const ta = $(`#${box}`);
+  if (S.voice?.box === box) S.voice.stop();
+  const key = keyOf(box);
+  if (!key) return;
+  const answering = box === 'say' && chatPrompt(current()); // an answer to the chat's own question is words alone
+  const list = answering ? [] : S.atts.get(key) ?? [];
+  if (list.some((a) => a.busy)) { note(box, 'A file is still on its way. Send when it has arrived.'); return; }
+  const files = list.filter((a) => a.id).map((a) => ({ id: a.id, name: a.name, kind: a.kind, url: a.url }));
+  const r = answering ? null : S.reply.get(key);
+  const words = ta.value.trim();
+  if (!words && !files.length) return;
+  const text = `${r ? `${quoteOf(r.text)}\n\n` : ''}${words}`;
+  ta.value = '';
+  grow(ta);
+  if (!answering) { S.atts.delete(key); S.reply.delete(key); }
+  delete S.notes[box];
+  const k = draftKey(box);
+  if (k) localStorage.removeItem(k);
+  if (box === 'say') say(text, files); else tell(S.route.task, text, files);
+}
+
+// ---------- menus at the pointer ----------
+function openMenu(x, y, items) {
+  // No rule first or last, and never two together.
+  const list = items.filter(Boolean).filter((it, i, all) => !it.sep || (i > 0 && i < all.length - 1 && !all[i - 1].sep));
+  while (list.length && list[list.length - 1].sep) list.pop();
+  if (!list.length) return;
+  S.menu = { x, y, items: list, at: Date.now() };
+  const el = $('#menu');
+  el.innerHTML = `<div class="pop ctx" role="menu" style="left:${x}px;top:${y}px">${list.map((it, i) => (it.sep ? '<div class="sepr"></div>' : it.head ? `<div class="pop-h">${esc(it.head)}</div>` : `<button class="mi" role="menuitem" data-menu="${i}">${it.html ?? ic(it.icon, 15)}<span>${esc(it.label)}</span>${it.key ? `<span class="k">${esc(it.key)}</span>` : ''}</button>`)).join('')}</div>`;
+  const pop = el.firstElementChild;
+  const r = pop.getBoundingClientRect();
+  pop.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`;
+  pop.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8))}px`;
+  pop.querySelector('.mi')?.focus({ preventScroll: true });
+}
+function closeMenu() {
+  if (!S.menu) return false;
+  S.menu = null;
+  $('#menu').innerHTML = '';
+  return true;
+}
+// A word by the pointer that something happened, gone in a moment: "Copied".
+function tip(text) {
+  const el = $('#tipl');
+  el.textContent = text;
+  el.style.left = `${S.pt.x}px`;
+  el.style.top = `${S.pt.y}px`;
+  el.hidden = false;
+  clearTimeout(tip.timer);
+  tip.timer = setTimeout(() => { el.hidden = true; }, 1300);
+}
+async function copy(text, said = 'Copied') {
+  try { await navigator.clipboard.writeText(text); } catch {
+    const ta = Object.assign(document.createElement('textarea'), { value: text });
+    ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch { said = 'Couldn’t copy'; }
+    ta.remove();
+  }
+  tip(said);
+}
+const selectionIn = (el) => { const s = getSelection(); return s && !s.isCollapsed && s.anchorNode && el.contains(s.anchorNode) && el.contains(s.focusNode) ? s.toString().trim() : ''; };
+
+// What can be done with one message: the same from a right-click, a long press, or its "more" button.
+function msgItems(msg, target) {
+  const inTask = Boolean(msg.closest('#tfeed'));
+  const box = inTask ? 'tsay' : 'say';
+  const t = inTask ? taskByRef(S.route.task) : null;
+  const th = inTask ? (t?.session_id ? S.threads.get(t.session_id) : null) : (current()?.chat?.session_id ? S.threads.get(current().chat.session_id) : null);
+  const id = msg.dataset.mid;
+  const it = th?.items.find((i) => i.id === id) ?? null;
+  const mine = msg.dataset.kind === 'me';
+  const who = mine ? 'You' : inTask ? 'Task' : 'Chat';
+  const sel = selectionIn(msg);
+  const pre = target?.closest?.('pre');
+  const plain = (msg.querySelector('.bub')?.innerText ?? '').trim();
+  const write = boxOpen(box);
+  const own = mine && it?.text ? quoted(it.text).text : '';
+  return [
+    sel && write && { icon: 'reply', label: 'Quote the selection', run: () => replyTo(box, who, sel) },
+    sel && { icon: 'copy', label: 'Copy the selection', run: () => copy(sel) },
+    sel && { sep: true },
+    write && plain && { icon: 'reply', label: 'Reply to this message', run: () => replyTo(box, who, plain) },
+    plain && { icon: 'copy', label: 'Copy message', run: () => copy(plain) },
+    !mine && it?.text && it.text.trim() !== plain && { icon: 'file', label: 'Copy as Markdown', run: () => copy(it.text) },
+    !inTask && id && { icon: 'link', label: 'Copy link to message', run: () => copy(location.origin + href({ m: id }), 'Link copied') },
+    inTask && { icon: 'link', label: 'Copy link to task', run: () => copy(location.origin + href({ pane: 'tasks', task: S.route.task }), 'Link copied') },
+    pre && { sep: true },
+    pre && { icon: 'copy', label: 'Copy the code', run: () => copy(pre.textContent) },
+    own && write && { sep: true },
+    own && write && { icon: 'pencil', label: 'Edit and send again', key: '↑', run: () => editAgain(box, own) },
+  ];
+}
+function channelItems(name) {
+  const c = channelNamed(name);
+  if (!c) return [];
+  const url = pathOf(c.name);
+  return [
+    { icon: 'out', label: 'Open in a new tab', run: () => window.open(url, '_blank', 'noopener') },
+    !c.everything && { icon: 'gear', label: 'Channel settings', run: () => { go({ channel: c.name }); ACTS['edit-channel'](); } },
+    { icon: 'link', label: 'Copy link', run: () => copy(location.origin + url, 'Link copied') },
+    !c.everything && { sep: true },
+    !c.everything && (c.archived_at ? { icon: 'refresh', label: 'Restore channel', run: () => post('channel-restore', { channel: c.name }) } : { icon: 'archive', label: 'Archive channel', run: () => { go({ channel: c.name }); ACTS.archive(); } }),
+  ];
+}
+function taskItems(ref) {
+  const t = taskByRef(ref);
+  if (!t) return [];
+  const url = href({ channel: current()?.everything ? current().name : t.channel, pane: 'tasks', task: ref });
+  const others = openChannels().filter((c) => c.name !== t.channel);
+  return [
+    { icon: 'out', label: 'Open in a new tab', run: () => window.open(url, '_blank', 'noopener') },
+    !t.dismissed && { icon: 'check', label: 'Resolve', run: () => post('task-dismiss', { ref }) },
+    { icon: 'pencil', label: 'Rename', run: () => ACTS['task-rename']({ dataset: { ref } }) },
+    { icon: 'link', label: 'Copy link', run: () => copy(location.origin + url, 'Link copied') },
+    others.length && { sep: true },
+    others.length && { head: 'Move to' },
+    ...others.map((c) => ({ html: chi(c, 18), label: c.name, run: () => ACTS['task-move']({ dataset: { ref, channel: c.name } }) })),
+  ];
+}
+// The menu for whatever is under the pointer, or null when the browser's own menu should show (a link in a
+// message, a text field, anything else).
+function menuFor(target) {
+  if (target.closest('textarea, input, .pop, .lbx')) return null;
+  const row = target.closest('.side a.row[data-channel]');
+  if (row) return channelItems(row.dataset.channel);
+  const task = target.closest('a.task[data-ref]');
+  if (task) return taskItems(task.dataset.ref);
+  const msg = target.closest('.msg[data-mid]');
+  if (msg && !target.closest('a[href]')) return msgItems(msg, target);
+  return null;
+}
+
+// ---------- a picture, large ----------
+function drawLightbox() {
+  const L = S.lightbox;
+  const el = $('#lightbox');
+  if (!L) { el.innerHTML = ''; return; }
+  const f = L.list[L.i];
+  const many = L.list.length > 1;
+  el.innerHTML = `<div class="lbx" role="dialog" aria-modal="true" aria-label="${esc(f.name)}${many ? `, ${L.i + 1} of ${L.list.length}` : ''}" data-act="zoom-close"><div class="lbx-hd"><span>${esc(f.name)}</span>${many ? `<span class="n">${L.i + 1} of ${L.list.length}</span>` : ''}<span class="sp"></span>${many ? `<button class="ib" data-act="zoom-step" data-d="-1" aria-label="Previous" title="Previous (←)">${ic('left', 17)}</button><button class="ib" data-act="zoom-step" data-d="1" aria-label="Next" title="Next (→)">${ic('right', 17)}</button>` : ''}<a class="ib" href="${esc(f.url)}" download="${esc(f.name)}" aria-label="Download" title="Download">${ic('dl', 16)}</a><button class="ib" data-act="zoom-close" data-force aria-label="Close" title="Close (esc)">${ic('x', 17)}</button></div><div class="lbx-bd" data-ground><img src="${esc(f.url)}" alt="${esc(f.name)}"></div></div>`;
+  el.querySelector('[data-force]').focus();
+}
+function zoomStep(d) {
+  const L = S.lightbox;
+  if (!L) return;
+  L.i = (L.i + d + L.list.length) % L.list.length;
+  drawLightbox();
+}
+
+// ---------- talking ----------
+function startVoice(box, held = false) {
+  if (S.voice || !boxOpen(box)) return;
+  const ta = $(`#${box}`);
+  delete S.notes[box];
+  const base = ta.value;
+  const h = listen({
+    lang: navigator.language || 'en-US',
+    onWords: (final, interim) => { ta.value = joinWords(base, `${final}${interim}`); grow(ta); ta.scrollTop = ta.scrollHeight; },
+    onEnd: ({ final, error }) => {
+      S.voice = null;
+      if (error === 'cancelled') ta.value = base;
+      else {
+        ta.value = joinWords(base, final);
+        if (error) S.notes[box] = WHY[error] ?? 'Listening stopped.';
+        else if (!final) S.notes[box] = WHY['no-speech'];
+      }
+      grow(ta);
+      saveDraft(box);
+      ta.focus();
+      render();
+    },
+  });
+  if (!h) { note(box, WHY.unsupported); return; }
+  if (!S.voice && h) S.voice = { box, held, ...h }; // unless it ended at once (not allowed)
+  if (S.notes[box]) S.voice = null;
+  render();
+}
+
 const ACTS = {
+  attach: (el) => $(`#${el.dataset.box}-file`).click(),
+  'att-remove': (el) => { const key = keyOf(el.dataset.box); const list = (S.atts.get(key) ?? []).filter((a) => a.key !== el.dataset.key); if (list.length) S.atts.set(key, list); else S.atts.delete(key); render(); },
+  'reply-cancel': (el) => { S.reply.delete(keyOf(el.dataset.box)); render(); $(`#${el.dataset.box}`).focus(); },
+  mic: (el) => { if (S.voice) S.voice.stop(); else startVoice(el.dataset.box); },
+  'msg-reply': (el) => { const msg = el.closest('.msg'); msgItems(msg, msg).find((i) => i && i.label === 'Reply to this message')?.run(); },
+  'msg-copy': (el) => { const msg = el.closest('.msg'); copy((msg.querySelector('.bub')?.innerText ?? '').trim()); },
+  'msg-more': (el) => { const msg = el.closest('.msg'); const r = el.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, msgItems(msg, msg)); },
+  zoom: (el) => {
+    const all = [...el.closest('.msg').querySelectorAll('.thumb')].map((b) => ({ url: b.dataset.url, name: b.dataset.name }));
+    S.lightbox = { list: all, i: Math.max(0, all.findIndex((f) => f.url === el.dataset.url)), from: el };
+    drawLightbox();
+  },
+  'zoom-step': (el) => zoomStep(Number(el.dataset.d)),
+  'zoom-close': (el, e) => { if (el.dataset.force != null || e.target === el || e.target.dataset?.ground != null) { const from = S.lightbox?.from; S.lightbox = null; drawLightbox(); from?.focus?.(); } },
   fold: (el) => { const id = el.dataset.id; if (S.open.has(id)) S.open.delete(id); else S.open.add(id); render(); },
   pill: (el) => say(el.dataset.text),
   archived: () => { S.archivedOpen = !S.archivedOpen; render(); },
@@ -711,14 +1006,21 @@ const ACTS = {
   stop: () => { const c = current(); if (c) post('chat-stop', { channel: c.name }); },
 };
 
+// A message box: what goes with the message above its words, and under them the buttons to attach, talk and send.
+const boxHtml = (box, label, model, stop, stopAct) => `<form class="cmp" data-form="${box}" data-box="${box}"><div id="${box}-top"></div><textarea id="${box}" rows="1" aria-label="${label}" enterkeyhint="send"></textarea><div class="cmp-ft"><button type="button" class="ib" data-act="attach" data-box="${box}" aria-label="Attach files or images" title="Attach files or images (or paste, or drop them)">${ic('plus', 17)}</button><input type="file" id="${box}-file" data-box="${box}" multiple hidden><span class="vstat" id="${box}-v" hidden><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Listening</span><span class="vhint"></span></span><span class="sp"></span><span class="hint" id="${model}"></span><button type="button" class="stopb" id="${stop}" data-act="${stopAct}" hidden><span class="sq"></span>Stop</button><button type="button" class="ib" id="${box}-mic" data-act="mic" data-box="${box}" aria-label="Talk" title="Talk (or hold Space in an empty box)">${ic('mic', 16)}</button><button class="send" aria-label="Send" title="Send">${ic('up', 16)}</button></div></form>`;
+
 function start() {
   $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
 <main class="main"><header class="hd" id="hd"></header><div id="conn"></div><div class="feed" id="feed"><div class="col" id="col"></div></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
-<div class="cmp-wrap" id="cmp"><form class="cmp" data-form="say"><textarea id="say" rows="1" aria-label="Message"></textarea><div class="cmp-ft"><span class="sp"></span><span class="hint" id="model"></span><button type="button" class="stopb" id="stop" data-act="stop" hidden><span class="sq"></span>Stop</button><button class="send" aria-label="Send">${ic('up', 16)}</button></div></form></div></main>
-<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden><form class="cmp" data-form="tell"><textarea id="tsay" rows="1" aria-label="Message this task"></textarea><div class="cmp-ft"><span class="sp"></span><span class="hint" id="tmodel"></span><button type="button" class="stopb" id="tstop" data-act="task-stop" hidden><span class="sq"></span>Stop</button><button class="send" aria-label="Send">${ic('up', 16)}</button></div></form></div></aside>
-<div id="over"></div>`;
+<div class="cmp-wrap" id="cmp">${boxHtml('say', 'Message', 'model', 'stop', 'stop')}</div></main>
+<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
+<div id="over"></div><div id="lightbox"></div><div id="menu"></div><div id="tipl" class="tipl" role="status" hidden></div>`;
   const app = $('#app');
   app.addEventListener('click', (e) => {
+    if (Date.now() - (S.pressedLong ?? 0) < 700) { e.preventDefault(); return; } // the click that ends a long press
+    const item = e.target.closest('[data-menu]');
+    if (item) { const it = S.menu?.items[Number(item.dataset.menu)]; closeMenu(); it?.run(); return; }
+    if (closeMenu() && !e.target.closest('[data-act="msg-more"]')) return;
     const nav = e.target.closest('[data-nav]');
     if (nav && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(nav.getAttribute('href')); return; }
     const el = e.target.closest('[data-act]');
@@ -733,8 +1035,7 @@ function start() {
   app.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target.dataset.form;
-    if (form === 'say') { const ta = $('#say'); const v = ta.value; ta.value = ''; grow(ta); say(v); }
-    if (form === 'tell') { const ta = $('#tsay'); const v = ta.value; ta.value = ''; grow(ta); if (S.route.task) tell(S.route.task, v); }
+    if (form === 'say' || form === 'tsay') submit(form);
     if (form === 'add-task') {
       const c = current();
       const inp = e.target.elements.brief;
@@ -800,9 +1101,108 @@ function start() {
   app.addEventListener('input', (e) => {
     if (!e.target.matches('#say, #tsay')) return;
     grow(e.target);
-    const c = current();
-    if (e.target.id === 'say' && c) { if (e.target.value) localStorage.setItem(`draft:${c.id}`, e.target.value); else localStorage.removeItem(`draft:${c.id}`); }
+    saveDraft(e.target.id);
+    if (S.notes[e.target.id]) note(e.target.id, null);
   });
+  app.addEventListener('change', (e) => { if (e.target.matches('input[type=file][data-box]')) { addFiles(e.target.dataset.box, [...e.target.files]); e.target.value = ''; } });
+  app.addEventListener('focusin', (e) => { if (e.target.matches('#say, #tsay')) S.lastBox = e.target.id; });
+  const boxFor = (target) => (target?.matches?.('#say, #tsay') ? target.id : target?.closest?.('#pan') && boxOpen('tsay') ? 'tsay' : boxOpen(S.lastBox) ? S.lastBox : 'say');
+  // Paste: files and pictures become attachments, and so does a text too long to read in the box.
+  document.addEventListener('paste', (e) => {
+    const inBox = e.target.matches?.('#say, #tsay');
+    if (!inBox && e.target.matches?.('input, textarea, [contenteditable]')) return;
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (files.length) { e.preventDefault(); addFiles(boxFor(e.target), files); return; }
+    const text = e.clipboardData?.getData('text/plain') ?? '';
+    const lines = text.split('\n').length;
+    if (inBox && (text.length > 6000 || lines > 80)) { e.preventDefault(); addFiles(e.target.id, [new File([text], 'pasted-text.txt', { type: 'text/plain' })], { label: 'Pasted text', sub: `${lines} line${lines === 1 ? '' : 's'}` }); }
+  });
+  // Drop: files dragged anywhere over the chat go to its box, over the task panel to the task's.
+  const dragBox = (e) => ([...(e.dataTransfer?.types ?? [])].includes('Files') ? (e.target.closest?.('#pan') && boxOpen('tsay') ? 'tsay' : boxOpen('say') ? 'say' : null) : null);
+  document.addEventListener('dragover', (e) => { const box = dragBox(e); if (!box) return; e.preventDefault(); if (S.dropBox !== box) { S.dropBox = box; render(); } });
+  document.addEventListener('dragleave', (e) => { if (S.dropBox && !e.relatedTarget) { S.dropBox = null; render(); } });
+  document.addEventListener('drop', (e) => { const box = dragBox(e); if (!box) return; e.preventDefault(); S.dropBox = null; addFiles(box, [...e.dataTransfer.files]); });
+  // A menu for what is under the pointer: by right-click, or by pressing and holding (a finger, or the mouse).
+  document.addEventListener('contextmenu', (e) => {
+    if (e.shiftKey) return; // the browser's own menu
+    const items = menuFor(e.target);
+    if (!items) return;
+    e.preventDefault();
+    if (S.menu && Date.now() - S.menu.at < 400) return; // the long press already opened it
+    S.pt = { x: e.clientX, y: e.clientY };
+    openMenu(e.clientX, e.clientY, items);
+  });
+  let press = null;
+  const letGo = () => { if (press) { clearTimeout(press.timer); press = null; } };
+  document.addEventListener('pointerdown', (e) => {
+    S.pt = { x: e.clientX, y: e.clientY };
+    letGo();
+    if (e.button !== 0 || e.target.closest('button, .acts, [data-menu]')) return;
+    if (!e.target.closest('.msg[data-mid], .side a.row[data-channel], a.task[data-ref]')) return;
+    const target = e.target;
+    press = { x: e.clientX, y: e.clientY, timer: setTimeout(() => {
+      press = null;
+      const items = menuFor(target);
+      if (!items) return;
+      S.pressedLong = Date.now();
+      openMenu(S.pt.x, S.pt.y, items);
+    }, 520) };
+  });
+  document.addEventListener('pointermove', (e) => { if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) letGo(); });
+  for (const name of ['pointerup', 'pointercancel', 'dragstart']) document.addEventListener(name, (e) => { if (press) letGo(); else if (name === 'pointerup' && S.pressedLong && Date.now() - S.pressedLong < 5000 && e.pointerType === 'mouse') S.pressedLong = Date.now(); });
+  document.addEventListener('scroll', letGo, true);
+  for (const name of ['wheel', 'touchmove']) document.addEventListener(name, (e) => { if (!e.target.closest?.('.pop')) closeMenu(); }, { passive: true });
+  addEventListener('resize', closeMenu);
+  addEventListener('blur', () => { letGo(); if (S.voice?.held) S.voice.stop(); });
+  // Icon buttons say what they are when the pointer rests on them.
+  app.addEventListener('mouseover', (e) => { const el = e.target.closest?.('[aria-label]:not([title])'); if (el && el.matches('.ib, a.ib, .send')) el.title = el.getAttribute('aria-label'); });
+  // Hold Space to talk: in an empty message box, or with the keyboard nowhere. Let go to finish.
+  let space = null;
+  document.addEventListener('keyup', (e) => {
+    if (e.code !== 'Space') return;
+    if (space) { clearTimeout(space.timer); space = null; }
+    if (S.voice?.held) S.voice.stop();
+  });
+  const spaceDown = (e) => {
+    if (S.voice?.held || space) { e.preventDefault(); return true; }
+    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || S.overlay || S.menu || S.lightbox || S.voice) return false;
+    const t = e.target;
+    const inBox = t.matches?.('#say, #tsay');
+    if (inBox ? t.value !== '' : t !== document.body && Boolean(t.closest?.('input, textarea, select, button, a, [contenteditable], [role="menuitem"]'))) return false;
+    const box = inBox ? t.id : boxFor(null);
+    if (!boxOpen(box)) return false;
+    e.preventDefault();
+    space = { timer: setTimeout(() => { space = null; startVoice(box, true); }, 280) };
+    return true;
+  };
+  document.addEventListener('keydown', (e) => {
+    if (S.menu) {
+      const items = [...document.querySelectorAll('#menu .mi')];
+      const at = items.indexOf(document.activeElement);
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeMenu(); return; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); return; }
+      if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); items[e.key === 'Home' ? 0 : items.length - 1]?.focus(); return; }
+      if (e.key === 'Tab') { e.preventDefault(); return; }
+    }
+    if (S.lightbox) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); const from = S.lightbox.from; S.lightbox = null; drawLightbox(); from?.focus?.(); return; }
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); zoomStep(e.key === 'ArrowLeft' ? -1 : 1); return; }
+    }
+    if (S.voice && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); S.voice.cancel(); return; }
+    if (e.code === 'Space' && spaceDown(e)) return;
+    // Up in an empty box brings back the last thing you said there, to change and send again.
+    if (e.key === 'ArrowUp' && e.target.matches?.('#say, #tsay') && !e.target.value) {
+      const inTask = e.target.id === 'tsay';
+      const t = inTask ? taskByRef(S.route.task) : null;
+      const th = inTask ? (t?.session_id ? S.threads.get(t.session_id) : null) : (current()?.chat?.session_id ? S.threads.get(current().chat.session_id) : null);
+      const mine = (th?.items ?? []).filter((i, idx, all) => (i.t === 'me' && !(inTask && idx === all.findIndex((x) => x.t === 'me'))) || (i.t === 'relay' && i.via === 'panel'));
+      const last = mine[mine.length - 1];
+      if (last?.text) { e.preventDefault(); editAgain(e.target.id, quoted(last.text).text); }
+      return;
+    }
+    // Typing with the keyboard nowhere goes to the message box.
+    if (e.key.length === 1 && e.key !== ' ' && !e.metaKey && !e.ctrlKey && !e.altKey && e.target === document.body && !S.overlay && !S.lightbox) { const box = boxFor(null); if (boxOpen(box)) $(`#${box}`).focus(); }
+  }, true);
   addEventListener('popstate', () => { S.route = readRoute(); S.overlay = null; routed(); });
   S.route = readRoute();
   connect();

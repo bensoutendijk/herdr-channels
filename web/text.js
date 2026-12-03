@@ -228,6 +228,15 @@ export function linker({ tasks = [], channels = [], taskHtml, channelHtml }) {
   return { link, seen };
 }
 
+// A message that opens with quoted lines ("> …") is a reply: the words it answers, and what was said to them.
+export function quoted(text) {
+  const m = /^((?:>[^\n]*\n)*>[^\n]*)(?:\n+([\s\S]*))?$/.exec(`${text ?? ''}`);
+  if (!m) return { quote: '', text: `${text ?? ''}` };
+  return { quote: m[1].split('\n').map((l) => l.replace(/^> ?/, '')).join(' ').trim(), text: (m[2] ?? '').trim() };
+}
+// Words as the quoted line a reply opens with.
+export const quoteOf = (text) => `> ${`${text ?? ''}`.replace(/\s+/g, ' ').trim()}`;
+
 // The options a held question offers, from the lines `channels read` gives ("   - alpha: Choose alpha.").
 export function promptOptions(lines = []) {
   const out = [];

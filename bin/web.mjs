@@ -9,13 +9,14 @@
 // The server answers only requests addressed to this computer (the Host and Origin headers are checked, which
 // stops another site's page from reaching it through the browser) and listens on 127.0.0.1.
 import { createServer } from 'node:http';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findTranscript } from './harness/claude.mjs';
 
 import * as P from './prompts.mjs';
-export const WEB = { port: 4780, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024 };
+export const WEB = { port: 4780, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 
@@ -69,6 +70,28 @@ export function relayOf(words) {
   return null;
 }
 
+// A file the person attached to a message is kept in the store's uploads folder under a name that opens with twelve
+// hex digits, and the message says where it is in a line of its own at its end: "[Attached image: <path>]". Claude
+// Code reads the file from there. Pictures of these kinds are shown in the page; anything else is a file to open.
+export const UPLOAD = /^[0-9a-f]{12}-\w[\w.-]{0,119}$/;
+export const PICTURES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+const ATTACHED = /\n*\[Attached (image|file): ([^\]\n]+)\]/g;
+export const uploadName = (name) => `${name ?? ''}`.normalize('NFKD').replace(/[^\w.-]+/g, '-').replace(/^[-.]+/, '').slice(-80) || 'file';
+export function withFiles(text, files) {
+  return `${`${text ?? ''}`.trim()}\n\n${files.map((f) => `[Attached ${f.kind === 'image' ? 'image' : 'file'}: ${f.path}]`).join('\n')}`.trim();
+}
+// A message's words, and the files its closing lines name: { text, files: [{ kind, name, id }] } (`id` only for a
+// file in the uploads folder, which the page can show).
+export function attachments(text) {
+  const files = [];
+  const rest = `${text ?? ''}`.replace(ATTACHED, (m, kind, path) => {
+    const base = basename(path.trim());
+    files.push({ kind, name: UPLOAD.test(base) ? base.slice(13) : base, id: UPLOAD.test(base) ? base : null });
+    return '';
+  });
+  return files.length ? { text: rest.trim(), files } : { text: `${text ?? ''}`, files };
+}
+
 // Pull requests a conversation names, as { url, repo, number }, each once, newest last.
 const PR = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g;
 
@@ -116,7 +139,11 @@ export function parseThread(text, { keep = WEB.keep, detail = false } = {}) {
   let branch = null;
   const prs = new Map();
   const seePrs = (s) => { for (const m of `${s ?? ''}`.matchAll(PR)) { prs.delete(m[0]); prs.set(m[0], { url: m[0], repo: m[1], number: Number(m[2]) }); } };
-  const push = (it) => { steps = null; items.push(it); };
+  const push = (it) => {
+    steps = null;
+    if (it.t === 'me' || it.t === 'relay') { const a = attachments(it.text); if (a.files.length) { it.text = a.text; it.files = a.files; } }
+    items.push(it);
+  };
   // What a person, or a channel on their behalf, said to the session.
   const said = (raw, kind, id, at) => {
     if (kind === 'channel' || raw.startsWith('<channel ')) {
@@ -275,6 +302,11 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   let looking = false;
   const lines = new Map(); // a chat's address → the last thing being typed into it, so messages land in order
 
+  const uploads = dir ? join(dir, 'uploads') : null;
+  // Old attachments go: a conversation that long ago has been read.
+  const prune = () => {
+    try { for (const f of readdirSync(uploads)) { const p = join(uploads, f); if (Date.now() - statSync(p).mtimeMs > WEB.uploadDays * 86_400_000) rmSync(p, { force: true }); } } catch { /* none yet */ }
+  };
   const send = (res, code, body, type = 'application/json') => {
     const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
     res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -395,8 +427,37 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       lookThreads();
       return undefined;
     }
+    if (req.method === 'GET' && path.startsWith('file/')) {
+      const id = decodeURIComponent(path.slice('file/'.length));
+      const at = uploads && UPLOAD.test(id) ? join(uploads, id) : null;
+      if (!at || !existsSync(at)) return send(res, 404, { error: 'That file is gone.' });
+      const type = PICTURES[extname(id).toLowerCase()];
+      res.writeHead(200, { 'content-type': type ?? 'application/octet-stream', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', ...(type ? {} : { 'content-disposition': `attachment; filename="${id.slice(13)}"` }) });
+      return res.end(readFileSync(at));
+    }
     if (req.method !== 'POST') return send(res, 405, { error: 'Not something this page can do.' });
+    if (path === 'upload') {
+      if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
+      let size = 0;
+      const parts = [];
+      for await (const chunk of req) { size += chunk.length; if (size > WEB.uploadMax) return send(res, 413, { error: 'That file is too big: 25 MB at most.' }); parts.push(chunk); }
+      if (!size) return send(res, 400, { error: 'That file is empty.' });
+      const name = uploadName(url.searchParams.get('name'));
+      const id = `${randomBytes(6).toString('hex')}-${name}`;
+      mkdirSync(uploads, { recursive: true, mode: 0o700 });
+      prune();
+      writeFileSync(join(uploads, id), Buffer.concat(parts), { mode: 0o600 });
+      return send(res, 200, { id, name, size, kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file' });
+    }
     const data = await body(req);
+    if (Array.isArray(data.files) && data.files.length) {
+      if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
+      data.text = withFiles(data.text, data.files.slice(0, 12).map((id) => {
+        const at = join(uploads, need(id, UPLOAD, 'a file you attached'));
+        if (!existsSync(at)) throw new Error('A file you attached is gone. Attach it again.');
+        return { kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file', path: at };
+      }));
+    }
     if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open') {
       const channel = need(data.channel, NAME, 'a channel');
       const text = path === 'chat-send' ? words(data.text) : null;
