@@ -258,3 +258,9 @@ a.fact.pr:hover{background:var(--hover)}
 .lim-h span:last-child{color:var(--mut);font-size:12.5px}
 .bar{height:6px;border-radius:3px;background:var(--bub);overflow:hidden}
 .bar i{display:block;height:100%;background:var(--acc);border-radius:3px}
+
+/* The top of the run of a conversation the page holds, while older messages are fetched. */
+.older{align-self:center;display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--mut);padding:10px 0 2px}
+/* A line that only shows when what it waits for is slow. */
+.notice.late{animation:late .2s 1.2s both}
+@keyframes late{from{opacity:0;max-height:0;padding:0}to{opacity:1;max-height:40px}}

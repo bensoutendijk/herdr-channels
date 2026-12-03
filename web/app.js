@@ -1,7 +1,9 @@
 // The channels app in a browser. One page: a sidebar of channels, the channel's chat, and a tasks panel beside it.
 // Everything it shows comes from two things the server gives: the store's list (`channels list --json`, pushed when
-// it changes) and a conversation's items (a chat's or a task's transcript, pushed as it grows). Everything it does
-// is a POST that becomes a `channels` command. The address says where you are, so links, Back and reload all work:
+// it changes) and a conversation's items (a chat's or a task's transcript). The page it opens with carries both for
+// the address it was asked for, so it draws at once; after that it holds the end of each conversation it shows, is
+// sent only what that gained, and asks for older items as you scroll up. Everything it does is a POST that becomes
+// a `channels` command. The address says where you are, so links, Back and reload all work:
 //   /everything                               the chat and tasks across every channel
 //   /c/<channel>                              a channel's chat
 //   /c/<channel>?m=<message>                  …scrolled to one message
@@ -10,14 +12,16 @@
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { ic, st } from './icons.js';
-import { age, blockHtml, blocksOf, dayLine, esc, linker, promptOptions, quoted, quoteOf, running } from './text.js';
+import { age, blockHtml, blocksOf, dayLine, esc, gained, linker, promptOptions, quoted, quoteOf, running } from './text.js';
 import { joinWords, listen, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const EVERYTHING = 'everything';
 const S = {
   data: null, // the store's list
-  threads: new Map(), // session id → { items, working, model, … }
+  threads: new Map(), // session id → { epoch, v, items, more, working, model, … }: a run of it, to its end
+  hash: '', // the list's mark, as the server gave it
+  anchor: null, // { sid, id, off }: the message a reload should come back to, and where it sat
   reads: new Map(), // task ref → { key, summary } (`channels read`, for a held prompt's options)
   route: { channel: null, pane: null, task: null, m: null, art: null, pages: false, inn: null },
   pg: { list: [], loaded: false, off: null, q: '', sel: null, keys: false, seen: null, cards: new Map() }, // Pages: every channel's, what is typed to find one, the one the arrows are on
@@ -165,10 +169,13 @@ function connect() {
   if (S.source && key === S.sourceKey && S.source.readyState !== EventSource.CLOSED) return;
   S.source?.close();
   S.sourceKey = key;
-  const src = new EventSource(`/api/events?${want.map((s) => `thread=${s}`).join('&')}`);
+  // What this page already holds goes with the request, so only what differs comes back.
+  const held = want.map((s) => { const th = S.threads.get(s); return `thread=${s}${th?.epoch && !th.missing ? `~${th.epoch}~${th.v}` : ''}`; });
+  const src = new EventSource(`/api/events?${[...held, ...(S.hash ? [`state=${S.hash}`] : [])].join('&')}`);
   S.source = src;
   src.addEventListener('state', (e) => {
     S.data = JSON.parse(e.data);
+    S.hash = e.lastEventId || '';
     settle();
     connect();
     look();
@@ -176,7 +183,7 @@ function connect() {
     // The address is acted on once what it names is known: after a reload that is now, not at the first draw.
     if (routeKey() !== S.routedKey) routed(); else render();
   });
-  src.addEventListener('thread', (e) => { const t = JSON.parse(e.data); S.threads.set(t.session, t); settlePending(); sawArts(t, true); render(); });
+  src.addEventListener('thread', (e) => { const t = takeThread(JSON.parse(e.data)); if (!t) return; settlePending(); sawArts(t, true); render(); });
   src.addEventListener('trouble', (e) => trouble(JSON.parse(e.data).text));
   src.addEventListener('hello', (e) => { S.ver = JSON.parse(e.data); freshen(); render(); });
   // The server is starting again on a new version: it answers again in a moment, which isn't "not answering".
@@ -191,6 +198,78 @@ function connect() {
     // The browser tries again by itself unless it gave up: then this does.
     if (src.readyState === EventSource.CLOSED) { S.source = null; S.sourceKey = ''; setTimeout(connect, 3000); }
   };
+}
+// What the server says of a conversation: a run of it (its end, or the run this page asked for), or what it gained
+// since the run this page holds. Answers the conversation as it is held now.
+function takeThread(d) {
+  const had = S.threads.get(d.session);
+  if (d.since == null) {
+    // The server read the conversation afresh while this page had read further back in it: the place is kept, by
+    // asking for the run from the oldest item held.
+    if (d.fresh && had?.items?.length > d.items.length && d.more && !d.items.some((i) => i.id === had.items[0].id)) { loadRun(d.session, { from: had.items[0].id }); return null; }
+    S.threads.set(d.session, d);
+    return d;
+  }
+  const now = gained(had, d);
+  if (!now) { loadRun(d.session); return null; }
+  S.threads.set(d.session, now);
+  return now;
+}
+// A run of a conversation, asked for: its end, or from one item on (`from`).
+const runs = new Map();
+function loadRun(sid, { from = null } = {}) {
+  const key = `${sid}|${from ?? ''}`;
+  if (runs.has(key)) return runs.get(key);
+  const p = fetch(`/api/thread?session=${sid}${from ? `&from=${encodeURIComponent(from)}` : ''}`).then((r) => r.json()).then((d) => {
+    if (!d.session) return null;
+    S.threads.set(d.session, d);
+    sawArts(d, false);
+    settlePending();
+    render();
+    return d;
+  }).catch(() => null).finally(() => runs.delete(key));
+  runs.set(key, p);
+  return p;
+}
+// The items before the oldest one held, put above it. What is being read stays where it is on the screen.
+async function loadOlder(sid, feedId) {
+  const th = S.threads.get(sid);
+  if (!th?.more || !th.items?.length || runs.has(`${sid}|older`)) return;
+  const first = th.items[0].id;
+  const p = fetch(`/api/thread?session=${sid}&before=${encodeURIComponent(first)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  runs.set(`${sid}|older`, p);
+  const d = await p;
+  runs.delete(`${sid}|older`);
+  const now = S.threads.get(sid);
+  if (!d?.items || !now || now.epoch !== d.epoch || now.items[0]?.id !== first) return;
+  const feed = $(`#${feedId}`);
+  const below = feed.scrollHeight - feed.scrollTop;
+  S.threads.set(sid, { ...now, items: [...d.items, ...now.items], more: d.more && d.items.length > 0 });
+  render();
+  feed.scrollTop = feed.scrollHeight - below;
+  wantOlder();
+}
+// Older items are fetched before the top of what is held comes into view.
+function wantOlder() {
+  const c = current();
+  const t = S.route.task ? taskByRef(S.route.task) : null;
+  for (const [sid, id] of [[c?.chat?.session_id, 'feed'], [t?.session_id, 'tfeed']]) {
+    const feed = $(`#${id}`);
+    if (sid && feed && !feed.hidden && feed.offsetParent && feed.scrollTop < 1200 && S.threads.get(sid)?.more && !(S.anchor?.sid === sid)) loadOlder(sid, id);
+  }
+}
+// Where the chat is being read, kept for a reload to come back to: the first message in view, and how far down
+// the screen it sits. Nothing is kept while the chat is read at its end.
+function keepPlace() {
+  const sid = current()?.chat?.session_id;
+  const feed = $('#feed');
+  if (!sid || S.anchor) return;
+  try {
+    if (nearBottom(feed)) { sessionStorage.removeItem(`at:${sid}`); return; }
+    const top = feed.getBoundingClientRect().top;
+    const el = [...feed.querySelectorAll('[data-mid]')].find((x) => x.getBoundingClientRect().bottom > top + 4);
+    if (el) sessionStorage.setItem(`at:${sid}`, JSON.stringify({ id: el.dataset.mid, off: Math.round(el.getBoundingClientRect().top - top) }));
+  } catch { /* storage is off: a reload opens at the end */ }
 }
 const routeKey = () => `${current()?.id ?? ''}|${S.route.task && taskByRef(S.route.task) ? S.route.task : ''}`;
 
@@ -575,7 +654,8 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   let lastAt = 0;
   let lastSeen = [];
   const items = th?.items ?? [];
-  const first = task ? items.findIndex((i) => i.t === 'me') : -1;
+  const first = task && th?.brief ? items.findIndex((i) => i.id === th.brief) : -1;
+  if (th?.more) out.push(`<div class="older">${st.w}<span>Earlier messages</span></div>`);
   items.forEach((it, idx) => {
     const at = Date.parse(it.at ?? '');
     if (Number.isFinite(at) && at - lastAt > 15 * 60_000) out.push(`<div class="day">${esc(dayLine(it.at))}</div>`);
@@ -787,7 +867,7 @@ function taskParts(t) {
   const pending = S.pending.get(refOf(t)) ?? [];
   if (!th) return [`<div class="notice">${t.session_id ? 'Opening…' : 'Starting…'}</div>`];
   if (!th.items.length && !pending.length) return [`<div class="notice">${t.standing === 'working' || !t.dismissed && Date.now() - Date.parse(t.added_at ?? 0) < 120_000 ? 'Nothing to show yet.' : `This task’s conversation is no longer on ${th.away ? esc(th.away) : 'this computer'}.`}</div>`];
-  return [...(th.away && th.unreached ? [`<div class="notice">${esc(th.away)} isn’t answering right now. This is the conversation as it was last read.</div>`] : []), ...feedHtml(th, { task: t, pending })];
+  return [...(th.away && th.unreached ? [`<div class="notice">${esc(th.away)} isn’t answering right now. This is the conversation as it was last read.</div>`] : []), ...feedHtml(th, { task: t, pending }), ...(th.away && th.catching ? [`<div class="notice late">${st.w}<span>Asking ${esc(th.away)} for anything newer</span></div>`] : [])];
 }
 const pickOf = (ref) => { const key = S.reads.get(ref)?.key ?? null; const p = S.picks.get(ref); return p && p.key === key ? p : { key, step: 0, answers: [] }; };
 
@@ -841,6 +921,17 @@ function patch(el, parts) {
   const list = parts.filter((p) => p && p.trim());
   const kids = el.children;
   let changed = false;
+  // Older pieces put in above what is there: what is already drawn is found again further down the list, and stays.
+  if (kids.length > 2 && list.length > kids.length) {
+    for (let j = 1; j < Math.min(4, kids.length); j++) {
+      const k = list.indexOf(kids[j].html);
+      if (k <= j) continue;
+      const t = document.createElement('template');
+      for (const piece of list.slice(0, k - j)) { t.innerHTML = piece.trim(); let node = t.content.firstElementChild; if (t.content.childElementCount !== 1) { node = document.createElement('div'); node.style.display = 'contents'; node.append(t.content); } node.html = piece; el.insertBefore(node, kids[0]); }
+      changed = true;
+      break;
+    }
+  }
   for (let i = 0; i < list.length; i++) {
     if (kids[i]?.html === list[i]) continue;
     const t = document.createElement('template');
@@ -893,6 +984,10 @@ function render() {
   if (P) drawPages();
   if (artOn) { put('art-hd', artHead(art)); put('art-bd', artBody(art)); } else { put('art-hd', ''); put('art-bd', ''); }
   if (stick && !S.route.m) feed.scrollTop = feed.scrollHeight; // the chat is narrower or wider now: still at its end
+  if (S.anchor && S.anchor.sid === c?.chat?.session_id) {
+    const el = document.getElementById(`m-${S.anchor.id}`);
+    if (el) { feed.scrollTop += el.getBoundingClientRect().top - feed.getBoundingClientRect().top - S.anchor.off; S.anchor = null; feed.style.visibility = ''; }
+  }
   const pan = $('#pan');
   const open = S.route.pane === 'tasks' && Boolean(c);
   pan.hidden = !open;
@@ -957,7 +1052,10 @@ function routed() {
   // What each conversation's session can run, for the / menu and the model button.
   if (S.data) { loadCommands('say'); loadCommands('tsay'); }
   if (S.mpick && !hasBox(S.mpick.box)) S.mpick = null;
-  if (t && t.session_id && !S.threads.has(t.session_id)) fetch(`/api/thread?session=${t.session_id}`).then((r) => r.json()).then((d) => { if (d.session) { S.threads.set(d.session, d); sawArts(d, false); render(); } }).catch(() => {});
+  if (t && t.session_id && !S.threads.has(t.session_id)) loadRun(t.session_id);
+  // A linked message further back than the run held: the run from that message on is asked for.
+  const cth = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
+  if (S.route.m && cth?.more && !cth.items.some((i) => i.id === S.route.m) && S.mAsked !== S.route.m) { S.mAsked = S.route.m; loadRun(c.chat.session_id, { from: S.route.m }); }
   // The chat goes to its end (or to the linked message) when it is another chat or another message: opening the
   // tasks beside it, or a task, leaves it where the person was reading.
   if (c && S.arts.channel !== c.name) { S.arts = { channel: c.name, list: [] }; loadArts(); }
@@ -967,8 +1065,9 @@ function routed() {
   S.feedKey = key;
   if (moved) S.mDone = null;
   render();
-  if (moved && !S.route.m) { const f = $('#feed'); f.scrollTop = f.scrollHeight; }
+  if (moved && !S.route.m && !S.anchor) { const f = $('#feed'); f.scrollTop = f.scrollHeight; }
   if (S.data && !resume.done) { resume.done = true; resume(); }
+  wantOlder();
 }
 
 // A message box is as tall as its words, up to a point. A conversation read at its end stays at its end.
@@ -1768,9 +1867,13 @@ function start() {
   });
   app.addEventListener('focusout', (e) => { if (e.target.matches?.('#say, #tsay')) shutSlash(e.target.id); });
   // Reading back to the end of a chat opened at one message goes back to following it.
+  let placing = null;
   $('#feed').addEventListener('scroll', () => {
     if (S.route.m && S.mDone === S.route.m && nearBottom($('#feed')) && Date.now() - (S.mAt ?? 0) > 800) go({ pane: S.route.pane, task: S.route.task, art: S.route.art }, { replace: true });
+    wantOlder();
+    placing ??= setTimeout(() => { placing = null; keepPlace(); }, 150);
   }, { passive: true });
+  $('#tfeed').addEventListener('scroll', wantOlder, { passive: true });
   app.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target.dataset.form;
@@ -1976,7 +2079,7 @@ function start() {
       const inTask = e.target.id === 'tsay';
       const t = inTask ? taskByRef(S.route.task) : null;
       const th = inTask ? (t?.session_id ? S.threads.get(t.session_id) : null) : (current()?.chat?.session_id ? S.threads.get(current().chat.session_id) : null);
-      const mine = (th?.items ?? []).filter((i, idx, all) => (i.t === 'me' && !(inTask && idx === all.findIndex((x) => x.t === 'me'))) || (i.t === 'relay' && i.via === 'panel'));
+      const mine = (th?.items ?? []).filter((i, idx, all) => (i.t === 'me' && !(inTask && i.id === th.brief)) || (i.t === 'relay' && i.via === 'panel'));
       const last = mine[mine.length - 1];
       if (last?.text) { e.preventDefault(); editAgain(e.target.id, quoted(last.text).text); }
       return;
@@ -1993,6 +2096,28 @@ function start() {
   addEventListener('input', () => { S.typedAt = Date.now(); }, true);
   document.addEventListener('visibilitychange', freshen);
   S.route = readRoute();
+  // The page came with the list and the conversations its address shows: they are drawn before anything is asked.
+  let came = null;
+  try { came = JSON.parse(document.getElementById('boot')?.textContent || 'null'); } catch { /* it asks instead */ }
+  if (came?.state) {
+    S.data = came.state;
+    S.hash = came.hash ?? '';
+    for (const t of came.threads ?? []) { S.threads.set(t.session, t); sawArts(t, false); }
+    // A chat that was being read further back opens where it was, not at its end.
+    const sid = current()?.chat?.session_id;
+    const th = sid ? S.threads.get(sid) : null;
+    let at = null;
+    try { at = sid && !S.route.m ? JSON.parse(sessionStorage.getItem(`at:${sid}`) ?? 'null') : null; } catch { /* it opens at its end */ }
+    if (at?.id && th && (th.items.some((i) => i.id === at.id) || th.more)) {
+      S.anchor = { sid, id: at.id, off: Number(at.off) || 0 };
+      if (!th.items.some((i) => i.id === at.id)) {
+        $('#feed').style.visibility = 'hidden';
+        const done = () => { if (S.anchor?.sid === sid) { S.anchor = null; $('#feed').style.visibility = ''; const f = $('#feed'); f.scrollTop = f.scrollHeight; } };
+        loadRun(sid, { from: at.id }).then((d) => { if (!d?.items?.some((i) => i.id === at.id)) done(); });
+        setTimeout(done, 2500);
+      }
+    }
+  }
   connect();
   routed();
   setInterval(pollWork, 3000);

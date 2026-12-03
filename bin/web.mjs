@@ -14,13 +14,20 @@ import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findTranscript, readLive } from './harness/claude.mjs';
+import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
+import { readLive } from './harness/claude.mjs';
 
 import * as P from './prompts.mjs';
 import { commandList, modelList, pickModel, serverList, slashOf, typeSlash, usageList, WEB as SLASH } from './slash.mjs';
+import { createThreads, readLines, THREADS } from './threads.mjs';
+import { createCatalog } from './catalog.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishesIn, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
-export const WEB = { commandsMs: 60_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
+// `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
+// `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
+// most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
+// what isn't ready yet before it goes without; `window` how much of a conversation a page is first given.
+export const WEB = { commandsMs: 60_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const CODE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(CODE, 'web');
 // What a server exits with to be started again on the code that is installed now (see `web` below).
@@ -182,6 +189,14 @@ const tagOf = (s, n) => new RegExp(`<${n}>([\\s\\S]*?)</${n}>`).exec(s)?.[1]?.tr
 
 // `side` reads a helper's own transcript (every line of it is marked as a side conversation).
 export function parseThread(text, { keep = WEB.keep, detail = false, side = false } = {}) {
+  const reader = threadReader({ detail, side });
+  for (const line of text.split('\n')) reader.line(line);
+  return reader.result(keep);
+}
+// The same, a line at a time, for a transcript read as it grows (bin/threads.mjs): `line(text)` takes the next
+// line, and `result(keep)` is the conversation so far, as often as it is asked for. With no `keep`, `items` is the
+// reader's own list, which later lines add to and change.
+export function threadReader({ detail = false, side = false } = {}) {
   // What the session set going beside its own turn: helpers (subagents), commands left running, workflows.
   // id → { id, use, kind: 'agent' | 'command' | 'workflow', name, at, state: 'running' | 'done' | 'failed' | 'stopped' }
   const jobs = new Map();
@@ -331,7 +346,7 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
     const rel = relayOf(raw);
     if (rel) push({ t: 'relay', id, at, via: rel.via, channel: rel.channel, text: rel.text }); else push({ t: 'me', id, at, text: raw });
   };
-  for (const line of text.split('\n')) {
+  const take = (lines) => { for (const line of lines) {
     if (!line || line.length > 2_000_000) continue;
     // Lines the page never draws are skipped before they are parsed: a transcript is mostly these.
     if (line.startsWith('{"type":"api-request') || line.startsWith('{"type":"data-flow') || line.startsWith('{"type":"file-history')) continue;
@@ -435,12 +450,20 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
         steps.line = stepsLine(steps.steps);
       }
     }
-  }
-  counted();
-  const more = items.length > keep;
-  // A helper the turn was waiting for ended with the turn, whatever else is recorded.
-  if (!working) for (const j of jobs.values()) if (j.fg && j.state === 'running') j.state = 'stopped';
-  return { title, model, working, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: [...jobs.values()].sort((a, b) => a.seq - b.seq).slice(-80), items: more ? items.slice(-keep) : items, arts };
+  } };
+  const result = (keep = Infinity) => {
+    const more = items.length > keep;
+    // What has ended though no line says so, as it stands now (more lines may yet say otherwise, so the jobs here
+    // are copies): what a compaction's list left out, and a helper the turn was waiting for, which ended with it.
+    const out = census?.listed ? census.ids : null;
+    const list = [...jobs.values()].sort((a, b) => a.seq - b.seq).slice(-80).map((j) => {
+      if (j.state !== 'running') return { ...j };
+      if (out?.has(j.id)) return { ...j, state: 'stopped', ended: census.at ?? null };
+      return !working && j.fg ? { ...j, state: 'stopped' } : { ...j };
+    });
+    return { title, model, working, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
+  };
+  return { line: (text) => take([text]), result };
 }
 
 // ---------- what runs beside a conversation, as it is right now ----------
@@ -639,8 +662,9 @@ export function chatAnswer(record, data) {
 // being answered, and when it has changed the page's, the open pages are told (they reload themselves). `managed`
 // is where an organization's Claude Code settings are looked for (tests pass their own).
 // `ask(cwd, wants)` asks a headless Claude Code started in `cwd` (bin/slash.mjs, askClaude); `chatCwd` is the folder
-// a chat runs in before it has said anything.
-export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, ask = null, chatCwd = null }) {
+// a chat runs in before it has said anything. `warm` keeps the list, and the open channels' chats, ready while no page
+// is open, so the first page to open waits for neither (what `channels web` runs with).
+export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, ask = null, chatCwd = null, warm = false }) {
   const can = (f) => !features || features.includes(f);
   // What a session has (its commands and models), by the folder it runs in: asked once, kept a minute, and asked
   // again behind what is shown.
@@ -658,21 +682,19 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   // The session the page speaks of: a channel's chat, or a task, with the folder it runs in and how a command
   // reaches it: 'terminal' (typed into its own terminal), or 'none'.
   async function sessionOf({ channel, ref }) {
-    const data = JSON.parse(listText ?? await list());
+    const data = JSON.parse(await known());
     if (ref != null) {
       need(ref, REF, 'a task');
       const t = (data.channels ?? []).flatMap((c) => c.tasks ?? []).find((x) => (x.id ?? `${x.machine}/${x.session_id}`) === ref);
       if (!t) throw new Error('That task is gone.');
       const local = t.machine === data.machine;
-      const file = local && t.session_id ? findTranscript(home, t.session_id) : null;
-      const cwd = file ? parseThread(readFileSync(file, 'utf8'), { keep: 1 }).cwd : null;
+      const cwd = local && t.session_id ? (await conv(t.session_id)).th?.facts().cwd ?? null : null;
       const how = !local ? 'none' : t.terminal && can('task-terminal') ? 'terminal' : 'words';
       return { task: t, ref, cwd: cwd && existsSync(cwd) ? cwd : null, how, why: !local ? `This task runs on ${t.machine}: commands can’t reach it from here.` : null };
     }
     const c = (data.channels ?? []).find((x) => x.name === need(channel, NAME, 'a channel'));
     if (!c) throw new Error('That channel is gone.');
-    const file = c.chat?.session_id ? findTranscript(home, c.chat.session_id) : null;
-    const cwd = (file ? parseThread(readFileSync(file, 'utf8'), { keep: 1 }).cwd : null) ?? chatCwd ?? home;
+    const cwd = (c.chat?.session_id ? (await conv(c.chat.session_id)).th?.facts().cwd : null) ?? chatCwd ?? home;
     const codex = (c.chat?.harness ?? 'claude') !== 'claude';
     return { channel: c, cwd: cwd && existsSync(cwd) ? cwd : null, how: codex ? 'none' : 'terminal', why: codex ? 'This chat doesn’t run on Claude Code: it has no slash commands here.' : null };
   }
@@ -701,7 +723,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const t = await run(['terminal', ref, '--json']);
     try { return t.code === 0 ? JSON.parse(t.out.trim().split('\n').pop()).address ?? null : null; } catch { return null; }
   }
-  const clients = new Set(); // { res, threads: Map<session, { file, sig }> }
+  const clients = new Set(); // { res, threads: Map<session, { epoch, v, where }>: what each page holds of a conversation }
   const since = new Date().toISOString();
   let pageNow = running?.page ?? null; // the page's code on disk, as last looked
   let moved = null; // the server's code on disk when it isn't what runs: restart once it has stopped changing
@@ -745,10 +767,13 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       log(`herdr-channels ${r.latest} is out: ${/"started":true/.test(went.out) ? 'installing it' : oneLine(went.out || went.err, 200)}.`);
     } catch { /* no answer: next time */ } finally { updating = false; }
   }
-  let listText = null;
+  let listText = null; // the store's list as last read, its mark, and when that was
+  let listHash = '';
+  let listAt = 0;
   let listTimer = null;
   let threadTimer = null;
-  let looking = false;
+  let listing = null;
+  const threads = createThreads({ makeReader: () => threadReader() });
   const lines = new Map(); // a chat's address → the last thing being typed into it, so messages land in order
 
   const uploads = dir ? join(dir, 'uploads') : null;
@@ -762,20 +787,42 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const staged = await far.stage(away.ref, pubs, keptAlready);
     try { return keepArtifacts(artDir, staged); } finally { far.unstage(staged); }
   };
-  const withArts = async (data, away = null) => {
-    const pubs = data.arts ?? [];
-    delete data.arts;
-    if (!pubs.length) return data;
-    const now = await keep(pubs, away);
-    for (const it of data.items) {
+  // A conversation's page cards as the store has them: whether there is a copy to draw, and its title. Looked at
+  // again only when the conversation has published since. A task elsewhere has its files fetched first, which is
+  // waited for only a moment: cards whose files come later are brought up to date when they have arrived.
+  const dress = (th, now) => {
+    for (const it of th.items) {
       if (it.t !== 'artifact') continue;
       const m = now.get(it.art);
       Object.assign(it, { page: Boolean(m?.page), title: m?.title || it.title || 'Untitled page', v: m?.v ?? null, behind: Boolean(m?.behind) });
     }
-    return data;
+    th.count();
   };
-  const scans = new Map(); // a transcript → { sig, pubs }: its publishes, read again only when it has grown
+  const withArts = async (th, session, away = null) => {
+    const pubs = th.arts;
+    if (th.kept === pubs.length) return;
+    th.kept = pubs.length;
+    if (!away) return dress(th, await keep(pubs));
+    const kept = keep([...pubs], away).then((now) => { dress(th, now); return true; }).catch((err) => { log(`pages ${session}: ${err.message}`); return true; });
+    if (!await within(kept, WEB.bootMs)) kept.then(() => look(session));
+    return undefined;
+  };
+  const catalog = createCatalog({ dir: artDir, keep: (pubs, away) => keep(pubs, away), log });
   const found = new Map(); // a session → its transcript, once found
+  let shelf = { at: 0, files: new Map() }; // every transcript on this computer, by session, as last listed
+  const localFile = (session) => {
+    const had = found.get(session);
+    if (had && existsSync(had)) return had;
+    if (Date.now() - shelf.at > 2000) {
+      const files = new Map();
+      const base = join(home, '.claude', 'projects');
+      try { for (const d of readdirSync(base)) { try { for (const f of readdirSync(join(base, d))) if (f.endsWith('.jsonl')) files.set(f.slice(0, -6), join(base, d, f)); } catch { /* not a folder */ } } } catch { /* none yet */ }
+      shelf = { at: Date.now(), files };
+    }
+    const file = shelf.files.get(session) ?? null;
+    if (file) found.set(session, file);
+    return file;
+  };
   // Tasks on other machines, by session: { machine, ref, stamp } (the stamp changes when the list says the task did).
   const elsewhere = new Map();
   let indexed = false;
@@ -789,11 +836,10 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   };
   const awayOf = async (session) => {
     if (!far?.reads) return null;
-    if (!indexed) { try { await list(); } catch { /* the list isn't there: nothing is known to be elsewhere */ } }
+    if (!indexed) { try { await known(); } catch { /* the list isn't there: nothing is known to be elsewhere */ } }
     return elsewhere.get(session) ?? null;
   };
   // A session's transcript as a file here: its own, or the mirror of one on another machine.
-  const fileOf = async (session) => { const away = await awayOf(session); return away ? far.have(away.ref) : findTranscript(home, session); };
   // The mirrors, brought up to date in the background, one at a time, newest task first: each when the list says
   // its task changed. What a mirror gained shows the next time the pages are asked for.
   let sweeping = false;
@@ -805,40 +851,31 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       for (const a of due) { await far.sync(a.ref, { ms: 0 }); if (!far.troubleOf(a.ref)) far.stamped(a.ref, a.stamp); }
     } finally { sweeping = false; }
   }
+  // What a session is known to have published (bin/catalog.mjs); its transcript is read again, in the background,
+  // when it has grown.
   const publishesOf = (session) => {
-    let file = found.get(session);
     const away = far?.reads ? elsewhere.get(session) : null;
-    if (away) file = far.have(away.ref);
-    else if (!file || !existsSync(file)) { file = findTranscript(home, session); if (file) found.set(session, file); }
+    const file = away ? far.have(away.ref) : localFile(session);
     if (!file) return [];
-    const st = statSync(file);
-    const sig = `${st.size}:${st.mtimeMs}`;
-    const had = scans.get(file);
-    if (had?.sig === sig) return had.pubs;
-    const { pubs, off, can } = publishesIn(readFileSync(file, 'utf8'));
-    Object.assign(pubs, { off, can, when: st.mtimeMs }); // whether this session can publish, and why not
-    scans.set(file, { sig, pubs });
-    return pubs;
+    catalog.want(file, away ? { ...away } : null);
+    return catalog.pubsOf(file); // with whether this session can publish, and why not (`can`, `off`, `when`)
   };
   // A channel's artifacts, newest first: each once, with the chat or task that last published it. Without a name,
   // every channel's (the archived ones too: a page outlives the channel that made it).
   // `off` is why nothing can be published here, when that is so ({ why, text }): Claude Code's settings say it, or
   // the session that last had something to say about it was refused, or has no tool to publish with.
   async function artifactsOf(name = null) {
-    const data = JSON.parse(listText ?? await list());
+    const data = JSON.parse(await known());
     const ch = name === null ? { everything: true, all: true } : (data.channels ?? []).find((c) => c.name === name);
     if (!ch) return { list: [], off: null };
     const said = [];
     const from = new Map();
-    const all = [];
-    const theirs = new Map(); // a task elsewhere → its publishes
-    const see = (session, who) => {
-      if (!session || !SESSION.test(session)) return;
-      const away = far?.reads ? elsewhere.get(session) : null;
+    const sessions = [];
+    const see = (session, who) => { if (session && SESSION.test(session)) sessions.push([session, who]); };
+    const count = ([session, who]) => {
       const pubs = publishesOf(session);
       if (pubs.can != null) said.push(pubs);
       for (const p of pubs) {
-        if (away) theirs.set(away, [...(theirs.get(away) ?? []), p]); else all.push(p);
         const was = from.get(p.id);
         if (!was || Date.parse(p.at ?? 0) >= Date.parse(was.at ?? 0)) from.set(p.id, { at: p.at, who, n: (was?.n ?? 0) + 1 }); else was.n += 1;
       }
@@ -847,12 +884,19 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (ch.all || c === ch || !c.everything) see(c.chat?.session_id, { kind: 'chat', channel: c.name });
       if (!c.everything) for (const t of c.tasks ?? []) if ((t.machine === data.machine || (far?.reads && elsewhere.has(t.session_id))) && !t.superseded_by) see(t.session_id, { kind: 'task', channel: c.name, ref: t.id ?? `${t.machine}/${t.session_id}`, name: t.name || 'Task' });
     }
-    const now = keepArtifacts(artDir, all);
-    for (const [away, pubs] of theirs) for (const [id, m] of await keep(pubs, away)) now.set(id, m);
+    // Transcripts that grew are read first, for as long as that is quick; a long reading carries on behind this.
+    for (const [session] of sessions) publishesOf(session);
+    await catalog.settled(WEB.pagesMs);
+    for (const one of sessions) count(one);
     sweep().catch((err) => log(`far: ${err.message}`));
     const last = said.sort((a, b) => b.when - a.when)[0];
     const off = (far?.reads ? null : artifactsOffBySettings({ home, managed })) ?? (last?.can === false ? last.off ?? { why: 'tool', text: OFF.tool } : null);
-    const rows = [...from].filter(([id]) => now.has(id)).map(([id, f]) => { const m = now.get(id); return { art: id, url: m.url, title: m.title || 'Untitled page', page: Boolean(m.page), behind: Boolean(m.behind), v: m.v ?? null, at: f.at, n: f.n, from: f.who }; }).sort((a, b) => Date.parse(b.at ?? 0) - Date.parse(a.at ?? 0)).slice(0, 60);
+    const rows = [];
+    for (const [id, f] of [...from].sort((a, b) => Date.parse(b[1].at ?? 0) - Date.parse(a[1].at ?? 0))) {
+      const m = artDir ? readMeta(artDir, id) : null;
+      if (m) rows.push({ art: id, url: m.url, title: m.title || 'Untitled page', page: Boolean(m.page), behind: Boolean(m.behind), v: m.v ?? null, at: f.at, n: f.n, from: f.who });
+      if (rows.length >= 60) break;
+    }
     return { list: rows, off: off ? { why: off.why, text: off.text } : null };
   }
   // One file of an artifact's copy, for the frame that shows it. The page itself goes out whole and dark, under
@@ -876,12 +920,18 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   const prune = () => {
     try { for (const f of readdirSync(uploads)) { const p = join(uploads, f); if (Date.now() - statSync(p).mtimeMs > WEB.uploadDays * 86_400_000) rmSync(p, { force: true }); } } catch { /* none yet */ }
   };
-  const send = (res, code, body, type = 'application/json') => {
-    const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
-    res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  const squeeze = (res, data, type) => {
+    if (data.length < 1024 || !/^(text\/|application\/(json|manifest\+json)|image\/svg)/.test(type)) return null;
+    return /\bgzip\b/.test(`${res.req?.headers['accept-encoding'] ?? ''}`) ? gzipSync(data, { level: 5 }) : null;
+  };
+  const send = (res, code, body, type = 'application/json', more = {}) => {
+    let data = typeof body === 'string' ? Buffer.from(body) : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
+    const small = squeeze(res, data, type);
+    if (small) data = small;
+    res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(small ? { 'content-encoding': 'gzip', vary: 'accept-encoding' } : {}), ...more });
     res.end(data);
   };
-  const event = (res, name, data) => res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+  const event = (res, name, data) => res.write(`event: ${name}\n${name === 'state' ? `id: ${listHash}\n` : ''}data: ${JSON.stringify(data)}\n\n`);
 
   // The store's list, and with it what each chat itself waits on (its prompt hook's record, bin/prompts.mjs): a
   // permission prompt or a question of the chat's own, which the page answers in place of the terminal's dialog.
@@ -902,39 +952,100 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     if (features) { data.web = { features, far: Boolean(far?.reads) }; index(data); }
     return JSON.stringify(data);
   }
-  async function lookList() {
-    if (looking || !clients.size) return;
-    looking = true;
-    try {
-      const text = await list();
-      if (text !== listText) { listText = text; for (const c of clients) event(c.res, 'state', JSON.parse(text)); }
-    } catch (err) { for (const c of clients) event(c.res, 'trouble', { text: err.message }); } finally { looking = false; }
+  // The list as it is now: read again, kept, and told to every open page when it changed (`all`: or not).
+  // One reading at a time.
+  function fresh({ all = false } = {}) {
+    const mine = listing ??= list().then((text) => {
+      const hash = createHash('sha1').update(text).digest('base64url').slice(0, 12);
+      const changed = hash !== listHash;
+      listText = text;
+      listHash = hash;
+      listAt = Date.now();
+      return { text, changed };
+    }).finally(() => { listing = null; });
+    return mine.then(({ text, changed }) => {
+      if (changed || all) { const data = JSON.parse(text); for (const c of clients) { c.state = listHash; event(c.res, 'state', data); } }
+      return text;
+    });
   }
-  // A conversation as it is now. One on another machine is its mirror, brought up to date first.
-  async function thread(session) {
+  // The list as last read, when that was a moment ago; else read now.
+  const known = () => (listText && Date.now() - listAt < WEB.staleMs ? Promise.resolve(listText) : fresh());
+  function lookList({ all = false } = {}) {
+    fresh({ all }).catch((err) => { for (const c of clients) event(c.res, 'trouble', { text: err.message }); });
+  }
+
+  // A conversation, open: its model (bin/threads.mjs) brought up to date with its transcript, and where it runs.
+  // One on another machine is read from its mirror at once; the mirror is brought up to date behind that, and what
+  // it gained is told to the pages that show it. Only a task never mirrored before is waited for.
+  async function conv(session) {
     const away = await awayOf(session);
-    if (away) await far.sync(away.ref);
-    const file = away ? far.have(away.ref) : findTranscript(home, session);
-    const where = away ? { away: away.machine, ...(far.troubleOf(away.ref) ? { unreached: true } : {}) } : {};
-    if (!file) return { file: null, sig: `none${where.unreached ? ':unreached' : ''}`, data: { session, missing: true, items: [], working: false, title: '', model: null, more: false, ...where } };
-    const st = statSync(file);
-    return { file, sig: `${st.size}:${st.mtimeMs}${where.unreached ? ':unreached' : ''}`, read: async () => { const th = parseThread(readFileSync(file, 'utf8')); if (!away) settleJobs(th.jobs, runOf(home, session)); return { ...(await withArts({ session, ...th }, away)), ...where }; } };
+    let file;
+    if (away) {
+      file = far.have(away.ref);
+      if (!file) { await far.sync(away.ref); file = far.have(away.ref); } else if (far.due(away.ref)) far.sync(away.ref).then(() => look(session));
+    } else file = localFile(session);
+    const where = { away: away?.machine ?? null, unreached: Boolean(away && far.troubleOf(away.ref)), catching: Boolean(away && !far.troubleOf(away.ref) && !far.synced(away.ref)) };
+    if (!file) return { session, away, where, th: null, file: null };
+    const th = threads.get(file);
+    await th.refresh();
+    await withArts(th, session, away);
+    return { session, away, where, th, file };
   }
-  async function lookThread(c, session) {
-    const now = await thread(session);
-    const was = c.threads.get(session);
-    if (!was || now.sig === was.sig) return;
-    c.threads.set(session, { sig: now.sig });
-    const data = now.data ?? await now.read();
-    if (clients.has(c)) event(c.res, 'thread', data);
+  // What the transcript says of the session beside its items, with what has ended since settled.
+  const factsOf = (cv) => { const f = cv.th.facts(); if (!cv.away) settleJobs(f.jobs, runOf(home, cv.session)); return f; };
+  const NONE = { missing: true, epoch: 'none', v: 0, items: [], working: false, title: '', model: null, more: false };
+  // A conversation as a page is given it: a run of its items (bin/threads.mjs `view`) and the facts beside them.
+  const wire = (cv, range = {}) => (cv.th ? { session: cv.session, ...cv.th.view({ limit: WEB.window, ...range }), ...factsOf(cv), ...cv.where } : { session: cv.session, ...NONE, ...cv.where });
+  // Tells one page what a conversation gained since what it holds, or gives it a fresh run when that can't be told.
+  function tell(c, cv) {
+    const at = c.threads.get(cv.session);
+    if (!at || !clients.has(c)) return;
+    const where = JSON.stringify(cv.where);
+    const epoch = cv.th?.epoch ?? 'none';
+    const d = cv.th && at.epoch === epoch ? cv.th.since(at.epoch, at.v) : null;
+    if (!d) {
+      if (!cv.th && at.epoch === 'none' && at.where === where) return;
+      const all = wire(cv);
+      c.threads.set(cv.session, { epoch, v: all.v, where });
+      event(c.res, 'thread', { ...all, fresh: true });
+      return;
+    }
+    // A page that says what it holds hasn't said where it took the conversation to run: only a task elsewhere is told.
+    if (d.v === at.v && (at.where === where || (at.where === null && !cv.away))) { at.where = where; return; }
+    c.threads.set(cv.session, { epoch, v: d.v, where });
+    event(c.res, 'thread', { session: cv.session, epoch, v: d.v, since: at.v, items: d.items, added: d.added, gone: d.gone, ...(d.facts ? factsOf(cv) : {}), ...cv.where });
+  }
+  // Looks at a conversation again, for the pages that show it. One look at a time for each.
+  const looks = new Map();
+  function look(session) {
+    if (looks.has(session)) return looks.get(session);
+    if (![...clients].some((c) => c.threads.has(session))) return Promise.resolve();
+    const p = conv(session).then((cv) => { for (const c of clients) tell(c, cv); }).catch((err) => log(`thread ${session}: ${err.message}`)).finally(() => looks.delete(session));
+    looks.set(session, p);
+    return p;
   }
   function lookThreads() {
-    for (const c of clients) for (const session of c.threads.keys()) lookThread(c, session).catch((err) => log(`thread ${session}: ${err.message}`));
+    for (const session of new Set([...clients].flatMap((c) => [...c.threads.keys()]))) look(session);
   }
+  // While a page is open the list and its conversations are looked at often. While none is, a warm server still
+  // reads the list now and then, so the next page to open starts from one that is seconds old.
+  let closed = false;
   let releaseTimer = null;
   function timers() {
-    if (clients.size && !listTimer) { listTimer = setInterval(lookList, WEB.listMs); threadTimer = setInterval(lookThreads, WEB.threadMs); releaseTimer = setInterval(lookRelease, WEB.updateMs); lookRelease(); }
-    if (!clients.size && listTimer) { clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); listTimer = threadTimer = releaseTimer = null; listText = null; }
+    if (closed) return;
+    if (clients.size && !releaseTimer) { releaseTimer = setInterval(lookRelease, WEB.updateMs); releaseTimer.unref?.(); lookRelease(); }
+    if (!clients.size && releaseTimer) { clearInterval(releaseTimer); releaseTimer = null; }
+    if (!listTimer && (clients.size || warm)) { listTimer = setInterval(() => { if (clients.size || Date.now() - listAt >= WEB.idleMs) lookList(); }, WEB.listMs); listTimer.unref?.(); }
+    if (clients.size && !threadTimer) { threadTimer = setInterval(lookThreads, WEB.threadMs); threadTimer.unref?.(); }
+    if (!clients.size && threadTimer) { clearInterval(threadTimer); threadTimer = null; }
+    if (!clients.size && listTimer && !warm) { clearInterval(listTimer); listTimer = null; }
+  }
+  // The open channels' chats, read before anyone asks: newest first, one at a time.
+  async function warmUp() {
+    try {
+      const data = JSON.parse(await known());
+      for (const c of (data.channels ?? []).filter((x) => !x.archived_at && x.chat?.session_id && SESSION.test(x.chat.session_id)).slice(0, 12)) { if (closed) return; await conv(c.chat.session_id); }
+    } catch (err) { log(`warming up: ${err.message}`); }
   }
 
   // The channel's chat, running, as { address }: `channels chat <name> --bg --json` starts it when it isn't.
@@ -965,21 +1076,33 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
 
   async function api(req, res, url) {
     const path = url.pathname.slice('/api/'.length);
-    if (req.method === 'GET' && path === 'state') return send(res, 200, await list());
+    if (req.method === 'GET' && path === 'state') return send(res, 200, await fresh());
     if (req.method === 'GET' && path === 'version') return send(res, 200, hello());
     if (req.method === 'GET' && path === 'thread') {
+      // A run of a conversation: its end; `from` an item on (a link to a message, or where the person was reading);
+      // or, with `before`, the items before one the page already holds (older ones, as the person scrolls up).
       const session = url.searchParams.get('session') ?? '';
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
-      const now = await thread(session);
-      return send(res, 200, now.data ?? await now.read());
+      const cv = await conv(session);
+      const before = url.searchParams.get('before');
+      if (before && cv.th) { const v = cv.th.view({ limit: WEB.window, before }); return send(res, 200, { session, epoch: v.epoch, items: v.items, more: v.more }); }
+      return send(res, 200, wire(cv, { from: url.searchParams.get('from') }));
     }
     if (req.method === 'GET' && path === 'steps') {
       // One folded run of work, opened: its steps with what each did in full.
       const session = url.searchParams.get('session') ?? '';
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
-      const file = await fileOf(session);
-      const whole = file ? parseThread(readFileSync(file, 'utf8'), { keep: Infinity, detail: true }) : null;
-      const group = whole?.items.find((i) => i.t === 'steps' && i.id === url.searchParams.get('id')) ?? null;
+      const { th, file } = await conv(session);
+      const id = url.searchParams.get('id');
+      const run = th?.items.find((i) => i.t === 'steps' && i.id === id) ?? null;
+      // Only the lines the run came from are read again, in full this time; when those can't be told (the run was
+      // joined from two), the whole transcript is.
+      const detailed = async (from, to) => { const r = threadReader({ detail: true }); await readLines(file, from, (line) => r.line(line), { upTo: to }); return r.result().items.filter((i) => i.t === 'steps'); };
+      const span = run ? th.spanOf(id) : null;
+      let steps = span ? (await detailed(span.from, span.to)).flatMap((g) => g.steps) : null;
+      if (run && steps?.length !== run.steps.length) steps = (await detailed(0, Infinity)).find((g) => g.id === id)?.steps ?? null;
+      const whole = th ? { jobs: th.facts().jobs } : null;
+      const group = steps ? { id, steps } : null;
       // A helper's step opens onto what the helper did, and what it reported.
       for (const s of group?.steps ?? []) {
         const job = s.job ? whole.jobs.find((j) => j.id === s.job) : null;
@@ -997,11 +1120,11 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       // What runs beside a conversation, as it is now; `open` asks for one of them in full.
       const session = url.searchParams.get('session') ?? '';
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
-      const file = await fileOf(session);
+      const cv = await conv(session);
+      const file = cv.file;
       if (!file) return send(res, 200, { session, jobs: {} });
-      const th = parseThread(readFileSync(file, 'utf8'), { keep: 1 });
-      // One whose process is gone is told as ended, so the page drops it though the transcript will never say so.
-      const local = file === findTranscript(home, session);
+      const th = cv.th.facts();
+      const local = !cv.away;
       const was = new Set(th.jobs.filter((j) => j.state === 'running').map((j) => j.id));
       if (local) settleJobs(th.jobs, runOf(home, session));
       const jobs = jobsLive(file, th, url.searchParams.get('open'));
@@ -1018,7 +1141,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const channel = url.searchParams.get('channel');
       if (channel !== null && !NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
       const { list: artifacts, off } = await artifactsOf(channel);
-      return send(res, 200, { ...(channel === null ? {} : { channel }), artifacts, off });
+      // `reading`: transcripts are still being read for what they published, so there may be more to come.
+      return send(res, 200, { ...(channel === null ? {} : { channel }), artifacts, off, reading: catalog.busy });
     }
     if (req.method === 'GET' && (path === 'commands' || path === 'mcp')) {
       // What a session has: its commands and models, or its MCP servers as a session started there now finds them.
@@ -1044,14 +1168,18 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     }
     if (req.method === 'GET' && path === 'events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
-      const c = { res, threads: new Map() };
-      for (const s of url.searchParams.getAll('thread')) if (SESSION.test(s)) c.threads.set(s, { sig: null });
+      // A page says what it already holds: the list by its mark (`state`), and each conversation as
+      // <session>~<epoch>~<v>. It is sent only what differs.
+      const c = { res, threads: new Map(), state: url.searchParams.get('state') ?? '' };
+      for (const t of url.searchParams.getAll('thread')) { const [s, epoch = null, v = '0'] = t.split('~'); if (SESSION.test(s)) c.threads.set(s, { epoch, v: Number(v) || 0, where: null }); }
       clients.add(c);
       const ping = setInterval(() => res.write(': ping\n\n'), WEB.pingMs);
       req.on('close', () => { clearInterval(ping); clients.delete(c); timers(); });
       timers();
       event(res, 'hello', hello());
-      if (listText) event(res, 'state', JSON.parse(listText)); else lookList();
+      if (listText && c.state !== listHash) { c.state = listHash; event(res, 'state', JSON.parse(listText)); }
+      // A page has just opened: the list is read now, not at the next round.
+      if (!listText || Date.now() - listAt > 500) lookList();
       lookThreads();
       return undefined;
     }
@@ -1131,7 +1259,6 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
               try { if (f.code !== 0 || JSON.parse(f.out.trim().split('\n').pop()).changed) break; } catch { break; }
               await new Promise((done) => setTimeout(done, 500));
             }
-            listText = null;
           }
           return { code: 0, out: '', err: '' };
         });
@@ -1157,8 +1284,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       let printed;
       if (away) printed = await far.shell(away.ref, command);
       else {
-        const file = findTranscript(home, data.ref.split('/').pop());
-        const cwd = file ? parseThread(readFileSync(file, 'utf8'), { keep: 1 }).cwd : null;
+        const cwd = (await conv(data.ref.split('/').pop())).th?.facts().cwd ?? null;
         if (!cwd || !existsSync(cwd)) return send(res, 422, { error: 'A shell command can only run in a task that works on this computer.' });
         printed = await sh(command, cwd);
       }
@@ -1196,27 +1322,94 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const answer = chatAnswer(record, data);
       let result;
       try { result = await P.deliverAnswer(promptDir, record, answer); } catch (err) { return send(res, 422, { error: oneLine(err.message, 300) }); }
-      listText = null;
-      lookList();
+      lookList({ all: true });
       return result === 'applied' || result === 'answered_elsewhere' ? send(res, 200, { ok: true }) : send(res, 422, { error: 'The chat didn\'t take the answer. Try again.' });
     }
     const action = ACTIONS[path];
     if (!action) return send(res, 404, { error: 'Not something this page can do.' });
     const { args, input } = action(data);
     const r = await run(args, { input });
-    listText = null;
-    lookList();
+    lookList({ all: true });
     return r.code === 0 ? send(res, 200, { ok: true, said: r.out.trim() }) : send(res, 422, { error: oneLine(r.err || r.out || 'That didn\'t work.', 400) });
   }
 
-  function file(res, url) {
+  // The app's own files. Each is known by a mark of what it holds: the page names them by it, so a browser keeps
+  // them for good and a reload asks for none of them again; a changed file has a new mark, and so a new address.
+  const assets = new Map(); // path → { mtimeMs, size, body, mark, br, gz }
+  const asset = (path) => {
+    let st;
+    try { st = statSync(path); } catch { return null; }
+    if (!st.isFile()) return null;
+    const had = assets.get(path);
+    if (had && had.mtimeMs === st.mtimeMs && had.size === st.size) return had;
+    const body = readFileSync(path);
+    const a = { mtimeMs: st.mtimeMs, size: st.size, body, mark: createHash('sha1').update(body).digest('base64url').slice(0, 12), br: null, gz: null };
+    assets.set(path, a);
+    return a;
+  };
+  const TEXT = new Set(['.html', '.js', '.css', '.svg', '.json', '.webmanifest']);
+  function file(req, res, url) {
     const rel = normalize(url.pathname).replace(/^\/+/, '');
-    const isFile = Boolean(extname(rel));
-    const path = join(root, isFile ? rel : 'index.html'); // every address without an extension is the app
-    if (!path.startsWith(root) || !existsSync(path) || !statSync(path).isFile()) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
-    // The app's page carries the id of the code it was drawn from, so it can tell when the server has newer.
-    if (!isFile && pageNow) return send(res, 200, readFileSync(path, 'utf8').replace('<head>', `<head>\n<meta name="channels-page" content="${pageNow}">`), TYPES['.html']);
-    return send(res, 200, readFileSync(path), TYPES[extname(path)] ?? 'application/octet-stream');
+    const path = join(root, rel);
+    const a = path.startsWith(root) && extname(rel) ? asset(path) : null;
+    if (!a) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
+    const etag = `"${a.mark}"`;
+    const head = { 'content-type': TYPES[extname(path)] ?? 'application/octet-stream', 'x-content-type-options': 'nosniff', etag, 'cache-control': url.searchParams.get('v') === a.mark ? 'public, max-age=31536000, immutable' : 'no-cache' };
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, head); return res.end(); }
+    let body = a.body;
+    if (TEXT.has(extname(path)) && a.size > 1024) {
+      const takes = `${req.headers['accept-encoding'] ?? ''}`;
+      head.vary = 'accept-encoding';
+      if (/\bbr\b/.test(takes)) { body = a.br ??= brotliCompressSync(a.body, { params: { [zlib.BROTLI_PARAM_QUALITY]: 9 } }); head['content-encoding'] = 'br'; }
+      else if (/\bgzip\b/.test(takes)) { body = a.gz ??= gzipSync(a.body, { level: 9 }); head['content-encoding'] = 'gzip'; }
+    }
+    res.writeHead(200, head);
+    return res.end(body);
+  }
+  // index.html with every file it loads named by its mark, the scripts that app.js loads in turn named too (an
+  // import map sends each to its marked address, and each is fetched at once, not when app.js asks).
+  let shellHtml = { sig: '', html: '' };
+  function shell() {
+    const names = readdirSync(root).filter((n) => /\.(js|css)$/.test(n)).sort();
+    const marks = Object.fromEntries(names.map((n) => [n, asset(join(root, n))?.mark]).filter(([, m]) => m));
+    const page = asset(join(root, 'index.html'));
+    const sig = `${page?.mark}:${JSON.stringify(marks)}`;
+    if (sig === shellHtml.sig) return shellHtml.html;
+    const marked = (n) => `/${n}?v=${marks[n]}`;
+    const others = Object.keys(marks).filter((n) => n.endsWith('.js') && n !== 'app.js');
+    const html = `${page.body}`
+      .replace(/(href|src)="\/([\w.-]+\.(?:js|css))"/g, (all, attr, n) => (marks[n] ? `${attr}="${marked(n)}"` : all))
+      .replace('<script type="module"', `<script type="importmap">${JSON.stringify({ imports: Object.fromEntries(others.map((n) => [`/${n}`, marked(n)])) })}</script>\n${others.map((n) => `<link rel="modulepreload" href="${marked(n)}">`).join('\n')}\n<script type="module"`);
+    shellHtml = { sig, html };
+    return html;
+  }
+  // What a page opens with, inside the page itself: the list, and the conversations its address shows (the
+  // channel's chat, the task beside it), each as far as it is ready within a moment. The page draws them at once
+  // and asks for nothing first; the stream of events then brings whatever differs.
+  const within = (p, ms) => Promise.race([p, new Promise((done) => { setTimeout(() => done(null), ms).unref?.(); })]).catch(() => null);
+  async function boot(url) {
+    const text = listText && Date.now() - listAt < WEB.staleMs ? listText : await within(fresh(), WEB.bootMs);
+    if (!text) return null;
+    const data = JSON.parse(text);
+    const all = data.channels ?? [];
+    const m = /^\/c\/([^/]+)\/?$/.exec(url.pathname);
+    let name = null;
+    try { name = m ? decodeURIComponent(m[1]) : null; } catch { /* not a name */ }
+    const everything = all.find((c) => c.everything && !c.archived_at);
+    const channel = url.pathname === '/pages' ? null : url.pathname === '/everything' ? everything : name ? all.find((c) => c.name === name) : everything ?? all.find((c) => !c.archived_at);
+    const ref = url.pathname === '/pages' ? null : url.searchParams.get('task');
+    const task = ref ? all.flatMap((c) => c.tasks ?? []).find((t) => (t.id ?? `${t.machine}/${t.session_id}`) === ref) : null;
+    const local = (t) => t.machine === data.machine || Boolean(features && far?.reads && t.machine !== 'cloud');
+    const want = [[channel?.chat?.session_id, url.searchParams.get('m')], [task && local(task) ? task.session_id : null, null]].filter(([sid]) => sid && SESSION.test(sid));
+    const got = await Promise.all(want.map(([sid, from]) => within(conv(sid).then((cv) => wire(cv, { from })), WEB.bootMs)));
+    return `{"hash":${JSON.stringify(listHash)},"at":${listAt},"state":${text},"threads":${JSON.stringify(got.filter(Boolean))}}`;
+  }
+  async function page(res, url) {
+    const data = await boot(url).catch((err) => { log(`boot: ${err.message}`); return null; });
+    // The page carries the id of the code it was drawn from, so it can tell when the server has newer. And "<"
+    // never appears as itself in what is put inside the page.
+    const html = shell().replace('<head>', () => (pageNow ? `<head>\n<meta name="channels-page" content="${pageNow}">` : '<head>')).replace('</head>', () => `${data ? `<script id="boot" type="application/json">${data.replace(/</g, '\\u003c')}</script>\n` : ''}</head>`);
+    return send(res, 200, html, 'text/html; charset=utf-8');
   }
 
   const codeTimer = running && code ? setInterval(lookCode, WEB.codeMs) : null;
@@ -1230,14 +1423,17 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (framed) return artifact(req, res, url);
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
       if (req.method !== 'GET') return send(res, 405, 'No', 'text/plain');
-      return file(res, url);
+      timers();
+      // Every address without an extension is the app.
+      return extname(url.pathname) ? file(req, res, url) : await page(res, url);
     } catch (err) {
       log(`${req.method} ${req.url}: ${err.message}`);
       if (!res.headersSent) send(res, 400, { error: err.message }); else res.end();
       return undefined;
     }
   });
-  app.once('close', () => { clearInterval(codeTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); });
+  app.on('listening', () => { if (warm) { timers(); warmUp(); } });
+  app.once('close', () => { closed = true; clearInterval(codeTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); });
   app.lookCode = lookCode; // one look, as the timer takes (tests)
   return app;
 }
@@ -1254,7 +1450,7 @@ export async function web({ dir = null, run, hc, home, port = WEB.port, open = f
   const running = { version: cloneVersion(CODE) ?? version, ...codeOf() };
   let restart = null;
   const asked = new Promise((done) => { restart = () => done(RESTART); });
-  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir) });
+  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, warm: true, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir) });
   await new Promise((done, fail) => { app.once('error', fail); app.listen(port, listen, done); });
   const at = `http://${listen === '127.0.0.1' ? 'localhost' : listen}:${port}`;
   const v = running.version ? ` ${running.version}` : '';
