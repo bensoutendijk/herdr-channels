@@ -89,12 +89,15 @@ function cells(line) {
 }
 
 // A fenced block that opens at lines[i]: its HTML and the line after it. Its own indent comes off every line.
+// A block of code: what it is written in when the fence says, a button to copy it, and the code.
+export const codeHtml = (code, lang = '') => `<div class="code"><div class="code-hd"><span>${esc(lang)}</span><button type="button" class="code-cp" data-act="code-copy">Copy</button></div><pre>${esc(code)}</pre></div>`;
 function fenced(lines, i) {
   const pad = indentOf(lines[i]);
+  const lang = (/^\s*(?:`{3,}|~{3,})\s*([\w+#.-]{1,24})/.exec(lines[i])?.[1] ?? '').toLowerCase();
   const body = [];
   i++;
   while (i < lines.length && !FENCE.test(lines[i])) { const l = lines[i++]; body.push(indentOf(l) >= pad ? l.replace(/\t/g, '    ').slice(pad) : l.trimStart()); }
-  return { html: `<pre>${esc(body.join('\n'))}</pre>`, next: i + 1 };
+  return { html: codeHtml(body.join('\n'), lang), next: i + 1 };
 }
 
 // A list that opens at lines[i]: items at its indent, lists inside items, code inside items, and blank lines
