@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.33.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.32.0...v2.33.0) (2026-12-03)
+
+### Features
+
+* /status, /permissions, /memory, /hooks, /plugin and /add-dir work in the web app ([#130](https://github.com/bensoutendijk/herdr-channels/issues/130)) ([c8c1369](https://github.com/bensoutendijk/herdr-channels/commit/c8c13699eab19960efa18532d365267167f0f03c))
+
 ## [2.32.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.31.0...v2.32.0) (2026-12-03)
 
 ### Features
