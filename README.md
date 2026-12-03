@@ -80,6 +80,7 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | `bin/cloud.mjs` | [Cloud tasks](#cloud-tasks): every call to Claude Code's private sessions API, standalone |
 | `bin/release.mjs` | [Versions and updates](#updating): the installed version, the check against GitHub Releases, `channels update` |
 | `bin/web.mjs`, `web/` | [The web app](#the-web-app): the server behind `channels web`, and the page it serves (plain JavaScript and CSS, no build step) |
+| `bin/far.mjs` | [The web app on a server](#the-web-app-on-a-server): reading tasks on a store's other machines through the store's own command |
 | `install.mjs` | Installer for the command, mod and layout |
 | `test/` | Tests for the command and the installer |
 | `preview.png`, `docs/` | Screenshots of the layout, taken in a sandbox with demo channels |
@@ -844,7 +845,8 @@ channels web --port 5000
   kinds can't be drawn that way and open on claude.ai instead, in a window beside the app: an
   artifact made from a type (a dashboard, a design canvas, a slide deck, a document), a page that
   uses claude.ai's own data or connectors, and a page whose file was gone before the app saw it.
-  Pages of tasks on another machine aren't shown.
+  Pages of tasks on another machine are shown when the app runs [on a server](#the-web-app-on-a-server)
+  whose command can fetch them.
 - **When it can't reach the computer.** If `channels web` stops or the computer sleeps, a bar under
   the channel's name says so and the page keeps trying; it clears by itself when the server is back.
   A message sent meanwhile isn't lost: it stays in the box, with a line saying nothing was sent.
@@ -876,8 +878,73 @@ conversation. A message to the chat is typed into the chat's terminal, which run
 (`channels chat <channel> --bg`), so the chat is the same session whether you look at it here or in
 Herdr. The page updates as things change, without a reload.
 
-Not in it yet: routines, notification rules, harness and
-update controls, and a store on another machine. Use the Herdr layout or the command for those.
+Not in it yet: routines, notification rules, and harness and
+update controls. Use the Herdr layout or the command for those.
+
+### The web app on a server
+
+When the channels live on a server ([a store on another machine](#a-store-on-another-machine): a home
+server whose own `channels`-style command keeps the channels, runs the chats and files tasks from
+several computers), the web app runs there too, beside the store, and your computers open it in a
+browser. Nothing is installed on them.
+
+<p align="center">
+  <img src="docs/web-server.png" width="720" alt="The web app opened from a server. At the foot of the channel list, a server icon, the server's name studio and the word connected. The #storefront chat is in the middle. Beside it a task named Search is slow on big catalogs is open, Ready for review, marked with a laptop icon and the name laptop: its folder shop and branch search-speed, its brief, a folded line Ran a command, edited a file, and its answer, with a box to message the task.">
+</p>
+
+```sh
+# on the server, from a clone of this repository
+node bin/channels.mjs web --command "hub channels" --store ~/.local/state/hub/channels \
+  --prompts ~/.local/state/hub/prompts --listen 127.0.0.2 --origin https://server.example.ts.net:4780
+```
+
+| Option | Meaning |
+|---|---|
+| `--command <words>` | The store's command. Every change the page makes is this command, as with the Herdr layout's `--command` |
+| `--store <dir>` | The folder that command keeps its channels in. Attachments (`uploads`), page copies (`artifacts`) and the copies of other machines' conversations (`far`) go there |
+| `--prompts <dir>` | The folder the chats' held prompts are kept in (a folder named `prompts`, as `bin/prompts.mjs` writes it), when the server's chats hold them. Without it, a chat's own question or permission is answered in its terminal |
+| `--origin <url>` | The address your computers open. The app answers requests under that name, and still refuses any other |
+| `--listen <address>` | Another address of the server's own to listen on (`127.0.0.2`), when the forward points there. Never one another computer can reach |
+
+The app still listens only on the server itself. What carries it to your computers is a forward of
+your own that nobody else can use, and that serves it over HTTPS (the browser gives a page the
+microphone, the clipboard and install-as-app only then). On a tailnet, on the server:
+
+```sh
+tailscale serve --bg --https=4780 http://127.0.0.2:4780
+```
+
+which serves it at `https://<the server's tailnet name>:4780` to the computers on your tailnet and
+to nothing else. Don't use a forward that is open to the internet: the app has no sign-in of its
+own, and a message that opens with `!` runs a shell command.
+
+What the page offers follows what the command says it can do (`<command> capabilities --json`), as
+the Herdr layout does: **Move to** needs `move-task`, **Restore** needs `restore`, **Stop** in a
+task needs `task-terminal`. The chats, and the tasks that run on the server itself, read from the
+server's own files, exactly as on one computer.
+
+A task on another of the store's machines (its `machine` in `list --json` isn't the server's) is
+read through the command, when it lists these features. Each is one command that prints one line
+of JSON (`bin/far.mjs`):
+
+| Feature | Command | Prints |
+|---|---|---|
+| `transcript` | `<command> transcript <task> --from <n>` | `{ from, to, size, gz }`: the task's transcript from byte `from` to `to`, gzipped, as base64, and the whole file's `size`. `from` is 0 when the file is shorter than `n` |
+| `task-file` | `<command> task-file <task> <path>` | `{ size, gz }` for a file the task's conversation names (a page it published), or `{ "gone": true }` |
+| `task-put` | `<command> task-put <task> <name>` | `{ path }`: the bytes on stdin, kept on the task's machine under `<name>` |
+| `task-shell` | `<command> task-shell <task> -` | `{ out, err }`: the shell command on stdin, run in the task's folder on its machine |
+
+With `transcript`, such a task opens beside the chat like any other: its conversation and steps, its
+questions and approvals, the box to message it. The server keeps a copy of the transcript and asks
+only for what is new, about every second and a half while the task is open. With `task-file`, the
+pages it published are drawn and listed under **Pages**. With `task-put`, a file attached to a
+message for it is put on its machine first (2 MB a file at most). With `task-shell`, a message
+that opens with `!` runs in its folder there. When a task's machine is off or asleep, the task
+shows as it was last read, with a line saying its machine isn't answering.
+
+Not there for a task on another machine: the live detail of what it runs beside its turn (a
+helper's steps as it works, a background command's output; the strip still lists them), **Stop**,
+and pages of a task whose machine was never reached since it published.
 
 ## Remote Control
 

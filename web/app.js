@@ -60,6 +60,13 @@ const everything = () => allChannels().find((c) => c.everything && !c.archived_a
 const channelNamed = (name) => allChannels().find((c) => c.name === name) ?? null;
 const current = () => channelNamed(S.route.channel);
 const refOf = (t) => t.id ?? `${t.machine}/${t.session_id}`;
+// A store with a command of its own (channels web --command) says what that command can do, and whether tasks on
+// its other machines read here; this repo's own store does everything the page offers, for this computer's tasks.
+const can = (f) => !S.data?.web || S.data.web.features.includes(f);
+const readable = (t) => Boolean(t) && (t.machine === S.data?.machine || Boolean(S.data?.web?.far && t.machine !== 'cloud'));
+// Whether the page was opened on the computer that serves it, or from another one (through a server's own address).
+const HERE = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+const where = () => (HERE ? 'this computer' : S.data?.machine || 'the server');
 const liveTasks = (c) => (c?.tasks ?? []).filter((t) => !t.dismissed && !t.superseded_by);
 const needs = (t) => t.standing === 'needs';
 // What the channel's chat itself waits on: a question of its own, or a permission prompt (null when nothing).
@@ -72,7 +79,7 @@ const tasksFor = (c) => (c?.everything ? everyTask() : (c?.tasks ?? []).map((t) 
 const ringOf = (t) => (t.dismissed ? st.d : needs(t) ? st.n : t.standing === 'working' ? st.w : t.state === 'failed' ? st.f : st.r);
 const stateWords = (t) => (t.dismissed ? 'Resolved' : needs(t) ? 'Needs you' : t.standing === 'working' ? 'Working' : t.state === 'failed' ? 'Stopped' : t.unread ? 'New replies' : t.standing === 'ready' ? 'Ready for review' : 'Idle');
 const stateClass = (t) => (t.dismissed ? '' : needs(t) ? 'need-tx' : t.standing === 'working' ? 'acc-tx' : t.state === 'failed' ? 'warn-tx' : t.unread ? 'acc-tx' : t.standing === 'ready' ? 'ok-tx' : '');
-const machineIcon = (m) => (m === 'cloud' ? 'cloud' : m === S.data?.machine ? 'laptop' : 'server');
+const machineIcon = (m) => (m === 'cloud' ? 'cloud' : (m === S.data?.machine) === !S.data?.web ? 'laptop' : 'server');
 
 // ---------- addresses ----------
 const pathOf = (name) => (name === EVERYTHING ? '/everything' : `/c/${encodeURIComponent(name)}`);
@@ -125,7 +132,7 @@ async function post(path, data, { quiet = false } = {}) {
     if (!r.ok) throw new Error(out.error || 'That didn\'t work.');
     return out;
   } catch (err) {
-    const text = err instanceof TypeError ? 'Channels on this computer didn’t answer. Nothing was sent.' : err.message;
+    const text = err instanceof TypeError ? `Channels on ${where()} didn’t answer. Nothing was sent.` : err.message;
     if (quiet) return { error: text };
     trouble(text);
     return null;
@@ -592,7 +599,7 @@ function sideHtml() {
 <div class="sect">Channels</div>
 <div class="nav grow">${openChannels().map(row).join('')}
 <button class="row" data-act="new-channel" title="New channel" aria-label="New channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
-<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic('laptop', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : 'this computer'}</span></div>${v ? `<div class="mach" style="margin-top:4px"><span>v${esc(`${v}`.split('+')[0])}</span></div>` : ''}</div>`;
+<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : HERE ? 'this computer' : 'connected'}</span></div>${v ? `<div class="mach" style="margin-top:4px"><span>v${esc(`${v}`.split('+')[0])}</span></div>` : ''}</div>`;
 }
 
 function archivedHtml() {
@@ -607,7 +614,7 @@ function headHtml() {
   if (!c) return '';
   const n = c.everything ? allChannels().reduce((a, x) => a + needCount(x), 0) : needCount(c);
   const on = S.route.pane === 'tasks';
-  return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${c.everything ? '' : ic('down', 14)}</button>${c.archived_at ? '<span class="chip">Archived</span><button class="btn" data-act="restore" style="margin-left:8px">Restore</button>' : ''}
+  return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${c.everything ? '' : ic('down', 14)}</button>${c.archived_at ? `<span class="chip">Archived</span>${can('restore') ? '<button class="btn" data-act="restore" style="margin-left:8px">Restore</button>' : ''}` : ''}
 <span class="sp"></span>
 ${S.arts.channel === c.name && S.arts.list.length ? `<button class="ib${S.overlay?.kind === 'pages' ? ' on' : ''}" data-act="pages" aria-haspopup="menu" aria-label="Pages in this channel, ${S.arts.list.length}">${ic('pages', 17)}</button>${S.overlay?.kind === 'pages' ? pagesPop() : ''}` : ''}
 <a class="ib${on ? ' on' : ''}" href="${esc(href({ pane: on ? null : 'tasks' }))}" data-nav aria-label="Tasks${n ? `, ${n} need you` : ''}" style="position:relative;display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;color:inherit">${ic('panel', 17)}${n ? `<span class="badge" style="position:absolute;top:-2px;right:-4px">${n}</span>` : ''}</a>
@@ -651,7 +658,7 @@ ${done.length ? `<button class="grp" data-act="resolved" style="background:none;
 
 function promptHtml(t, summary) {
   const p = summary?.prompt;
-  if (!needs(t) || !p) return '';
+  if (!p || (!needs(t) && !S.data?.web)) return ''; // a store on a server may not say a task needs you: its held prompt does
   const ref = refOf(t);
   if (p.kind !== 'question') {
     return `<div class="dock"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>It asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-act="approve" data-ref="${esc(ref)}" data-decision="allow">Allow once</button><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Deny</button></div></div>`;
@@ -692,7 +699,7 @@ function taskHtml() {
   if (!t) return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;color:inherit">${ic('left', 17)}</a><span class="ttl">Task</span></div>`;
   const ref = refOf(t);
   const th = t.session_id ? S.threads.get(t.session_id) : null;
-  const local = t.machine === S.data.machine;
+  const local = readable(t);
   return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('left', 17)}</a>
 <div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
 <span class="sp"></span><button class="ib" data-act="task-menu" aria-label="More">${ic('more', 17)}</button>${S.overlay?.kind === 'task-menu' ? taskMenuHtml(t) : ''}${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
@@ -701,18 +708,20 @@ ${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</
 // A task's conversation, as the pieces its column holds.
 function taskParts(t) {
   if (!t) return ['<div class="notice">This task is gone. It may have been removed.</div>'];
-  if (t.machine !== S.data.machine) return [`<div class="notice">This task runs on ${esc(t.machine)}. Its conversation shows on that computer.</div>`];
+  if (!readable(t)) return [`<div class="notice">This task runs on ${esc(t.machine)}. Its conversation shows on that computer.</div>`];
   const th = t.session_id ? S.threads.get(t.session_id) : null;
+  // A task on another machine reads through the server: say so when that machine can't be reached.
+  if (th?.away && th.unreached && !th.items.length) return [`<div class="notice">This task runs on ${esc(th.away)}, which isn’t answering right now. Its conversation shows when it is back.</div>`];
   const pending = S.pending.get(refOf(t)) ?? [];
   if (!th) return [`<div class="notice">${t.session_id ? 'Opening…' : 'Starting…'}</div>`];
-  if (!th.items.length && !pending.length) return [`<div class="notice">${t.standing === 'working' || !t.dismissed && Date.now() - Date.parse(t.added_at ?? 0) < 120_000 ? 'Nothing to show yet.' : 'This task’s conversation is no longer on this computer.'}</div>`];
-  return feedHtml(th, { task: t, pending });
+  if (!th.items.length && !pending.length) return [`<div class="notice">${t.standing === 'working' || !t.dismissed && Date.now() - Date.parse(t.added_at ?? 0) < 120_000 ? 'Nothing to show yet.' : `This task’s conversation is no longer on ${th.away ? esc(th.away) : 'this computer'}.`}</div>`];
+  return [...(th.away && th.unreached ? [`<div class="notice">${esc(th.away)} isn’t answering right now. This is the conversation as it was last read.</div>`] : []), ...feedHtml(th, { task: t, pending })];
 }
 const pickOf = (ref) => { const key = S.reads.get(ref)?.key ?? null; const p = S.picks.get(ref); return p && p.key === key ? p : { key, step: 0, answers: [] }; };
 
 function taskMenuHtml(t) {
   const ref = refOf(t);
-  const others = openChannels().filter((c) => c.name !== t.channel);
+  const others = can('move-task') ? openChannels().filter((c) => c.name !== t.channel) : [];
   return `<div class="pop" style="right:14px;top:50px;width:240px;max-height:60vh;overflow-y:auto" role="menu"><button class="mi" data-act="task-rename" data-ref="${esc(ref)}">${ic('pencil', 15)}<span>Rename</span></button>${others.length ? `<div class="sepr"></div><div class="pop-h">Move to</div>${others.map((c) => `<button class="mi" data-act="task-move" data-ref="${esc(ref)}" data-channel="${esc(c.name)}">${chi(c, 18)}<span>${esc(c.name)}</span></button>`).join('')}` : ''}</div>`;
 }
 
@@ -779,7 +788,7 @@ function render() {
   const stick = nearBottom(feed);
   put('side', sideHtml());
   put('hd', headHtml());
-  put('conn', S.offline ? `<div class="conn" role="status">${st.w}<span>Channels on this computer isn’t answering. Trying again…</span><span class="sp"></span><span class="q">If it was stopped, start it with <code class="c">channels web</code>.</span></div>` : '');
+  put('conn', S.offline ? `<div class="conn" role="status">${st.w}<span>Channels on ${esc(where())} isn’t answering. Trying again…</span><span class="sp"></span>${HERE ? '<span class="q">If it was stopped, start it with <code class="c">channels web</code>.</span>' : ''}</div>` : '');
   patch($('#col'), chatParts());
   const c = current();
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
@@ -830,7 +839,7 @@ function render() {
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     S.panKey = S.route.task;
-    $('#pan-cmp').hidden = !t || t.machine !== S.data?.machine;
+    $('#pan-cmp').hidden = !t || !readable(t);
     const tth = t?.session_id ? S.threads.get(t.session_id) : null;
     $('#tmodel').textContent = tth?.model ?? '';
     $('#tstop').hidden = !(t && t.terminal && !t.dismissed && t.standing === 'working');
@@ -1108,14 +1117,14 @@ function channelItems(name) {
     !c.everything && { icon: 'gear', label: 'Channel settings', run: () => { go({ channel: c.name }); ACTS['edit-channel'](); } },
     { icon: 'link', label: 'Copy link', run: () => copy(location.origin + url, 'Link copied') },
     !c.everything && { sep: true },
-    !c.everything && (c.archived_at ? { icon: 'refresh', label: 'Restore channel', run: () => post('channel-restore', { channel: c.name }) } : { icon: 'archive', label: 'Archive channel', run: () => { go({ channel: c.name }); ACTS.archive(); } }),
+    !c.everything && (c.archived_at ? can('restore') && { icon: 'refresh', label: 'Restore channel', run: () => post('channel-restore', { channel: c.name }) } : { icon: 'archive', label: 'Archive channel', run: () => { go({ channel: c.name }); ACTS.archive(); } }),
   ];
 }
 function taskItems(ref) {
   const t = taskByRef(ref);
   if (!t) return [];
   const url = href({ channel: current()?.everything ? current().name : t.channel, pane: 'tasks', task: ref });
-  const others = openChannels().filter((c) => c.name !== t.channel);
+  const others = can('move-task') ? openChannels().filter((c) => c.name !== t.channel) : [];
   return [
     { icon: 'out', label: 'Open in a new tab', run: () => window.open(url, '_blank', 'noopener') },
     !t.dismissed && { icon: 'check', label: 'Resolve', run: () => post('task-dismiss', { ref }) },

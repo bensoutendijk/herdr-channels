@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { findTranscript } from './harness/claude.mjs';
 
 import * as P from './prompts.mjs';
-import { ART_ID, artifactsIn, keepArtifacts, pageHtml, pagePolicy, publishOf, publishTracker } from './artifacts.mjs';
+import { ART_ID, artifactsIn, keepArtifacts, pageHtml, pagePolicy, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 export const WEB = { port: 4780, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const MORE = { '.csv': 'text/csv; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.woff2': 'font/woff2', '.woff': 'font/woff', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm' };
@@ -431,8 +431,21 @@ export function jobsLive(file, thread, open = null) {
 
 // A request this server answers: one addressed to this computer by name, and, when a page sent it, by a page this
 // server served. Anything else is another site reaching in through the browser.
-export function allowed(req, port, { framed = false } = {}) {
+// `origins` are the other addresses it is reached at, through a forward that only the person's own computers can
+// use ("https://server.example.ts.net:4780"): a request under one of those names is answered too.
+export const hostOf = (origin) => { const u = new URL(origin); return (u.port ? u.host : `${u.hostname}:${u.protocol === 'https:' ? 443 : 80}`).toLowerCase(); };
+const hostNames = (h) => { const host = `${h ?? ''}`.toLowerCase(); return /:\d+$/.test(host) ? [host] : [`${host}:443`, `${host}:80`]; };
+export function allowed(req, port, { framed = false, origins = [] } = {}) {
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
+  if (origins.length) {
+    // Behind a forward, the forward's own requests come under whatever loopback address it was pointed at.
+    if (/^127\.\d+\.\d+\.\d+:\d+$/.test(`${req.headers.host ?? ''}`)) hosts.add(req.headers.host);
+    const all = new Set([...hosts, ...origins.map(hostOf)]);
+    if (!hostNames(req.headers.host).some((h) => all.has(h))) return false;
+    const from = req.headers.origin;
+    if (framed || from == null) return req.method === 'GET';
+    try { return all.has(hostOf(from)); } catch { return false; }
+  }
   if (!hosts.has(`${req.headers.host ?? ''}`.toLowerCase())) return false;
   const origin = req.headers.origin;
   // An artifact's page runs in a frame with an origin of its own ("null"), and may read the files beside it.
@@ -493,7 +506,10 @@ export function chatAnswer(record, data) {
   return data.decision === 'allow' ? { decision: 'allow' } : { decision: 'deny', said: said || null };
 }
 
-export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun }) {
+// `far` (bin/far.mjs) reads tasks on other machines, for a store whose command files them; `features` is what
+// that command said it can do (null for this repo's own, which does everything the page offers); `promptDir` is
+// where the chats' held prompts are kept, when that isn't the store's folder.
+export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir }) {
   const clients = new Set(); // { res, threads: Map<session, { file, sig }> }
   let listText = null;
   let listTimer = null;
@@ -504,11 +520,19 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   const uploads = dir ? join(dir, 'uploads') : null;
   const artDir = dir ? join(dir, 'artifacts') : null;
   // A conversation's items with its artifacts as the store has them: whether there is a copy to draw, and its title.
-  const withArts = (data) => {
+  const keptAlready = (p) => { const m = artDir ? readMeta(artDir, p.id) : null; return Boolean(m) && (m.call === p.call || (Date.parse(p.at ?? '') || 0) <= (Date.parse(m.at ?? '') || 0)); };
+  // The store's copies, brought up to date with these publishes. `away` is the task they came from when it runs on
+  // another machine: the files they were made from are fetched from there first.
+  const keep = async (pubs, away = null) => {
+    if (!away || !artDir) return keepArtifacts(artDir, pubs);
+    const staged = await far.stage(away.ref, pubs, keptAlready);
+    try { return keepArtifacts(artDir, staged); } finally { far.unstage(staged); }
+  };
+  const withArts = async (data, away = null) => {
     const pubs = data.arts ?? [];
     delete data.arts;
     if (!pubs.length) return data;
-    const now = keepArtifacts(artDir, pubs);
+    const now = await keep(pubs, away);
     for (const it of data.items) {
       if (it.t !== 'artifact') continue;
       const m = now.get(it.art);
@@ -518,9 +542,40 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   };
   const scans = new Map(); // a transcript → { sig, pubs }: its publishes, read again only when it has grown
   const found = new Map(); // a session → its transcript, once found
+  // Tasks on other machines, by session: { machine, ref, stamp } (the stamp changes when the list says the task did).
+  const elsewhere = new Map();
+  let indexed = false;
+  const index = (data) => {
+    elsewhere.clear();
+    indexed = true;
+    for (const c of data.channels ?? []) for (const t of c.tasks ?? []) {
+      if (!t.session_id || !t.machine || t.machine === data.machine || t.machine === 'cloud') continue;
+      elsewhere.set(t.session_id, { machine: t.machine, ref: `${t.machine}/${t.session_id}`, stamp: JSON.stringify([t.standing ?? null, t.said ?? null, t.unread ?? null, t.dismissed_at ?? null]), at: Date.parse(t.said?.at ?? t.added_at ?? 0) || 0 });
+    }
+  };
+  const awayOf = async (session) => {
+    if (!far?.reads) return null;
+    if (!indexed) { try { await list(); } catch { /* the list isn't there: nothing is known to be elsewhere */ } }
+    return elsewhere.get(session) ?? null;
+  };
+  // A session's transcript as a file here: its own, or the mirror of one on another machine.
+  const fileOf = async (session) => { const away = await awayOf(session); return away ? far.have(away.ref) : findTranscript(home, session); };
+  // The mirrors, brought up to date in the background, one at a time, newest task first: each when the list says
+  // its task changed. What a mirror gained shows the next time the pages are asked for.
+  let sweeping = false;
+  async function sweep() {
+    if (sweeping || !far?.reads) return;
+    sweeping = true;
+    try {
+      const due = [...elsewhere.values()].filter((a) => far.stale(a.ref, a.stamp)).sort((a, b) => b.at - a.at);
+      for (const a of due) { await far.sync(a.ref, { ms: 0 }); if (!far.troubleOf(a.ref)) far.stamped(a.ref, a.stamp); }
+    } finally { sweeping = false; }
+  }
   const publishesOf = (session) => {
     let file = found.get(session);
-    if (!file || !existsSync(file)) { file = findTranscript(home, session); if (file) found.set(session, file); }
+    const away = far?.reads ? elsewhere.get(session) : null;
+    if (away) file = far.have(away.ref);
+    else if (!file || !existsSync(file)) { file = findTranscript(home, session); if (file) found.set(session, file); }
     if (!file) return [];
     const st = statSync(file);
     const sig = `${st.size}:${st.mtimeMs}`;
@@ -538,20 +593,24 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     if (!ch) return [];
     const from = new Map();
     const all = [];
+    const theirs = new Map(); // a task elsewhere → its publishes
     const see = (session, who) => {
       if (!session || !SESSION.test(session)) return;
+      const away = far?.reads ? elsewhere.get(session) : null;
       for (const p of publishesOf(session)) {
-        all.push(p);
+        if (away) theirs.set(away, [...(theirs.get(away) ?? []), p]); else all.push(p);
         const was = from.get(p.id);
         if (!was || Date.parse(p.at ?? 0) >= Date.parse(was.at ?? 0)) from.set(p.id, { at: p.at, who, n: (was?.n ?? 0) + 1 }); else was.n += 1;
       }
     };
     for (const c of ch.everything ? data.channels ?? [] : [ch]) {
       if (ch.all || c === ch || !c.everything) see(c.chat?.session_id, { kind: 'chat', channel: c.name });
-      if (!c.everything) for (const t of c.tasks ?? []) if (t.machine === data.machine && !t.superseded_by) see(t.session_id, { kind: 'task', channel: c.name, ref: t.id ?? `${t.machine}/${t.session_id}`, name: t.name || 'Task' });
+      if (!c.everything) for (const t of c.tasks ?? []) if ((t.machine === data.machine || (far?.reads && elsewhere.has(t.session_id))) && !t.superseded_by) see(t.session_id, { kind: 'task', channel: c.name, ref: t.id ?? `${t.machine}/${t.session_id}`, name: t.name || 'Task' });
     }
     const now = keepArtifacts(artDir, all);
-    return [...from].map(([id, f]) => { const m = now.get(id); return { art: id, url: m.url, title: m.title || 'Untitled page', page: Boolean(m.page), behind: Boolean(m.behind), v: m.v ?? null, at: f.at, n: f.n, from: f.who }; }).sort((a, b) => Date.parse(b.at ?? 0) - Date.parse(a.at ?? 0)).slice(0, 60);
+    for (const [away, pubs] of theirs) for (const [id, m] of await keep(pubs, away)) now.set(id, m);
+    sweep().catch((err) => log(`far: ${err.message}`));
+    return [...from].filter(([id]) => now.has(id)).map(([id, f]) => { const m = now.get(id); return { art: id, url: m.url, title: m.title || 'Untitled page', page: Boolean(m.page), behind: Boolean(m.behind), v: m.v ?? null, at: f.at, n: f.n, from: f.who }; }).sort((a, b) => Date.parse(b.at ?? 0) - Date.parse(a.at ?? 0)).slice(0, 60);
   }
   // One file of an artifact's copy, for the frame that shows it. The page itself goes out whole and dark, under
   // a policy that lets it run and load only what claude.ai lets it.
@@ -564,7 +623,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const rel = normalize(decodeURIComponent(m[2])).replace(/^\/+/, '') || 'index.html';
     const path = join(home, rel);
     if (!path.startsWith(`${home}/`) || rel === 'meta.json' || !existsSync(path) || !statSync(path).isFile()) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
-    const self = `http://${req.headers.host}/artifact/${id}/`;
+    const under = origins.find((o) => hostNames(req.headers.host).includes(hostOf(o)));
+    const self = `${under ? new URL(under).origin : `http://${req.headers.host}`}/artifact/${id}/`;
     const ext = extname(path).toLowerCase();
     res.writeHead(200, { 'content-type': TYPES[ext] ?? MORE[ext] ?? 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': pagePolicy(self), 'access-control-allow-origin': '*', 'referrer-policy': 'no-referrer' });
     return res.end(rel === 'index.html' ? pageHtml(readFileSync(path, 'utf8')) : readFileSync(path));
@@ -588,11 +648,15 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const text = r.out.trim();
     if (!dir) return text;
     let held = [];
-    try { held = P.pendingPrompts(dir); } catch { /* none readable: the list alone */ }
-    if (!held.length) return text;
+    try { held = promptDir ? P.pendingPrompts(promptDir) : []; } catch { /* none readable: the list alone */ }
+    if (!held.length && !features) return text;
     const data = JSON.parse(text);
-    const chats = new Set((data.channels ?? []).map((c) => c.chat?.session_id).filter(Boolean));
-    data.chat_prompts = Object.fromEntries(held.filter((p) => chats.has(p.session_id)).map((p) => [p.session_id, promptView(p)]));
+    if (held.length) {
+      const chats = new Set((data.channels ?? []).map((c) => c.chat?.session_id).filter(Boolean));
+      data.chat_prompts = Object.fromEntries(held.filter((p) => chats.has(p.session_id)).map((p) => [p.session_id, promptView(p)]));
+    }
+    // A store with a command of its own: what that command can do, and whether tasks on its other machines read here.
+    if (features) { data.web = { features, far: Boolean(far?.reads) }; index(data); }
     return JSON.stringify(data);
   }
   async function lookList() {
@@ -603,23 +667,26 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (text !== listText) { listText = text; for (const c of clients) event(c.res, 'state', JSON.parse(text)); }
     } catch (err) { for (const c of clients) event(c.res, 'trouble', { text: err.message }); } finally { looking = false; }
   }
-  function thread(session) {
-    const file = findTranscript(home, session);
-    if (!file) return { file: null, sig: 'none', data: { session, missing: true, items: [], working: false, title: '', model: null, more: false } };
+  // A conversation as it is now. One on another machine is its mirror, brought up to date first.
+  async function thread(session) {
+    const away = await awayOf(session);
+    if (away) await far.sync(away.ref);
+    const file = away ? far.have(away.ref) : findTranscript(home, session);
+    const where = away ? { away: away.machine, ...(far.troubleOf(away.ref) ? { unreached: true } : {}) } : {};
+    if (!file) return { file: null, sig: `none${where.unreached ? ':unreached' : ''}`, data: { session, missing: true, items: [], working: false, title: '', model: null, more: false, ...where } };
     const st = statSync(file);
-    return { file, sig: `${st.size}:${st.mtimeMs}`, read: () => withArts({ session, ...parseThread(readFileSync(file, 'utf8')) }) };
+    return { file, sig: `${st.size}:${st.mtimeMs}${where.unreached ? ':unreached' : ''}`, read: async () => ({ ...(await withArts({ session, ...parseThread(readFileSync(file, 'utf8')) }, away)), ...where }) };
+  }
+  async function lookThread(c, session) {
+    const now = await thread(session);
+    const was = c.threads.get(session);
+    if (!was || now.sig === was.sig) return;
+    c.threads.set(session, { sig: now.sig });
+    const data = now.data ?? await now.read();
+    if (clients.has(c)) event(c.res, 'thread', data);
   }
   function lookThreads() {
-    for (const c of clients) {
-      for (const [session, was] of c.threads) {
-        try {
-          const now = thread(session);
-          if (now.sig === was.sig) continue;
-          c.threads.set(session, { sig: now.sig });
-          event(c.res, 'thread', now.data ?? now.read());
-        } catch (err) { log(`thread ${session}: ${err.message}`); }
-      }
-    }
+    for (const c of clients) for (const session of c.threads.keys()) lookThread(c, session).catch((err) => log(`thread ${session}: ${err.message}`));
   }
   function timers() {
     if (clients.size && !listTimer) { listTimer = setInterval(lookList, WEB.listMs); threadTimer = setInterval(lookThreads, WEB.threadMs); }
@@ -658,14 +725,14 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     if (req.method === 'GET' && path === 'thread') {
       const session = url.searchParams.get('session') ?? '';
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
-      const now = thread(session);
-      return send(res, 200, now.data ?? now.read());
+      const now = await thread(session);
+      return send(res, 200, now.data ?? await now.read());
     }
     if (req.method === 'GET' && path === 'steps') {
       // One folded run of work, opened: its steps with what each did in full.
       const session = url.searchParams.get('session') ?? '';
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
-      const file = findTranscript(home, session);
+      const file = await fileOf(session);
       const whole = file ? parseThread(readFileSync(file, 'utf8'), { keep: Infinity, detail: true }) : null;
       const group = whole?.items.find((i) => i.t === 'steps' && i.id === url.searchParams.get('id')) ?? null;
       // A helper's step opens onto what the helper did, and what it reported.
@@ -685,7 +752,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       // What runs beside a conversation, as it is now; `open` asks for one of them in full.
       const session = url.searchParams.get('session') ?? '';
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
-      const file = findTranscript(home, session);
+      const file = await fileOf(session);
       if (!file) return send(res, 200, { session, jobs: {} });
       return send(res, 200, { session, jobs: jobsLive(file, parseThread(readFileSync(file, 'utf8'), { keep: 1 }), url.searchParams.get('open')) });
     }
@@ -744,11 +811,15 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const data = await body(req);
     if (Array.isArray(data.files) && data.files.length) {
       if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
-      data.text = withFiles(data.text, data.files.slice(0, 12).map((id) => {
+      // A task on another machine reads the file there: it is put on that machine first, under the same name.
+      const away = path === 'task-send' && typeof data.ref === 'string' && REF.test(data.ref) ? await awayOf(data.ref.split('/').pop()) : null;
+      const files = [];
+      for (const id of data.files.slice(0, 12)) {
         const at = join(uploads, need(id, UPLOAD, 'a file you attached'));
         if (!existsSync(at)) throw new Error('A file you attached is gone. Attach it again.');
-        return { kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file', path: at };
-      }));
+        files.push({ kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file', path: away ? await far.put(away.ref, id, readFileSync(at)) : at });
+      }
+      data.text = withFiles(data.text, files);
     }
     if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open') {
       const channel = need(data.channel, NAME, 'a channel');
@@ -781,11 +852,17 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
         return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 502, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
       }
       // No terminal: run it here, in the folder the task works in, and hand the task the command and what it printed.
-      const file = findTranscript(home, data.ref.split('/').pop());
-      const cwd = file ? parseThread(readFileSync(file, 'utf8'), { keep: 1 }).cwd : null;
-      if (!cwd || !existsSync(cwd)) return send(res, 422, { error: 'A shell command can only run in a task that works on this computer.' });
       const command = words(data.text).replace(/^!\s*/, '');
-      const r = await run(['send', data.ref, '--by', 'user', '-'], { input: shellWords(command, await sh(command, cwd)) });
+      const away = await awayOf(data.ref.split('/').pop());
+      let printed;
+      if (away) printed = await far.shell(away.ref, command);
+      else {
+        const file = findTranscript(home, data.ref.split('/').pop());
+        const cwd = file ? parseThread(readFileSync(file, 'utf8'), { keep: 1 }).cwd : null;
+        if (!cwd || !existsSync(cwd)) return send(res, 422, { error: 'A shell command can only run in a task that works on this computer.' });
+        printed = await sh(command, cwd);
+      }
+      const r = await run(['send', data.ref, '--by', 'user', '-'], { input: shellWords(command, printed) });
       return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
     }
     if (path === 'task-stop') {
@@ -798,12 +875,12 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 502, { error: oneLine(r.err || r.out || 'The task didn\'t stop.', 300) });
     }
     if (path === 'chat-answer') {
-      if (!dir) return send(res, 404, { error: 'Not something this page can do.' });
-      const record = P.pendingPrompts(dir).find((p) => p.id === data.id && SESSION.test(p.session_id));
+      if (!promptDir) return send(res, 404, { error: 'Not something this page can do.' });
+      const record = P.pendingPrompts(promptDir).find((p) => p.id === data.id && SESSION.test(p.session_id));
       if (!record) return send(res, 409, { error: 'That was already answered.' });
       const answer = chatAnswer(record, data);
       let result;
-      try { result = await P.deliverAnswer(dir, record, answer); } catch (err) { return send(res, 422, { error: oneLine(err.message, 300) }); }
+      try { result = await P.deliverAnswer(promptDir, record, answer); } catch (err) { return send(res, 422, { error: oneLine(err.message, 300) }); }
       listText = null;
       lookList();
       return result === 'applied' || result === 'answered_elsewhere' ? send(res, 200, { ok: true }) : send(res, 422, { error: 'The chat didn\'t take the answer. Try again.' });
@@ -829,7 +906,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     try {
       const url = new URL(req.url, `http://127.0.0.1:${port}`);
       const framed = url.pathname.startsWith('/artifact/');
-      if (!allowed(req, port, { framed })) return send(res, 403, { error: 'This page only answers this computer.' });
+      if (!allowed(req, port, { framed, origins })) return send(res, 403, { error: 'This page only answers this computer.' });
       if (framed) return artifact(req, res, url);
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
       if (req.method !== 'GET') return send(res, 405, 'No', 'text/plain');
@@ -843,11 +920,11 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
 }
 
 // `channels web [--port <n>] [--open]`: serves until it is stopped.
-export async function web({ dir = null, run, hc, home, port = WEB.port, open = false, opener = null }) {
-  const app = createApp({ dir, run, hc, home, port, log: (m) => console.error(m) });
-  await new Promise((done, fail) => { app.once('error', fail); app.listen(port, '127.0.0.1', done); });
-  const at = `http://localhost:${port}`;
-  console.log(`Channels is at ${at}  (ctrl+c stops it)`);
+export async function web({ dir = null, run, hc, home, port = WEB.port, open = false, opener = null, origins = [], far = null, features = null, promptDir = dir, listen = '127.0.0.1' }) {
+  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, log: (m) => console.error(m) });
+  await new Promise((done, fail) => { app.once('error', fail); app.listen(port, listen, done); });
+  const at = `http://${listen === '127.0.0.1' ? 'localhost' : listen}:${port}`;
+  console.log(`Channels is at ${[at, ...origins].join(' and ')}  (ctrl+c stops it)`);
   if (open && opener) opener(at);
   await new Promise((done) => { process.once('SIGINT', done); process.once('SIGTERM', done); });
   app.close();
