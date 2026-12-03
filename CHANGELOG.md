@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.19.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.18.0...v2.19.0) (2026-12-03)
+
+### Features
+
+* The web app shows the pages a chat or task publishes (Claude artifacts), beside the conversation ([#109](https://github.com/bensoutendijk/herdr-channels/issues/109)) ([4be4f2b](https://github.com/bensoutendijk/herdr-channels/commit/4be4f2b680e2b91bd9104a1880ebc539db1eb985))
+
 ## [2.18.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.17.2...v2.18.0) (2026-12-03)
 
 ### Features
