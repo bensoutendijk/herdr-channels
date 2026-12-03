@@ -752,6 +752,13 @@ channels web --port 5000
   the sound leaves the computer), and nothing is sent until you press Enter.
 
   <img src="docs/web-voice.png" width="720" alt="The message box of the #storefront chat while listening: a chip for a pasted image waiting to be sent, the words does the banner still overlap the cart button as they are heard, and under them moving bars, Listening, and Let go of Space to finish, esc throws it away. The microphone button is lit.">
+- **Getting around.** ⌘K (Ctrl K) opens a box to go to any channel or task by typing part of its
+  name; the ones that need you come first. ⌘. opens and closes the tasks, Escape in the message
+  box stops what is running, and ⌘/ lists every key. When you have scrolled up, a button brings
+  you back to the latest message and says when new ones have arrived. A block of code names its
+  language and has a Copy button.
+
+  <img src="docs/web-switcher.png" width="720" alt="The web app with a box open over the #storefront chat: Go to a channel or task, and under it #storefront with 1 needs you, the task pickup window marked Needs you in #storefront, #ops, and the task Cart total counts quantity marked Ready for review. Its foot says arrows to move, Enter to open, Esc to close. Behind it, a message of the chat's shows a block of code headed sh with a Copy button.">
 - **When it can't reach the computer.** If `channels web` stops or the computer sleeps, a bar under
   the channel's name says so and the page keeps trying; it clears by itself when the server is back.
   A message sent meanwhile isn't lost: it stays in the box, with a line saying nothing was sent.

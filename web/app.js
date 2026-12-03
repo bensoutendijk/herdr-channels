@@ -36,6 +36,8 @@ const S = {
   voice: null, // { box, held, stop, cancel } while listening
   lastBox: 'say', // the message box last written in
   pt: { x: 0, y: 0 }, // where the pointer last pressed
+  layer: null, // the switcher or the keys sheet: { kind, q, i }
+  jump: {}, // a conversation's scroller → { key, read }: how much of it was read at its end
   offline: false, // the server stopped answering
   routedKey: null, // the channel and task the page last set itself up for
   feedKey: null, // the chat and message the feed was last scrolled for
@@ -589,6 +591,9 @@ function render() {
     $(`#${box}`).closest('.cmp').classList.toggle('drop', S.dropBox === box);
   }
   put('over', overlayHtml());
+  drawJump('feed', 'col', c?.id ?? null);
+  drawJump('tfeed', 'tcol', S.route.task ?? null);
+  if (S.layer?.kind === 'switch') drawLayer();
   const total = allChannels().filter((x) => !x.archived_at).reduce((n, x) => n + needCount(x), 0);
   document.title = `${total ? `(${total}) ` : ''}${c ? (c.everything ? 'Everything' : `#${c.name}`) : 'Channels'}`;
 }
@@ -921,7 +926,97 @@ function startVoice(box, held = false) {
   render();
 }
 
+// ---------- going anywhere: the switcher, and the keys ----------
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+const MOD = MAC ? '⌘' : 'Ctrl ';
+const KEYS = [
+  ['Go to a channel or task', `${MOD}K`],
+  ['Send', 'Enter'],
+  ['A new line', 'Shift Enter'],
+  ['Talk', 'hold Space'],
+  ['Bring back your last message', '↑ in an empty box'],
+  ['Stop what is running', 'Esc in the message box'],
+  ['Open or close the tasks', `${MOD}.`],
+  ['The menu for a message, channel or task', 'right-click, or press and hold'],
+  ['Close a menu, dialog or picture', 'Esc'],
+  ['These keys', `${MOD}/`],
+];
+// Everywhere there is to go, best match first: channels, then tasks that need you, then the rest.
+function places(q) {
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const all = [
+    ...[everything(), ...openChannels()].filter(Boolean).map((c) => ({ kind: 'channel', name: c.everything ? 'Everything' : c.name, c, to: { channel: c.name }, rank: needCount(c) ? 0 : 2 })),
+    ...everyTask().filter((t) => !t.dismissed && !t.superseded_by).map((t) => ({ kind: 'task', name: t.name || 'Task', t, to: { channel: t.channel, pane: 'tasks', task: refOf(t) }, rank: needs(t) ? 1 : 3 })),
+  ];
+  const hit = (p) => { const hay = `${p.name} ${p.t ? `#${p.t.channel}` : ''}`.toLowerCase(); return words.every((w) => hay.includes(w)); };
+  const starts = (p) => (words.length && p.name.toLowerCase().startsWith(words[0]) ? 0 : 1);
+  return all.filter(hit).sort((a, b) => starts(a) - starts(b) || a.rank - b.rank).slice(0, 40);
+}
+function drawLayer() {
+  const L = S.layer;
+  const el = $('#layer');
+  if (!L) { el.innerHTML = ''; return; }
+  if (L.kind === 'keys') {
+    el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg" style="width:460px" role="dialog" aria-modal="true" aria-label="Keys"><div class="dlg-hd"><span style="flex:1">Keys</span><button class="ib sm" data-act="layer-close" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="keys">${KEYS.map(([what, key]) => `<div><span>${esc(what)}</span><kbd>${esc(key)}</kbd></div>`).join('')}</div></div></div>`;
+    el.querySelector('[data-force]').focus();
+    return;
+  }
+  const list = places(L.q);
+  L.i = Math.max(0, Math.min(L.i, list.length - 1));
+  const row = (p, i) => `<button class="sw-row${i === L.i ? ' on' : ''}" role="option" aria-selected="${i === L.i}" data-act="layer-pick" data-i="${i}">${p.kind === 'channel' ? chi(p.c, 20) : ringOf(p.t)}<span class="n">${p.kind === 'channel' && !p.c.everything ? '#' : ''}${esc(p.name)}</span>${p.kind === 'task' ? `<span class="w"><span class="${stateClass(p.t)}">${stateWords(p.t)}</span> · #${esc(p.t.channel)}</span>` : needCount(p.c) ? `<span class="w need">${needCount(p.c)} need${needCount(p.c) === 1 ? 's' : ''} you</span>` : ''}</button>`;
+  const had = el.querySelector('#sw-q');
+  if (!had) {
+    el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg goto" role="dialog" aria-modal="true" aria-label="Go to a channel or task"><input id="sw-q" placeholder="Go to a channel or task…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="sw-list"><div class="sw-list" id="sw-list" role="listbox"></div><div class="kbd"><span>↑↓ to move</span><span>Enter to open</span><span>Esc to close</span></div></div></div>`;
+    el.querySelector('#sw-q').focus();
+  }
+  el.querySelector('#sw-list').innerHTML = list.length ? list.map(row).join('') : `<div class="sw-none">Nothing called “${esc(L.q.trim())}”.</div>`;
+  el.querySelector('.sw-row.on')?.scrollIntoView({ block: 'nearest' });
+}
+function openLayer(kind) {
+  closeMenu();
+  S.layer = kind === 'keys' ? { kind } : { kind: 'switch', q: '', i: 0 };
+  S.layerFrom = document.activeElement;
+  $('#layer').innerHTML = '';
+  drawLayer();
+}
+function closeLayer({ back = true } = {}) {
+  if (!S.layer) return;
+  S.layer = null;
+  drawLayer();
+  if (back) (S.layerFrom?.isConnected ? S.layerFrom : $('#say'))?.focus?.();
+}
+function pickPlace(i) {
+  const p = places(S.layer?.q ?? '')[i];
+  if (!p) return;
+  closeLayer({ back: false });
+  go(p.to);
+  const box = p.kind === 'task' ? 'tsay' : 'say';
+  if (boxOpen(box)) $(`#${box}`).focus();
+}
+
+// ---------- the newest messages, when you have scrolled away from them ----------
+// How many of a conversation's pieces are below what was last read at its end.
+function drawJump(feedId, colId, key) {
+  const feed = $(`#${feedId}`);
+  const btn = $(`#${feedId}-jump`);
+  if (!feed || !btn) return;
+  const n = $(`#${colId}`).childElementCount;
+  const J = S.jump[feedId] ?? (S.jump[feedId] = { key: null, read: 0 });
+  if (J.key !== key || nearBottom(feed)) { J.key = key; J.read = n; }
+  const away = !feed.hidden && feed.scrollHeight - feed.scrollTop - feed.clientHeight > 240;
+  const more = Math.max(0, n - J.read);
+  btn.hidden = !away;
+  btn.classList.toggle('new', more > 0);
+  btn.innerHTML = `${ic('down', 14)}<span>${more > 0 ? 'New messages' : 'Latest'}</span>`;
+}
+
 const ACTS = {
+  'code-copy': (el) => copy(el.closest('.code').querySelector('pre').textContent),
+  'layer-close': (el, e) => { if (el.dataset.force != null || e.target === el) closeLayer(); },
+  'layer-pick': (el) => pickPlace(Number(el.dataset.i)),
+  switcher: () => openLayer('switch'),
+  keys: () => openLayer('keys'),
+  jump: (el) => { const f = $(`#${el.dataset.feed}`); f.scrollTop = f.scrollHeight; },
   attach: (el) => $(`#${el.dataset.box}-file`).click(),
   'att-remove': (el) => { const key = keyOf(el.dataset.box); const list = (S.atts.get(key) ?? []).filter((a) => a.key !== el.dataset.key); if (list.length) S.atts.set(key, list); else S.atts.delete(key); render(); },
   'reply-cancel': (el) => { S.reply.delete(keyOf(el.dataset.box)); render(); $(`#${el.dataset.box}`).focus(); },
@@ -1011,10 +1106,10 @@ const boxHtml = (box, label, model, stop, stopAct) => `<form class="cmp" data-fo
 
 function start() {
   $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
-<main class="main"><header class="hd" id="hd"></header><div id="conn"></div><div class="feed" id="feed"><div class="col" id="col"></div></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
+<main class="main"><header class="hd" id="hd"></header><div id="conn"></div><div class="feed" id="feed"><div class="col" id="col"></div></div><div class="jump-at"><button class="jump" id="feed-jump" data-act="jump" data-feed="feed" hidden></button></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
 <div class="cmp-wrap" id="cmp">${boxHtml('say', 'Message', 'model', 'stop', 'stop')}</div></main>
-<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
-<div id="over"></div><div id="lightbox"></div><div id="menu"></div><div id="tipl" class="tipl" role="status" hidden></div>`;
+<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
+<div id="over"></div><div id="layer"></div><div id="lightbox"></div><div id="menu"></div><div id="tipl" class="tipl" role="status" hidden></div>`;
   const app = $('#app');
   app.addEventListener('click', (e) => {
     if (Date.now() - (S.pressedLong ?? 0) < 700) { e.preventDefault(); return; } // the click that ends a long press
@@ -1104,6 +1199,8 @@ function start() {
     saveDraft(e.target.id);
     if (S.notes[e.target.id]) note(e.target.id, null);
   });
+  app.addEventListener('input', (e) => { if (e.target.id === 'sw-q' && S.layer) { S.layer.q = e.target.value; S.layer.i = 0; drawLayer(); } });
+  for (const id of ['feed', 'tfeed']) $(`#${id}`).addEventListener('scroll', () => drawJump(id, id === 'feed' ? 'col' : 'tcol', id === 'feed' ? current()?.id ?? null : S.route.task ?? null), { passive: true });
   app.addEventListener('change', (e) => { if (e.target.matches('input[type=file][data-box]')) { addFiles(e.target.dataset.box, [...e.target.files]); e.target.value = ''; } });
   app.addEventListener('focusin', (e) => { if (e.target.matches('#say, #tsay')) S.lastBox = e.target.id; });
   const boxFor = (target) => (target?.matches?.('#say, #tsay') ? target.id : target?.closest?.('#pan') && boxOpen('tsay') ? 'tsay' : boxOpen(S.lastBox) ? S.lastBox : 'say');
@@ -1188,6 +1285,21 @@ function start() {
       if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); const from = S.lightbox.from; S.lightbox = null; drawLightbox(); from?.focus?.(); return; }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); zoomStep(e.key === 'ArrowLeft' ? -1 : 1); return; }
     }
+    if (S.layer) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeLayer(); return; }
+      if (S.layer.kind === 'switch') {
+        const n = places(S.layer.q).length;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (n) { S.layer.i = (S.layer.i + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; drawLayer(); } return; }
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); e.stopImmediatePropagation(); pickPlace(S.layer.i); return; }
+      }
+      if (e.key === 'Tab') { e.preventDefault(); return; }
+    }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      if (e.key === 'k') { e.preventDefault(); if (S.layer?.kind === 'switch') closeLayer(); else if (!S.overlay && !S.lightbox) openLayer('switch'); return; }
+      if (e.key === '/') { e.preventDefault(); if (S.layer?.kind === 'keys') closeLayer(); else if (!S.overlay && !S.lightbox) openLayer('keys'); return; }
+      if (e.key === '.' && current() && !S.overlay && !S.layer) { e.preventDefault(); go({ pane: S.route.pane === 'tasks' ? null : 'tasks' }); return; }
+    }
+    if (e.key === 'Escape' && e.target.matches?.('#say, #tsay') && !S.overlay && !S.menu && !S.voice && !S.lightbox && !$(`#${e.target.id === 'say' ? 'stop' : 'tstop'}`).hidden) { e.preventDefault(); $(`#${e.target.id === 'say' ? 'stop' : 'tstop'}`).click(); return; }
     if (S.voice && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); S.voice.cancel(); return; }
     if (e.code === 'Space' && spaceDown(e)) return;
     // Up in an empty box brings back the last thing you said there, to change and send again.

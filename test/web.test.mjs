@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { ACTIONS, allowed, attachments, chatAnswer, createApp, parseThread, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
-import { age, blockHtml, blocksOf, esc, inline, linker, promptOptions, quoted, quoteOf } from '../web/text.js';
+import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf } from '../web/text.js';
 import { joinWords, listen } from '../web/voice.js';
 import { hold } from '../bin/prompts.mjs';
 
@@ -188,7 +188,8 @@ test('what a session wrote can never become markup of its own', () => {
   assert.doesNotMatch(inline('[x](javascript:alert(1))'), /href/);
   assert.match(inline('see [docs](https://example.com/a?b=1) and https://example.org/x.'), /href="https:\/\/example.com\/a\?b=1"[^>]*>docs<\/a> and <a[^>]*href="https:\/\/example.org\/x"[^>]*>example.org\/x<\/a>\./);
   assert.match(blockHtml('| a | b |\n|---|---|\n| 1 | <2> |').html, /<td>&lt;2&gt;<\/td>/);
-  assert.equal(blockHtml('```\n<script>\n```').html, '<pre>&lt;script&gt;</pre>');
+  assert.equal(blockHtml('```\n<script>\n```').html, codeHtml('<script>'));
+  assert.match(codeHtml('<script>', 'js'), /<span>js<\/span>.*<pre>&lt;script&gt;<\/pre>/);
   assert.equal(blockHtml('1. one\n2. two').html, '<ol><li>one</li><li>two</li></ol>');
 });
 
@@ -407,7 +408,7 @@ test('markdown a session really writes: lists that keep their numbers, code and 
   assert.equal(blockHtml('2. Use Postgres').html, '<ol start="2"><li>Use Postgres</li></ol>');
   const steps = '1. Install:\n   ```sh\n   npm i\n   ```\n2. Run:\n   ```sh\n   npm test\n   ```';
   assert.equal(blocksOf(steps).length, 1);
-  assert.equal(blockHtml(steps).html, '<ol><li>Install:<pre>npm i</pre></li><li>Run:<pre>npm test</pre></li></ol>');
+  assert.equal(blockHtml(steps).html, `<ol><li>Install:${codeHtml('npm i', 'sh')}</li><li>Run:${codeHtml('npm test', 'sh')}</li></ol>`);
   assert.equal(blockHtml('1. a\n   - sub one\n   - sub two\n2. b').html, '<ol><li>a<ul><li>sub one</li><li>sub two</li></ul></li><li>b</li></ol>');
   assert.deepEqual(blocksOf('para\n\n- a\n- b\n\nafter'), ['para', '- a\n- b', 'after']);
   assert.equal(blockHtml('> one\n> two').html, '<blockquote>one<br>two</blockquote>');
