@@ -8,6 +8,7 @@
 //
 // The server answers only requests addressed to this computer (the Host and Origin headers are checked, which
 // stops another site's page from reaching it through the browser) and listens on 127.0.0.1.
+import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -209,6 +210,16 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
     items.push(it);
   };
   // What a person, or a channel on their behalf, said to the session.
+  let shell = null; // a shell command whose output hasn't been read yet
+  const printed = (out, err) => cutTo(`${out}${out && err && !out.endsWith('\n') ? '\n' : ''}${err}`.replace(/\s+$/, ''), 12_000);
+  // A command run for the session and handed to it whole, with what it printed.
+  const ranFor = (words, id, at) => {
+    const m = SHELL_BOTH.exec(words.trim());
+    if (!m) return false;
+    working = true;
+    push({ t: 'shell', id, at, text: `!${m[1].trim()}`, command: m[1].trim(), out: printed(m[2], m[3]), ...(m[3].trim() && !m[2].trim() ? { failed: true } : {}) });
+    return true;
+  };
   const said = (raw, kind, id, at) => {
     if (kind === 'channel' || raw.startsWith('<channel ')) {
       const m = EVENT.exec(raw);
@@ -217,9 +228,16 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
       const a = attrs(m[1]);
       const words = m[2].trim();
       if (a.source === 'tasks') push({ t: 'notice', id, at, task: a.task ?? null, text: words });
+      else if (ranFor(relayOf(words)?.text ?? words, id, at)) return;
       else { const rel = relayOf(words); push({ t: 'relay', id, at, via: rel?.via ?? null, channel: rel?.channel ?? null, text: rel ? rel.text : words }); }
       return;
     }
+    // A line that opened with "!" ran in the session's shell: the command, then what it printed.
+    const sh = SHELL_IN.exec(raw);
+    if (sh) { shell = { t: 'shell', id, at, text: `!${sh[1].trim()}`, command: sh[1].trim(), out: null }; push(shell); return; }
+    const so = SHELL_OUT.exec(raw);
+    if (so) { if (shell) { shell.out = printed(so[1], so[2]); if (so[2].trim() && !so[1].trim()) shell.failed = true; shell = null; } return; }
+    if (ranFor(relayOf(raw)?.text ?? raw, id, at)) return;
     if (!raw || (!kind && raw.startsWith('<'))) return;
     // Stop leaves this line in the person's name: the turn is over, and they said nothing.
     if (/^\[Request interrupted by user/.test(raw)) { working = false; push({ t: 'stopped', id, at }); return; }
@@ -324,6 +342,25 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
 // Claude Code keeps a helper's own transcript, and a workflow's helpers, in a folder named after the session,
 // beside its transcript; a command left running writes to a file the transcript names.
 const HANDBACK = 'SubagentHandback';
+// A shell command run for a session that has no terminal to type it into: run here, in the session's folder, and
+// handed to the session in the words Claude Code itself uses for one.
+export const SHELL = { ms: 120_000, max: 30_000 };
+export function shellRun(command, cwd, { ms = SHELL.ms, max = SHELL.max } = {}) {
+  return new Promise((done) => {
+    const kid = spawn(process.env.SHELL || '/bin/sh', ['-c', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    kid.stdout.on('data', (d) => { if (out.length < max) out += d; });
+    kid.stderr.on('data', (d) => { if (err.length < max) err += d; });
+    const timer = setTimeout(() => { err += `\nStopped after ${Math.round(ms / 1000)} seconds.`; kid.kill('SIGKILL'); }, ms);
+    kid.on('error', (e) => { clearTimeout(timer); done({ out, err: `${err}${e.message}` }); });
+    kid.on('close', () => { clearTimeout(timer); done({ out: out.slice(0, max), err: err.slice(0, max) }); });
+  });
+}
+export const shellWords = (command, { out, err }) => `<bash-input>${command}</bash-input>\n<bash-stdout>${out}</bash-stdout><bash-stderr>${err}</bash-stderr>`;
+const SHELL_BOTH = /^<bash-input>([\s\S]*?)<\/bash-input>\s*<bash-stdout>([\s\S]*?)<\/bash-stdout>\s*<bash-stderr>([\s\S]*?)<\/bash-stderr>$/;
+const SHELL_IN = /^<bash-input>([\s\S]*)<\/bash-input>$/;
+const SHELL_OUT = /^<bash-stdout>([\s\S]*?)<\/bash-stdout>\s*<bash-stderr>([\s\S]*?)<\/bash-stderr>$/;
 const endOf = (file, bytes = 8192) => {
   try {
     const size = statSync(file).size;
@@ -456,7 +493,7 @@ export function chatAnswer(record, data) {
   return data.decision === 'allow' ? { decision: 'allow' } : { decision: 'deny', said: said || null };
 }
 
-export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {} }) {
+export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun }) {
   const clients = new Set(); // { res, threads: Map<session, { file, sig }> }
   let listText = null;
   let listTimer = null;
@@ -731,6 +768,23 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (r.code !== 0) return send(res, 502, { error: oneLine(r.err || r.out || 'The chat didn\'t take it.', 300) });
       lookList();
       return send(res, 200, { ok: true, started: Boolean(chat.started) });
+    }
+    if (path === 'task-send' && /^!\s*\S/.test(`${data.text ?? ''}`.trimStart())) {
+      // A shell command is typed into the task's own terminal, where Claude Code runs it: a channel can't carry one.
+      const t = await run(['terminal', need(data.ref, REF, 'a task'), '--json']);
+      let address = null;
+      try { address = JSON.parse(t.out.trim().split('\n').pop()).address; } catch { /* below */ }
+      if (t.code === 0 && address) {
+        const r = await hc(['send', address, '--', words(data.text)]);
+        return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 502, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
+      }
+      // No terminal: run it here, in the folder the task works in, and hand the task the command and what it printed.
+      const file = findTranscript(home, data.ref.split('/').pop());
+      const cwd = file ? parseThread(readFileSync(file, 'utf8'), { keep: 1 }).cwd : null;
+      if (!cwd || !existsSync(cwd)) return send(res, 422, { error: 'A shell command can only run in a task that works on this computer.' });
+      const command = words(data.text).replace(/^!\s*/, '');
+      const r = await run(['send', data.ref, '--by', 'user', '-'], { input: shellWords(command, await sh(command, cwd)) });
+      return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
     }
     if (path === 'task-stop') {
       // Stops a task's turn, as Escape does in its terminal. Only a task that runs in a terminal of its own.

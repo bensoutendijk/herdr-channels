@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
+import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, shellRun, shellWords, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
 import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf } from '../web/text.js';
 import { joinWords, listen } from '../web/voice.js';
@@ -557,4 +557,32 @@ test('what a session runs beside its turn: its to-do list, helpers, a command le
   assert.deepEqual(live.wwww3333, { doing: '1 of 2 helpers done', phases: [{ title: 'Review', agents: [{ id: 'r1', label: 'review:cart', doing: '', steps: 0, state: 'done' }] }, { title: 'Verify', agents: [{ id: 'v1', label: 'verify:cart', doing: 'Ran Run the cart tests', steps: 1, state: 'running' }] }] });
   // A file outside a session's own output folder is never read, whatever a transcript names.
   assert.equal(jobsLive(file, { jobs: jobs.map((j) => (j.kind === 'command' ? { ...j, out: join(home, `${SID}.jsonl`) } : j)) }, 'bbbb2222').bbbb2222.out, '');
+});
+
+test('a message that opens with "!" is a shell command: it is drawn as one, and a task takes it either way', async (t) => {
+  // Typed into Claude Code, it is recorded as the command, then what it printed.
+  const th = parseThread([user('<bash-input>ls shop</bash-input>'), user('<bash-stdout>README.md\n</bash-stdout><bash-stderr></bash-stderr>'), said({ type: 'text', text: 'One file.' }), turnEnd, user('<bash-input>ls nope</bash-input>'), user('<bash-stdout></bash-stdout><bash-stderr>ls: nope: No such file or directory\n</bash-stderr>'), user('<bash-input>sleep 60</bash-input>')].join('\n'));
+  assert.deepEqual(th.items.map((i) => [i.t, i.text, i.out ?? null, Boolean(i.failed)]), [['shell', '!ls shop', 'README.md', false], ['ai', 'One file.', null, false], ['shell', '!ls nope', 'ls: nope: No such file or directory', true], ['shell', '!sleep 60', null, false]]);
+
+  // Run for a session with no terminal, it is handed over whole, and reads back the same.
+  const ran = await shellRun('echo one; echo two 1>&2', tmpdir());
+  assert.deepEqual(ran, { out: 'one\n', err: 'two\n' });
+  assert.match((await shellRun('sleep 5', tmpdir(), { ms: 100 })).err, /Stopped after/);
+  const words = shellWords('echo one; echo two 1>&2', ran);
+  const got = parseThread([user(`<channel source="channel">\n#storefront panel — ${words}\n</channel>`, { origin: { kind: 'channel' } })].join('\n')).items;
+  assert.deepEqual(got.map((i) => [i.t, i.command, i.out]), [['shell', 'echo one; echo two 1>&2', 'one\ntwo']]);
+
+  // A task with a terminal has it typed there; one without, and with no folder on this computer, says why not.
+  const typed = [];
+  let terminal = true;
+  const { post } = await serving(t, {
+    run: async (args) => (args[0] === 'terminal' ? (terminal ? { code: 0, out: '{"terminal":"task-x","address":"t9"}\n', err: '' } : { code: 1, out: '', err: 'no terminal' }) : { code: 0, out: '{}', err: '' }),
+    hc: async (args) => { typed.push(args); return { code: 0, out: '', err: '' }; },
+  });
+  assert.equal((await post('task-send', { ref: REF, text: '!git status' })).status, 200);
+  assert.deepEqual(typed, [['send', 't9', '--', '!git status']]);
+  terminal = false;
+  const r = await post('task-send', { ref: REF, text: '!git status' });
+  assert.equal(r.status, 422);
+  assert.match((await r.json()).error, /works on this computer/);
 });
