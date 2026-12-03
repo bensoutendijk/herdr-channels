@@ -156,13 +156,14 @@ test('the server gives the list, a conversation, and the page at every address',
 test('a message to a chat starts it when needed, waits for its prompt, and types into its terminal', async (t) => {
   const ran = [];
   const typed = [];
+  let chats = 0;
   const { post } = await serving(t, {
-    run: async (args, o) => { ran.push({ args, input: o?.input }); return args[0] === 'chat' ? { code: 0, out: '{"address":"t7","started":true}\n', err: '' } : args[0] === 'send' ? { code: 1, out: '', err: 'It is working: wait for its turn.' } : { code: 0, out: '{}', err: '' }; },
+    run: async (args, o) => { ran.push({ args, input: o?.input }); return args[0] === 'chat' ? { code: 0, out: `{"address":"t7","started":${chats++ === 0}}\n`, err: '' } : args[0] === 'send' ? { code: 1, out: '', err: 'It is working: wait for its turn.' } : { code: 0, out: '{}', err: '' }; },
     hc: async (args) => { typed.push(args); return { code: 0, out: '❯ \n', err: '' }; },
   });
   assert.equal((await post('chat-send', { channel: 'storefront', text: 'Hello there' })).status, 200);
   assert.deepEqual(ran[0].args, ['chat', 'storefront', '--bg', '--json']);
-  assert.deepEqual(typed, [['read', 't7'], ['send', 't7', 'Hello there']]);
+  assert.deepEqual(typed, [['read', 't7'], ['send', 't7', '--', 'Hello there']]);
   assert.equal((await post('chat-stop', { channel: 'storefront' })).status, 200);
   assert.deepEqual(typed.at(-1), ['interrupt', 't7']);
   // What the command refuses reaches the person in its own words.
@@ -344,4 +345,81 @@ test('a message into a task loses the line that says how it came, however it was
   // Typed in as a plain message (a task woken by it), it is still drawn without the line.
   const th = parseThread([user('The brief.'), user("From the user via #ops's tasks panel: Ship it")].join('\n'));
   assert.deepEqual(th.items.map((i) => [i.t, i.via ?? null, i.text]), [['me', null, 'The brief.'], ['relay', 'panel', 'Ship it']]);
+});
+
+test('a message sent mid-turn shows, Stop ends the turn without words of its own, and a late notification starts none', () => {
+  const queued = (prompt, origin, extra = {}) => line({ type: 'attachment', uuid: `q${Math.random()}`, timestamp: '2026-01-05T10:00:07.000Z', attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin, timestamp: '2026-01-05T10:00:07.000Z', ...extra } });
+  const th = parseThread([
+    user('Walk me through it.'),
+    said(use('t1', 'Bash', { command: 'sleep 5' })),
+    queued('And check PR #212.', { kind: 'human' }),
+    queued('<agent-message from="x">a helper reporting</agent-message>', { kind: 'peer' }, { isMeta: true }),
+    line({ type: 'attachment', uuid: 'n1', attachment: { type: 'queued_command', prompt: '<task-notification>done</task-notification>', commandMode: 'task-notification', origin: { kind: 'task-notification' } } }),
+    result('t1', ''),
+    said({ type: 'text', text: 'Both done.' }),
+    turnEnd,
+  ].join('\n'));
+  assert.deepEqual(th.items.map((i) => [i.t, i.text ?? '']), [['me', 'Walk me through it.'], ['steps', ''], ['me', 'And check PR #212.'], ['ai', 'Both done.']]);
+  assert.equal(th.working, false);
+
+  const stopped = parseThread([user('Go on.'), said({ type: 'text', text: 'The gallery task changed 14 files, and' }), user([{ type: 'text', text: '[Request interrupted by user]' }], { origin: undefined })].join('\n'));
+  assert.deepEqual(stopped.items.map((i) => i.t), ['me', 'ai', 'stopped']);
+  assert.equal(stopped.working, false);
+
+  // A background command that ends after the turn leaves a notification in the queue: nothing is working.
+  const late = parseThread([user('Go.'), said({ type: 'text', text: 'Done.' }), turnEnd, line({ type: 'queue-operation', operation: 'enqueue', content: '<task-notification>\n<task-id>b1</task-id></task-notification>' })].join('\n'));
+  assert.equal(late.working, false);
+  // …and the turn it does start shows as one, from the first thing the session does in it.
+  const woke = parseThread([user('Go.'), said({ type: 'text', text: 'Done.' }), turnEnd, said(use('t9', 'Bash', { command: 'ls' }))].join('\n'));
+  assert.equal(woke.working, true);
+});
+
+test('messages to one chat are typed in order, a dash is words, and Stop starts nothing', async (t) => {
+  const typed = [];
+  let reads = 0;
+  let started = true;
+  const run = async (args) => (args[0] === 'chat' ? { code: 0, out: JSON.stringify({ address: 't7', started }), err: '' } : { code: 0, out: '{"channels":[]}', err: '' });
+  const hc = async (args) => {
+    typed.push(args);
+    if (args[0] === 'read') { reads++; started = false; await new Promise((done) => setTimeout(done, 60)); return { code: 0, out: reads > 1 ? '❯ ' : 'starting', err: '' }; }
+    return { code: 0, out: '', err: '' };
+  };
+  const { post } = await serving(t, { run, hc });
+  // The second is sent while the first still waits for the chat's prompt: it lands after it.
+  const [a, b] = await Promise.all([post('chat-send', { channel: 'storefront', text: '- first, a list item' }), new Promise((done) => setTimeout(done, 20)).then(() => post('chat-send', { channel: 'storefront', text: 'second' }))]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.deepEqual(typed.filter((x) => x[0] === 'send'), [['send', 't7', '--', '- first, a list item'], ['send', 't7', '--', 'second']]);
+  started = true;
+  typed.length = 0;
+  assert.equal((await post('chat-stop', { channel: 'storefront' })).status, 200);
+  assert.deepEqual(typed, []);
+  assert.equal((await post('chat-send', { channel: 'storefront', text: '  ' })).status, 400);
+});
+
+test('markdown a session really writes: lists that keep their numbers, code and lists inside items, bold around code', () => {
+  const loose = '1. one\n\n2. two\n\n3. three';
+  assert.deepEqual(blocksOf(loose), [loose]);
+  assert.equal(blockHtml(loose).html, '<ol><li>one</li><li>two</li><li>three</li></ol>');
+  assert.equal(blockHtml('2. Use Postgres').html, '<ol start="2"><li>Use Postgres</li></ol>');
+  const steps = '1. Install:\n   ```sh\n   npm i\n   ```\n2. Run:\n   ```sh\n   npm test\n   ```';
+  assert.equal(blocksOf(steps).length, 1);
+  assert.equal(blockHtml(steps).html, '<ol><li>Install:<pre>npm i</pre></li><li>Run:<pre>npm test</pre></li></ol>');
+  assert.equal(blockHtml('1. a\n   - sub one\n   - sub two\n2. b').html, '<ol><li>a<ul><li>sub one</li><li>sub two</li></ul></li><li>b</li></ol>');
+  assert.deepEqual(blocksOf('para\n\n- a\n- b\n\nafter'), ['para', '- a\n- b', 'after']);
+  assert.equal(blockHtml('> one\n> two').html, '<blockquote>one<br>two</blockquote>');
+  assert.match(blockHtml('| cmd | what |\n|---|---|\n| `a | b` | x \\| y |').html, /<td><code class="c">a \| b<\/code><\/td><td>x \| y<\/td>/);
+  assert.equal(inline('**`npm test`** passes'), '<b><code class="c">npm test</code></b> passes');
+  assert.match(inline('[`web/app.js`](https://example.com/a)'), /<a [^>]*href="https:\/\/example\.com\/a"[^>]*><code class="c">web\/app\.js<\/code><\/a>/);
+  assert.equal(inline('2 * 3 * 4, *.js and *.css, snake_case_name'), '2 * 3 * 4, *.js and *.css, snake_case_name');
+  assert.equal(inline('*yes* and _ok_'), '<i>yes</i> and <i>ok</i>');
+  assert.match(inline('see https://en.wikipedia.org/wiki/Foo_(bar).'), /href="https:\/\/en\.wikipedia\.org\/wiki\/Foo_\(bar\)"[^>]*>[^<]*<\/a>\.$/);
+  assert.match(inline('<https://example.com/x>'), /^<a [^>]*href="https:\/\/example\.com\/x"/);
+});
+
+test('links pick the right task: a one-word name keeps its id as the link, the live one of two namesakes, a channel by its real name', () => {
+  const tasks = [{ ref: 'studio/e350c233-1111-2222-3333-444455556666', name: 'deploy' }, { ref: 'studio/aaaa0000-1111-2222-3333-444455556666', name: 'pick a word', live: false }, { ref: 'studio/bbbb0000-1111-2222-3333-444455556666', name: 'pick a word', live: true }];
+  const { link } = linker({ tasks, channels: ['storefront'], taskHtml: (x) => `[T:${x.ref.slice(7, 11)}]`, channelHtml: (c) => `[C:${c}]` });
+  assert.equal(inline('The deploy task (studio/e350c233) failed. See #Storefront. The pick a word task asks.', link), 'The deploy task [T:e350] failed. See [C:storefront]. The [T:bbbb] task asks.');
+  assert.equal(inline('I renamed "old thing" and then "deploy" (studio/e350c233-1111-2222-3333-444455556666) ran', link), 'I renamed &quot;old thing&quot; and then [T:e350] ran');
 });

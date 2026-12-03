@@ -27,6 +27,11 @@ const S = {
   overlay: null, // { kind: 'new-channel' | 'channel-menu' | 'task-menu', … }
   source: null,
   sourceKey: '',
+  offline: false, // the server stopped answering
+  routedKey: null, // the channel and task the page last set itself up for
+  feedKey: null, // the chat and message the feed was last scrolled for
+  mDone: null, // the linked message already scrolled to
+  panKey: null,
   html: {},
 };
 
@@ -91,14 +96,18 @@ function settle() {
 }
 
 // ---------- talking to the server ----------
-async function post(path, data) {
+// Asks the server to do something. Answers what it said, or null after saying what went wrong; with `quiet`, the
+// caller shows the trouble itself and gets { error }.
+async function post(path, data, { quiet = false } = {}) {
   try {
     const r = await fetch(`/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
     const out = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(out.error || 'That didn\'t work.');
     return out;
   } catch (err) {
-    trouble(err.message);
+    const text = err instanceof TypeError ? 'Channels on this computer didn’t answer. Nothing was sent.' : err.message;
+    if (quiet) return { error: text };
+    trouble(text);
     return null;
   }
 }
@@ -119,15 +128,31 @@ const sessionsWanted = () => {
 function connect() {
   const want = sessionsWanted();
   const key = want.join(',');
-  if (S.source && key === S.sourceKey) return;
+  if (S.source && key === S.sourceKey && S.source.readyState !== EventSource.CLOSED) return;
   S.source?.close();
   S.sourceKey = key;
   const src = new EventSource(`/api/events?${want.map((s) => `thread=${s}`).join('&')}`);
   S.source = src;
-  src.addEventListener('state', (e) => { S.data = JSON.parse(e.data); settle(); connect(); look(); render(); });
+  src.addEventListener('state', (e) => {
+    S.data = JSON.parse(e.data);
+    settle();
+    connect();
+    look();
+    settlePending();
+    // The address is acted on once what it names is known: after a reload that is now, not at the first draw.
+    if (routeKey() !== S.routedKey) routed(); else render();
+  });
   src.addEventListener('thread', (e) => { const t = JSON.parse(e.data); S.threads.set(t.session, t); settlePending(); render(); });
   src.addEventListener('trouble', (e) => trouble(JSON.parse(e.data).text));
+  src.onopen = () => { if (S.source === src && S.offline) { S.offline = false; render(); } };
+  src.onerror = () => {
+    if (S.source !== src) return;
+    if (!S.offline) { S.offline = true; render(); }
+    // The browser tries again by itself unless it gave up: then this does.
+    if (src.readyState === EventSource.CLOSED) { S.source = null; S.sourceKey = ''; setTimeout(connect, 3000); }
+  };
 }
+const routeKey = () => `${current()?.id ?? ''}|${S.route.task && taskByRef(S.route.task) ? S.route.task : ''}`;
 // What a held question offers comes from `channels read`: asked for once for each thing a task says.
 async function look() {
   for (const t of everyTask()) {
@@ -135,7 +160,8 @@ async function look() {
     const ref = refOf(t);
     const key = `${t.said?.at ?? ''}:${t.state}`;
     if (S.reads.get(ref)?.key === key) continue;
-    S.reads.set(ref, { key, summary: S.reads.get(ref)?.summary ?? null });
+    S.reads.set(ref, { key, summary: null });
+    S.picks.delete(ref);
     fetch(`/api/task?ref=${encodeURIComponent(ref)}`).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d?.summary) { S.reads.set(ref, { key, summary: d.summary }); render(); } }).catch(() => {});
   }
 }
@@ -144,18 +170,24 @@ function settlePending() {
     const list = S.pending.get(c.id);
     const th = c.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
     if (!list?.length || !th) continue;
-    const said = th.items.filter((i) => i.t === 'me');
-    S.pending.set(c.id, list.filter((p) => !said.some((i) => i.text.trim() === p.text.trim() && Date.parse(i.at) >= p.at - 5000)));
+    S.pending.set(c.id, list.filter((p) => waits(p, th, 120_000)));
   }
   for (const t of everyTask()) {
     const ref = refOf(t);
     const list = S.pending.get(ref);
     const th = t.session_id ? S.threads.get(t.session_id) : null;
     if (!list?.length || !th) continue;
-    const said = th.items.filter((i) => i.t === 'me' || i.t === 'relay');
-    // A message that never lands (refused, or answered a question in place) stops waiting after a while.
-    S.pending.set(ref, list.filter((p) => Date.now() - p.at < 60_000 && !said.some((i) => i.text.trim() === p.text.trim() && Date.parse(i.at) >= p.at - 5000)));
+    S.pending.set(ref, list.filter((p) => waits(p, th, 60_000)));
   }
+}
+// Whether a message sent from here still waits to show in its conversation. It stops waiting when the conversation
+// has it, when a turn that began after it has ended (it was taken some other way: a command, an answer in place),
+// or after a while.
+function waits(p, th, max) {
+  if (Date.now() - p.at > max) return false;
+  const later = th.items.filter((i) => Date.parse(i.at) >= p.at - 5000);
+  if (later.some((i) => (i.t === 'me' || i.t === 'relay') && i.text.trim() === p.text.trim())) return false;
+  return th.working || !later.some((i) => i.t === 'ai' || i.t === 'steps' || i.t === 'stopped');
 }
 
 // ---------- pieces ----------
@@ -213,7 +245,7 @@ function factsHtml(th) {
 // A conversation's items as HTML. `chat` is the channel whose chat this is (null for a task's own view).
 function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const known = chat ? tasksFor(chat) : [];
-  const { link, seen } = linker({ tasks: known.map((t) => ({ ...t, ref: refOf(t) })), channels: allChannels().map((c) => c.name), taskHtml: taskLink, channelHtml: channelLink });
+  const { link, seen } = linker({ tasks: known.map((t) => ({ ...t, ref: refOf(t), live: !t.dismissed && !t.superseded_by })), channels: allChannels().map((c) => c.name), taskHtml: taskLink, channelHtml: channelLink });
   const links = chat ? link : (s) => s;
   const out = [];
   let lastAt = 0;
@@ -247,6 +279,8 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'started' || it.t === 'notice') {
       const t = it.t === 'started' ? taskByRef(it.ref) : it.task ? taskByRef(it.task) : null;
       if (t) out.push(labelFor({ ...t, channel: t.channel }));
+    } else if (it.t === 'stopped') {
+      out.push(`<div class="notice">${ic('stopc', 13)}<span>You stopped this</span></div>`);
     } else if (it.t === 'asked') {
       if (chat && chatPrompt(chat) && idx === items.length - 1) return; // it is the form above the message box
       for (const q of it.questions) out.push(`<div class="msg" ${mark}><div class="bub"><p>${esc(q.question)}</p>${q.options.length ? `<ul>${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? `: ${esc(o.description)}` : ''}</li>`).join('')}</ul>` : ''}</div></div>`);
@@ -264,13 +298,15 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     // One question at a time: the task the chat just spoke of when it waits on you, else the one waiting longest.
     const waiting = liveTasks(chat.everything ? { tasks: everyTask() } : chat).filter(needs);
     const pick = waiting.find((t) => lastSeen.includes(refOf(t))) ?? waiting[0];
-    const qs = pick ? promptOptions(S.reads.get(refOf(pick))?.summary?.prompt?.lines) : [];
+    const qs = pick ? questionsOf(S.reads.get(refOf(pick))?.summary) : [];
     const isPermission = pick && S.reads.get(refOf(pick))?.summary?.prompt && S.reads.get(refOf(pick)).summary.prompt.kind !== 'question';
     const opts = isPermission ? [{ label: 'Allow it' }, { label: 'Deny it' }] : qs.length === 1 ? qs[0].options : [];
     if (opts.length) out.push(`<div class="chips">${opts.slice(0, 4).map((o) => `<button class="sug" data-act="pill" data-text="${esc(o.label)}">${esc(o.label)}</button>`).join('')}</div>`);
   }
-  return out.join('\n');
+  return out;
 }
+// A held question's questions and options: as data when the store gives them, else read from its lines.
+const questionsOf = (summary) => summary?.prompt?.questions ?? promptOptions(summary?.prompt?.lines);
 
 // ---------- regions ----------
 function sideHtml() {
@@ -281,22 +317,22 @@ function sideHtml() {
     const n = c.everything ? total : needCount(c);
     const unseen = !n && liveTasks(c).some((t) => t.unread);
     const draft = c.name !== sel && localStorage.getItem(`draft:${c.id}`);
-    return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
+    return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav title="${esc(c.everything ? 'Everything' : c.name)}" aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
   };
   const v = S.data?.updates?.build?.version;
   return `<div class="side-top"><span class="brand">Channels</span></div>
 ${ev ? `<div class="nav">${row(ev)}</div>` : ''}
 <div class="sect">Channels</div>
 <div class="nav grow">${openChannels().map(row).join('')}
-<button class="row" data-act="new-channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
-<div class="side-foot"><div class="mach"><span class="led"></span>${ic('laptop', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>this computer</span></div>${v ? `<div class="mach" style="margin-top:4px"><span>v${esc(`${v}`.split('+')[0])}</span></div>` : ''}</div>`;
+<button class="row" data-act="new-channel" title="New channel" aria-label="New channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
+<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic('laptop', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : 'this computer'}</span></div>${v ? `<div class="mach" style="margin-top:4px"><span>v${esc(`${v}`.split('+')[0])}</span></div>` : ''}</div>`;
 }
 
 function archivedHtml() {
   const gone = allChannels().filter((c) => c.archived_at && !c.everything);
   if (!gone.length) return '';
   const open = S.archivedOpen || gone.some((c) => c.name === S.route.channel);
-  return `<button class="row" data-act="archived" aria-expanded="${open}"><span class="chi">${ic('archive', 15)}</span><span class="nm">Archived</span><span class="tail" style="display:inline-flex;color:var(--mut)">${ic(open ? 'down' : 'right', 13)}</span></button>${open ? gone.map((c) => `<a class="row off${c.name === S.route.channel ? ' sel' : ''}" href="${esc(pathOf(c.name))}" data-nav>${chi(c)}<span class="nm">${esc(c.name)}</span></a>`).join('') : ''}`;
+  return `<button class="row" data-act="archived" title="Archived channels" aria-label="Archived channels" aria-expanded="${open}"><span class="chi">${ic('archive', 15)}</span><span class="nm">Archived</span><span class="tail" style="display:inline-flex;color:var(--mut)">${ic(open ? 'down' : 'right', 13)}</span></button>${open ? gone.map((c) => `<a class="row off${c.name === S.route.channel ? ' sel' : ''}" href="${esc(pathOf(c.name))}" data-nav>${chi(c)}<span class="nm">${esc(c.name)}</span></a>`).join('') : ''}`;
 }
 
 function headHtml() {
@@ -310,14 +346,14 @@ function headHtml() {
 ${S.overlay?.kind === 'channel-menu' && !c.everything ? `<div class="pop" style="left:14px;top:46px;width:230px" role="menu"><button class="mi" data-act="edit-channel">${ic('gear', 15)}<span>Channel settings</span></button><button class="mi" data-act="copy-link">${ic('link', 15)}<span>Copy link</span></button>${c.archived_at ? '' : `<div class="sepr"></div><button class="mi" data-act="archive">${ic('archive', 15)}<span>Archive channel</span></button>`}</div>` : ''}`;
 }
 
-function chatHtml() {
+function chatParts() {
   const c = current();
-  if (!S.data) return '<div class="hero"><p>Opening…</p></div>';
-  if (!c) return `<div class="hero"><h1>No channel here</h1><p>${S.route.channel ? `There is no #${esc(S.route.channel)}. It may have been renamed.` : 'Make your first channel: one for each stream of work.'}</p><button class="btn pri" data-act="new-channel">New channel</button></div>`;
+  if (!S.data) return ['<div class="hero"><p>Opening…</p></div>'];
+  if (!c) return [`<div class="hero"><h1>No channel here</h1><p>${S.route.channel ? `There is no #${esc(S.route.channel)}. It may have been renamed.` : 'Make your first channel: one for each stream of work.'}</p><button class="btn pri" data-act="new-channel">New channel</button></div>`];
   const th = c.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const pending = S.pending.get(c.id) ?? [];
   if (!th?.items?.length && !pending.length) {
-    return `<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.archived_at ? 'This channel is archived. Restore it to carry on here.' : c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p></div>`;
+    return [`<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.archived_at ? 'This channel is archived. Restore it to carry on here.' : c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p></div>`];
   }
   return feedHtml(th, { chat: c, pending });
 }
@@ -342,8 +378,7 @@ function listHtml() {
 ${done.length ? `<button class="grp" data-act="resolved" style="background:none;border:0;cursor:pointer">${ic(S.resolvedOpen ? 'down' : 'right', 12)}Resolved · ${done.length}</button>${S.resolvedOpen ? done.slice(-40).reverse().map((t) => taskRow(t, opts)).join('') : ''}` : ''}`
     : '<div class="empty" style="padding:40px 24px;text-align:center;color:var(--mut)">No tasks yet. Ask the chat for something, or add one below.</div>';
   return `<div class="pan-hd"><span class="ttl">Tasks${c && !c.everything ? ` in #${esc(c.name)}` : ''}</span><span class="sp"></span><a class="ib" href="${esc(href({}))}" data-nav aria-label="Close tasks" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
-<div class="pan-body">${body}</div>
-${c && !c.archived_at ? `<form class="addbox" data-form="add-task"><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form>` : ''}`;
+<div class="pan-body">${body}</div>`;
 }
 
 function promptHtml(t, summary) {
@@ -353,9 +388,9 @@ function promptHtml(t, summary) {
   if (p.kind !== 'question') {
     return `<div class="dock"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>It asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-act="approve" data-ref="${esc(ref)}" data-decision="allow">Allow once</button><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Deny</button></div></div>`;
   }
-  const qs = promptOptions(p.lines);
+  const qs = questionsOf(summary);
   if (!qs.length) return '';
-  const pick = S.picks.get(ref) ?? { step: 0, answers: [] };
+  const pick = pickOf(ref);
   const step = Math.min(pick.step, qs.length - 1);
   const q = qs[step];
   const chosen = pick.answers[step] ?? null;
@@ -386,18 +421,26 @@ function chatDockHtml(c) {
 
 function taskHtml() {
   const t = taskByRef(S.route.task);
-  if (!t) return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;color:inherit">${ic('left', 17)}</a><span class="ttl">Task</span></div><div class="pan-feed"><div class="col"><div class="notice">This task is gone. It may have been removed.</div></div></div>`;
+  if (!t) return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;color:inherit">${ic('left', 17)}</a><span class="ttl">Task</span></div>`;
   const ref = refOf(t);
   const th = t.session_id ? S.threads.get(t.session_id) : null;
-  const summary = S.reads.get(ref)?.summary;
   const local = t.machine === S.data.machine;
   return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('left', 17)}</a>
 <div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
 <span class="sp"></span><button class="ib" data-act="task-menu" aria-label="More">${ic('more', 17)}</button>${S.overlay?.kind === 'task-menu' ? taskMenuHtml(t) : ''}${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
-${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}${local ? factsHtml(th) : ''}
-<div class="pan-feed" id="tfeed"><div class="col">${local ? (th ? feedHtml(th, { task: t, pending: S.pending.get(ref) ?? [] }) : '<div class="notice">Opening…</div>') : `<div class="notice">This task runs on ${esc(t.machine)}. Its conversation shows on that computer.</div>`}</div></div>
-${promptHtml(t, summary)}`;
+${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}${local ? factsHtml(th) : ''}`;
 }
+// A task's conversation, as the pieces its column holds.
+function taskParts(t) {
+  if (!t) return ['<div class="notice">This task is gone. It may have been removed.</div>'];
+  if (t.machine !== S.data.machine) return [`<div class="notice">This task runs on ${esc(t.machine)}. Its conversation shows on that computer.</div>`];
+  const th = t.session_id ? S.threads.get(t.session_id) : null;
+  const pending = S.pending.get(refOf(t)) ?? [];
+  if (!th) return [`<div class="notice">${t.session_id ? 'Opening…' : 'Starting…'}</div>`];
+  if (!th.items.length && !pending.length) return [`<div class="notice">${t.standing === 'working' || !t.dismissed && Date.now() - Date.parse(t.added_at ?? 0) < 120_000 ? 'Nothing to show yet.' : 'This task’s conversation is no longer on this computer.'}</div>`];
+  return feedHtml(th, { task: t, pending });
+}
+const pickOf = (ref) => { const key = S.reads.get(ref)?.key ?? null; const p = S.picks.get(ref); return p && p.key === key ? p : { key, step: 0, answers: [] }; };
 
 function taskMenuHtml(t) {
   const ref = refOf(t);
@@ -414,23 +457,52 @@ function overlayHtml() {
   }
   if (o?.kind === 'edit-channel') {
     return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:480px" data-form="edit-channel" role="dialog" aria-label="Channel settings"><div class="dlg-hd"><span style="flex:1">Channel settings</span></div>
-<div class="dlg-bd"><div style="display:flex;gap:12px"><div class="fld" style="width:84px"><label for="ec-icon">Icon</label><input id="ec-icon" name="icon" value="${esc(o.icon)}" autocomplete="off" maxlength="8" placeholder="🛒"></div><div class="fld" style="flex:1"><label for="ec-name">Name</label><input id="ec-name" name="name" value="${esc(o.name)}" autocomplete="off" required pattern="[a-z0-9][a-z0-9._-]*" maxlength="48"></div></div>
+<div class="dlg-bd"><div style="display:flex;gap:12px"><div class="fld" style="width:84px"><label for="ec-icon">Icon</label><input id="ec-icon" name="icon" value="${esc(o.icon)}" autocomplete="off" maxlength="8" placeholder="🛒"></div><div class="fld" style="flex:1"><label for="ec-name">Name</label><input id="ec-name" name="name" value="${esc(o.name)}" autocomplete="off" required pattern="[a-z0-9][a-z0-9._\\-]*" title="Lower case letters, digits, dots, dashes and underscores" maxlength="48"></div></div>
 <div class="fld"><label for="ec-desc">Instructions</label><textarea id="ec-desc" name="description" style="min-height:140px" ${o.loading ? 'disabled placeholder="Opening…"' : 'placeholder="What this channel is for, and anything its chat should always know."'}>${esc(o.description ?? '')}</textarea><span class="help">The chat reads this every time it starts. A change reaches a running chat when it next restarts.</span></div>${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
-<div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.loading ? 'disabled' : ''}>Save</button></div></form></div>`;
+<div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.loading || o.busy ? 'disabled' : ''}>${o.busy ? 'Saving…' : 'Save'}</button></div></form></div>`;
   }
   if (o?.kind !== 'new-channel') return '';
   return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:440px" data-form="new-channel" role="dialog" aria-label="New channel"><div class="dlg-hd"><span style="flex:1">New channel</span></div>
-<div class="dlg-bd"><div class="fld"><label for="nc-name">Name</label><input id="nc-name" name="name" placeholder="storefront" autocomplete="off" required pattern="[a-z0-9][a-z0-9._-]*" maxlength="48"><span class="help">Lower case, no spaces. One channel for each stream of work.</span></div>
-<div class="fld"><label for="nc-desc">What it's for</label><textarea id="nc-desc" name="description" placeholder="The online shop: checkout, product pages, orders."></textarea><span class="help">The chat reads this every time it starts.</span></div>${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
-<div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri">Create channel</button></div></form></div>`;
+<div class="dlg-bd"><div class="fld"><label for="nc-name">Name</label><input id="nc-name" name="name" value="${esc(o.name ?? '')}" placeholder="storefront" autocomplete="off" required pattern="[a-z0-9][a-z0-9._\\-]*" title="Lower case letters, digits, dots, dashes and underscores" maxlength="48"><span class="help">Lower case, no spaces. One channel for each stream of work.</span></div>
+<div class="fld"><label for="nc-desc">What it's for</label><textarea id="nc-desc" name="description" placeholder="The online shop: checkout, product pages, orders.">${esc(o.description ?? '')}</textarea><span class="help">The chat reads this every time it starts.</span></div>${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
+<div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.busy ? 'disabled' : ''}>${o.busy ? 'Creating…' : 'Create channel'}</button></div></form></div>`;
 }
 
 // ---------- drawing ----------
+// Draws a region, when it changed. The control the keyboard is on is found again in what was drawn.
 function put(id, html) {
   if (S.html[id] === html) return false;
   S.html[id] = html;
-  $(`#${id}`).innerHTML = html;
+  const el = $(`#${id}`);
+  const had = document.activeElement && el.contains(document.activeElement) ? whereIs(document.activeElement) : null;
+  el.innerHTML = html;
+  if (had) { try { el.querySelector(had)?.focus({ preventScroll: true }); } catch { /* nothing like it now */ } }
   return true;
+}
+const whereIs = (el) => {
+  if (el.id) return `#${CSS.escape(el.id)}`;
+  const data = Object.entries(el.dataset).map(([k, v]) => `[data-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(v)}"]`).join('');
+  if (data) return `${el.tagName.toLowerCase()}${data}`;
+  return el.getAttribute('href') ? `a[href="${CSS.escape(el.getAttribute('href'))}"]` : null;
+};
+// Draws a conversation: a column whose children are these pieces of HTML, in order. Only a piece that changed is
+// touched, so the text someone is selecting, and where they have scrolled to, stay as they are while it grows.
+function patch(el, parts) {
+  const list = parts.filter((p) => p && p.trim());
+  const kids = el.children;
+  let changed = false;
+  for (let i = 0; i < list.length; i++) {
+    if (kids[i]?.html === list[i]) continue;
+    const t = document.createElement('template');
+    t.innerHTML = list[i].trim();
+    let node = t.content.firstElementChild;
+    if (t.content.childElementCount !== 1) { node = document.createElement('div'); node.style.display = 'contents'; node.append(t.content); }
+    node.html = list[i];
+    if (kids[i]) kids[i].replaceWith(node); else el.append(node);
+    changed = true;
+  }
+  while (kids.length > list.length) { el.lastElementChild.remove(); changed = true; }
+  return changed;
 }
 const nearBottom = (el) => !el || el.scrollHeight - el.scrollTop - el.clientHeight < 80;
 
@@ -439,7 +511,8 @@ function render() {
   const stick = nearBottom(feed);
   put('side', sideHtml());
   put('hd', headHtml());
-  if (put('col', chatHtml()) && stick && !S.route.m) feed.scrollTop = feed.scrollHeight;
+  put('conn', S.offline ? `<div class="conn" role="status">${st.w}<span>Channels on this computer isn’t answering. Trying again…</span><span class="sp"></span><span class="q">If it was stopped, start it with <code class="c">channels web</code>.</span></div>` : '');
+  patch($('#col'), chatParts());
   const c = current();
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
@@ -452,15 +525,31 @@ function render() {
     $('#stop').hidden = !th?.working;
     $('#model').textContent = th?.model ?? '';
   }
+  // A linked message is scrolled to once, when its conversation first holds it. Otherwise a chat read at its end
+  // stays at its end, whatever grew: the conversation, a question above the box, or the box itself.
+  if (S.route.m && S.mDone !== S.route.m) {
+    const there = document.getElementById(`m-${S.route.m}`);
+    if (there) { there.scrollIntoView({ block: 'center' }); S.mDone = S.route.m; S.mAt = Date.now(); }
+  } else if (stick && !S.route.m) feed.scrollTop = feed.scrollHeight;
   const pan = $('#pan');
   const open = S.route.pane === 'tasks' && Boolean(c);
   pan.hidden = !open;
   pan.className = `pan${S.route.task ? ' wide' : ''}`;
   if (open) {
+    const inTask = Boolean(S.route.task);
+    const t = inTask ? taskByRef(S.route.task) : null;
     const tfeed = $('#tfeed');
-    const tstick = nearBottom(tfeed);
-    if (put('pan-top', S.route.task ? taskHtml() : listHtml()) && tstick && $('#tfeed')) $('#tfeed').scrollTop = $('#tfeed').scrollHeight;
-    const t = S.route.task ? taskByRef(S.route.task) : null;
+    const tstick = nearBottom(tfeed) || S.panKey !== S.route.task;
+    const rows = $('#pan-top .pan-body');
+    const at = rows?.scrollTop ?? 0;
+    $('#pan-top').className = inTask ? '' : 'list';
+    if (put('pan-top', inTask ? taskHtml() : listHtml()) && !inTask && $('#pan-top .pan-body')) $('#pan-top .pan-body').scrollTop = at;
+    tfeed.hidden = !inTask;
+    if (inTask) patch($('#tcol'), taskParts(t));
+    put('pan-dock', inTask && t ? promptHtml(t, S.reads.get(refOf(t))?.summary) : '');
+    $('#addbox').hidden = inTask || Boolean(c.archived_at);
+    if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
+    S.panKey = S.route.task;
     $('#pan-cmp').hidden = !t || t.machine !== S.data?.machine;
     const tth = t?.session_id ? S.threads.get(t.session_id) : null;
     $('#tmodel').textContent = tth?.model ?? '';
@@ -477,9 +566,11 @@ function render() {
 function routed() {
   settle();
   connect();
+  S.routedKey = routeKey();
   const c = current();
   const say = $('#say');
-  if (say.dataset.channel !== (c?.id ?? '')) {
+  // Only once the channel is known: before that there is no draft to find, and nothing typed to keep.
+  if (S.data && say.dataset.channel !== (c?.id ?? '')) {
     say.dataset.channel = c?.id ?? '';
     say.value = c ? localStorage.getItem(`draft:${c.id}`) ?? '' : '';
     grow(say);
@@ -489,41 +580,64 @@ function routed() {
   if (tsay.dataset.task !== (S.route.task ?? '')) { tsay.dataset.task = S.route.task ?? ''; tsay.value = ''; grow(tsay); }
   if (t?.unread) post('task-seen', { ref: refOf(t) });
   if (t && t.session_id && !S.threads.has(t.session_id)) fetch(`/api/thread?session=${t.session_id}`).then((r) => r.json()).then((d) => { if (d.session) { S.threads.set(d.session, d); render(); } }).catch(() => {});
-  S.html.col = null;
+  // The chat goes to its end (or to the linked message) when it is another chat or another message: opening the
+  // tasks beside it, or a task, leaves it where the person was reading.
+  const key = `${c?.id ?? ''}|${S.route.m ?? ''}`;
+  const moved = key !== S.feedKey;
+  S.feedKey = key;
+  if (moved) S.mDone = null;
   render();
-  if (S.route.m) requestAnimationFrame(() => document.getElementById(`m-${S.route.m}`)?.scrollIntoView({ block: 'center' }));
-  else requestAnimationFrame(() => { const f = $('#feed'); f.scrollTop = f.scrollHeight; });
+  if (moved && !S.route.m) { const f = $('#feed'); f.scrollTop = f.scrollHeight; }
 }
 
-function grow(ta) { ta.style.height = 'auto'; ta.style.height = `${Math.min(240, ta.scrollHeight)}px`; }
+// A message box is as tall as its words, up to a point. A conversation read at its end stays at its end.
+function grow(ta) {
+  const feed = ta.id === 'tsay' ? $('#tfeed') : $('#feed');
+  const stick = nearBottom(feed);
+  ta.style.height = 'auto';
+  ta.style.height = `${Math.min(240, ta.scrollHeight)}px`;
+  if (stick && feed && !(ta.id === 'say' && S.route.m)) feed.scrollTop = feed.scrollHeight;
+}
 
 // ---------- doing ----------
 async function say(text) {
   const c = current();
   const words = text.trim();
   if (!c || !words) return;
-  const held = chatPrompt(c);
-  if (held) { await post('chat-answer', held.kind === 'question' ? { id: held.id, said: words } : { id: held.id, decision: 'deny', said: words }); return; }
-  const list = S.pending.get(c.id) ?? [];
-  list.push({ text: words, at: Date.now() });
-  S.pending.set(c.id, list);
   localStorage.removeItem(`draft:${c.id}`);
+  // What didn't go is put back: in the box when it is empty and still this channel's, and as the channel's draft.
+  const back = () => {
+    const ta = $('#say');
+    if (current()?.id === c.id && !ta.value) { ta.value = words; grow(ta); }
+    if (!localStorage.getItem(`draft:${c.id}`)) localStorage.setItem(`draft:${c.id}`, words);
+  };
+  const held = chatPrompt(c);
+  if (held) { if (!(await post('chat-answer', held.kind === 'question' ? { id: held.id, said: words } : { id: held.id, decision: 'deny', said: words }))) back(); return; }
+  const mine = { text: words, at: Date.now() };
+  S.pending.set(c.id, [...(S.pending.get(c.id) ?? []), mine]);
+  if (S.route.m && current()?.id === c.id) go({ pane: S.route.pane, task: S.route.task }, { replace: true }); // back to following the chat
   render();
   const f = $('#feed');
   f.scrollTop = f.scrollHeight;
   const r = await post('chat-send', { channel: c.name, text: words });
-  if (!r) { S.pending.set(c.id, (S.pending.get(c.id) ?? []).filter((p) => p.text !== words)); render(); }
+  if (!r) { S.pending.set(c.id, (S.pending.get(c.id) ?? []).filter((p) => p !== mine)); back(); render(); }
 }
 async function tell(ref, text) {
   const words = text.trim();
   if (!words) return;
   S.picks.delete(ref);
   // It shows at once, as sent, and settles when the task's conversation has it.
-  S.pending.set(ref, [...(S.pending.get(ref) ?? []), { text: words, at: Date.now() }]);
+  const mine = { text: words, at: Date.now() };
+  S.pending.set(ref, [...(S.pending.get(ref) ?? []), mine]);
   render();
   const f = $('#tfeed');
   if (f) f.scrollTop = f.scrollHeight;
-  if (!(await post('task-send', { ref, text: words }))) { S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p.text !== words)); render(); }
+  if (!(await post('task-send', { ref, text: words }))) {
+    S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p !== mine));
+    const ta = $('#tsay');
+    if (S.route.task === ref && !ta.value) { ta.value = words; grow(ta); }
+    render();
+  }
 }
 
 const ACTS = {
@@ -545,18 +659,28 @@ const ACTS = {
   resolved: () => { S.resolvedOpen = !S.resolvedOpen; render(); },
   'new-channel': () => { S.overlay = { kind: 'new-channel' }; render(); $('#nc-name')?.focus(); },
   'channel-menu': () => { S.overlay = S.overlay?.kind === 'channel-menu' ? null : { kind: 'channel-menu' }; render(); },
-  'close-overlay': (el, e) => { if (e.target === el || el.dataset.force != null) { S.overlay = null; render(); } },
+  // A click on the dimmed ground closes a dialog; a drag that began inside it and ended outside doesn't.
+  'close-overlay': (el, e) => { if (el.dataset.force != null || (e.target === el && S.pressedGround)) { S.overlay = null; render(); } },
   'copy-link': async () => { await navigator.clipboard?.writeText(location.origin + pathOf(S.route.channel)).catch(() => {}); S.overlay = null; render(); },
   archive: async () => { const c = current(); S.overlay = null; if (c && (await post('channel-archive', { channel: c.name }))) go({ channel: (everything() ?? openChannels().find((x) => x.name !== c.name))?.name ?? c.name }); },
   resolve: async (el) => { await post('task-dismiss', { ref: el.dataset.ref }); },
   approve: async (el) => { await post('task-approve', { ref: el.dataset.ref, decision: el.dataset.decision }); },
-  choose: (el) => { const p = S.picks.get(el.dataset.ref) ?? { step: 0, answers: [] }; p.answers[p.step] = el.dataset.label; S.picks.set(el.dataset.ref, p); render(); },
+  choose: (el) => {
+    const ref = el.dataset.ref;
+    const qs = questionsOf(S.reads.get(ref)?.summary);
+    const p = pickOf(ref);
+    p.step = Math.max(0, Math.min(p.step, qs.length - 1));
+    p.answers[p.step] = el.dataset.label;
+    S.picks.set(ref, p);
+    render();
+  },
   answer: async (el) => {
     const ref = el.dataset.ref;
-    const qs = promptOptions(S.reads.get(ref)?.summary?.prompt?.lines);
-    const p = S.picks.get(ref);
-    if (!p?.answers[p.step]) return;
-    if (p.step + 1 < qs.length) { p.step++; render(); return; }
+    const qs = questionsOf(S.reads.get(ref)?.summary);
+    const p = pickOf(ref);
+    p.step = Math.max(0, Math.min(p.step, qs.length - 1));
+    if (!p.answers[p.step]) return;
+    if (p.step + 1 < qs.length) { p.step++; S.picks.set(ref, p); render(); return; }
     await tell(ref, qs.length > 1 ? p.answers.map((a, i) => `${i + 1}. ${a}`).join('\n') : p.answers[0]);
   },
   'chat-allow': (el) => post('chat-answer', { id: el.dataset.id, decision: 'allow' }),
@@ -589,9 +713,9 @@ const ACTS = {
 
 function start() {
   $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
-<main class="main"><header class="hd" id="hd"></header><div class="feed" id="feed"><div class="col" id="col"></div></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
+<main class="main"><header class="hd" id="hd"></header><div id="conn"></div><div class="feed" id="feed"><div class="col" id="col"></div></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
 <div class="cmp-wrap" id="cmp"><form class="cmp" data-form="say"><textarea id="say" rows="1" aria-label="Message"></textarea><div class="cmp-ft"><span class="sp"></span><span class="hint" id="model"></span><button type="button" class="stopb" id="stop" data-act="stop" hidden><span class="sq"></span>Stop</button><button class="send" aria-label="Send">${ic('up', 16)}</button></div></form></div></main>
-<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top" style="display:flex;flex-direction:column;flex:1;min-height:0"></div><div class="cmp-wrap" id="pan-cmp" hidden><form class="cmp" data-form="tell"><textarea id="tsay" rows="1" aria-label="Message this task"></textarea><div class="cmp-ft"><span class="sp"></span><span class="hint" id="tmodel"></span><button type="button" class="stopb" id="tstop" data-act="task-stop" hidden><span class="sq"></span>Stop</button><button class="send" aria-label="Send">${ic('up', 16)}</button></div></form></div></aside>
+<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden><form class="cmp" data-form="tell"><textarea id="tsay" rows="1" aria-label="Message this task"></textarea><div class="cmp-ft"><span class="sp"></span><span class="hint" id="tmodel"></span><button type="button" class="stopb" id="tstop" data-act="task-stop" hidden><span class="sq"></span>Stop</button><button class="send" aria-label="Send">${ic('up', 16)}</button></div></form></div></aside>
 <div id="over"></div>`;
   const app = $('#app');
   app.addEventListener('click', (e) => {
@@ -601,12 +725,27 @@ function start() {
     if (el && ACTS[el.dataset.act]) { if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault(); ACTS[el.dataset.act](el, e); return; }
     if (S.overlay?.kind === 'channel-menu' || S.overlay?.kind === 'task-menu') { S.overlay = null; render(); }
   });
+  app.addEventListener('mousedown', (e) => { S.pressedGround = Boolean(e.target.classList?.contains('scrim')); });
+  // Reading back to the end of a chat opened at one message goes back to following it.
+  $('#feed').addEventListener('scroll', () => {
+    if (S.route.m && S.mDone === S.route.m && nearBottom($('#feed')) && Date.now() - (S.mAt ?? 0) > 800) go({ pane: S.route.pane, task: S.route.task }, { replace: true });
+  }, { passive: true });
   app.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target.dataset.form;
     if (form === 'say') { const ta = $('#say'); const v = ta.value; ta.value = ''; grow(ta); say(v); }
     if (form === 'tell') { const ta = $('#tsay'); const v = ta.value; ta.value = ''; grow(ta); if (S.route.task) tell(S.route.task, v); }
-    if (form === 'add-task') { const c = current(); const inp = e.target.elements.brief; const v = inp.value.trim(); if (c && v) { inp.value = ''; await post('task-start', { channel: c.name, brief: v }); } }
+    if (form === 'add-task') {
+      const c = current();
+      const inp = e.target.elements.brief;
+      const v = inp.value.trim();
+      if (!c || !v || inp.disabled) return;
+      inp.disabled = true; // one task for one Enter, and the words stay until it has started
+      const r = await post('task-start', { channel: c.name, brief: v });
+      inp.disabled = false;
+      if (r) inp.value = '';
+      inp.focus();
+    }
     if (form === 'rename-task') { const ref = S.overlay?.ref; const name = e.target.elements.name.value.trim(); S.overlay = null; render(); if (ref && name) await post('task-rename', { ref, name }); }
     if (form === 'edit-channel') {
       const o = S.overlay;
@@ -614,22 +753,49 @@ function start() {
       const name = f.name.value.trim().toLowerCase();
       const icon = f.icon.value.trim();
       const description = f.description.value.trimEnd();
+      if (o.busy || o.loading) return;
+      // The dialog stays, with what was typed, until all of it is saved: what goes wrong is said inside it.
+      const now = { ...o, name, icon, description, busy: true, error: null };
+      S.overlay = now;
+      render();
+      const fail = (error) => { if (S.overlay === now || S.overlay?.busy) { S.overlay = { ...now, busy: false, error }; render(); } };
+      // The name goes last: the other two are filed under the old one.
+      if (icon !== (now.iconWas ?? o.icon ?? '')) { const r = await post('channel-icon', { channel: o.was, icon }, { quiet: true }); if (r.error) return fail(r.error); now.iconWas = icon; }
+      if (description !== (now.had ?? '')) { const r = await post('channel-describe', { channel: o.was, text: description }, { quiet: true }); if (r.error) return fail(r.error); now.had = description; }
+      if (name && name !== o.was) {
+        const r = await post('channel-rename', { channel: o.was, name }, { quiet: true });
+        if (r.error) return fail(r.error);
+        S.data = await fetch('/api/state').then((x) => x.json()).catch(() => S.data);
+        S.overlay = null;
+        go({ channel: name }, { replace: true });
+        return;
+      }
       S.overlay = null;
       render();
-      // The name goes last: the other two are filed under the old one.
-      if (icon !== (o.icon ?? '') && !(await post('channel-icon', { channel: o.was, icon }))) return;
-      if (description !== (o.had ?? '') && !(await post('channel-describe', { channel: o.was, text: description }))) return;
-      if (name && name !== o.was && (await post('channel-rename', { channel: o.was, name }))) { S.data = await fetch('/api/state').then((x) => x.json()); go({ channel: name }, { replace: true }); }
     }
     if (form === 'new-channel') {
+      if (S.overlay?.busy) return;
       const name = e.target.elements.name.value.trim().toLowerCase();
-      const r = await post('channel-create', { name, description: e.target.elements.description.value.trim() });
-      if (r) { S.overlay = null; const s = await fetch('/api/state').then((x) => x.json()); S.data = s; go({ channel: name }); }
+      const description = e.target.elements.description.value.trim();
+      S.overlay = { kind: 'new-channel', name, description, busy: true };
+      render();
+      const r = await post('channel-create', { name, description }, { quiet: true });
+      if (r.error) { if (S.overlay?.kind === 'new-channel') { S.overlay = { kind: 'new-channel', name, description, error: r.error }; render(); $('#nc-name')?.focus(); } return; }
+      S.overlay = null;
+      S.data = await fetch('/api/state').then((x) => x.json()).catch(() => S.data);
+      go({ channel: name });
     }
   });
-  app.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('#say, #tsay')) { e.preventDefault(); e.target.form.requestSubmit(); }
-    if (e.key === 'Escape' && S.overlay) { S.overlay = null; render(); }
+  // On the document: Escape works wherever the keyboard is, and when it is nowhere.
+  document.addEventListener('keydown', (e) => {
+    // keyCode 229 is Safari's Enter that accepts an IME's suggestion: it is still composing.
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && e.target.matches?.('#say, #tsay')) { e.preventDefault(); e.target.form.requestSubmit(); }
+    if (e.key === 'Escape' && S.overlay) {
+      const opener = S.overlay.kind === 'channel-menu' ? '.hd-title' : S.overlay.kind === 'task-menu' ? '[data-act="task-menu"]' : null;
+      S.overlay = null;
+      render();
+      if (opener) $(opener)?.focus();
+    }
   });
   app.addEventListener('input', (e) => {
     if (!e.target.matches('#say, #tsay')) return;
@@ -641,7 +807,7 @@ function start() {
   S.route = readRoute();
   connect();
   routed();
-  setInterval(render, 60_000); // ages move on
+  setInterval(() => { settlePending(); render(); }, 5000); // ages move on, and a message that never landed stops waiting
 }
 
 start();

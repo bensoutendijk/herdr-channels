@@ -62,7 +62,7 @@ a.tl{text-decoration:underline}
 .me .bub a{color:#fff}
 .bub .tw{overflow-x:auto;max-width:100%}
 .bub blockquote{margin:0;padding-left:10px;border-left:2px solid var(--line2);color:var(--mut)}
-@media (max-width:1180px){.side{width:56px}.side .nm,.side .brand,.side .sect,.side .side-foot,.side .tail{display:none}.side-top{padding:0;justify-content:center}}
+@media (max-width:1180px){.side{width:56px}.side .nm,.side .brand,.side .sect,.side .side-foot{display:none}.side-top{padding:0;justify-content:center}.side .row{padding:0;justify-content:center;position:relative}.side .tail{position:absolute;top:1px;right:3px;gap:0!important}.side .tail>:not(.badge):not(.dot){display:none!important}.side .row .badge{min-width:15px;height:15px;line-height:15px;font-size:10px;padding:0 4px}.side .nav{overflow-x:hidden}}
 @media (prefers-reduced-motion:reduce){.app *{animation:none!important;scroll-behavior:auto!important}}
 .slabel .stt.need-tx{color:var(--need-dot)}.slabel .stt.acc-tx{color:var(--acc-ink)}.slabel .stt.ok-tx{color:var(--ok)}
 #above .dock{align-self:center;width:100%;max-width:720px;margin:0 0 10px}
@@ -77,3 +77,16 @@ a.tl{text-decoration:underline}
 .fact{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border:1px solid var(--line);border-radius:12px;font-size:12px;color:var(--mut);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 a.fact.pr{color:var(--acc-ink);border-color:var(--line2)}
 a.fact.pr:hover{background:var(--hover)}
+#pan-top{display:flex;flex-direction:column;min-height:0;flex:none}
+#pan-top.list{flex:1}
+.conn{display:flex;gap:10px;align-items:center;padding:8px 20px;border-bottom:1px solid var(--line);background:var(--need-bg);color:var(--need);font-size:13px;flex:none}
+.conn .q{color:var(--mut)}
+.bub,.brief,.gist,.dock,.qopt,.task .t,.notice,.steps .s,.rstrip,.trouble{overflow-wrap:anywhere}
+.brief>span,.qopt>span{min-width:0}
+.steps .s{height:auto;min-height:24px;align-items:baseline;flex-wrap:wrap}
+.steps .s b{min-width:0;overflow-wrap:anywhere}
+.hd-title{min-width:0}
+.hd-title>span:not(.chi){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pan{max-width:calc(100vw - 56px)}
+@media (max-width:900px){.pan,.pan.wide{position:absolute;top:0;right:0;bottom:0;left:56px;width:auto;max-width:none;z-index:4}}
+.addbox input:disabled{opacity:.6}
