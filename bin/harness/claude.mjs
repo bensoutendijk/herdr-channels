@@ -89,15 +89,25 @@ export function procStarts(pids) {
 // pid the system may give to any later process: days after a sleep or a network loss, that pid is "alive" again. A
 // record whose process started at another time than it says is a dead one's (issue #65).
 const START_SLACK_MS = 2000;
+const ticksOf = (s) => (typeof s?.procStart === 'string' && /^\d+$/.test(s.procStart) ? s.procStart : null);
+// A process's start in clock ticks, as Linux keeps it: field 22 of /proc/<pid>/stat, counted after the name, which
+// may hold spaces. Null where there is no /proc.
+export function procTicks(pid, proc = '/proc') {
+  try {
+    const stat = readFileSync(join(proc, `${pid}`, 'stat'), 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null;
+  } catch { return null; }
+}
 export const recordStart = (s) => {
-  const at = typeof s?.procStart === 'string' ? Date.parse(`${s.procStart} UTC`) : NaN;
+  // On Linux procStart is clock ticks since boot (digits alone), which Date.parse would read as some date.
+  const at = typeof s?.procStart === 'string' && !ticksOf(s) ? Date.parse(`${s.procStart} UTC`) : NaN;
   return Number.isFinite(at) ? at : null;
 };
 
 // The records of running Claude Code processes (~/.claude/sessions/<pid>.json): those whose pid is alive, and, when
 // the record and ps both say when it started, is still the process that wrote it. Each record has `verified` (its
 // start time matched) and `touchedAt` (when the file was last written).
-function liveRecords(home, starts = procStarts) {
+function liveRecords(home, starts = procStarts, ticks = procTicks) {
   const dir = join(home, '.claude', 'sessions');
   let files = [];
   try { files = readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return []; }
@@ -108,7 +118,10 @@ function liveRecords(home, starts = procStarts) {
     if (!s?.sessionId || !Number.isInteger(s.pid) || !alive(s.pid)) continue;
     let touchedAt = null;
     try { touchedAt = statSync(file).mtimeMs; } catch { /* gone */ }
-    recs.push({ s, touchedAt, said: recordStart(s) });
+    const mine = ticksOf(s);
+    const now = mine ? ticks(s.pid) : null;
+    if (now != null && now !== mine) continue; // its pid is someone else's now
+    recs.push({ s, touchedAt, said: recordStart(s), ticked: now != null });
   }
   const want = recs.filter((r) => r.said != null).map((r) => r.s.pid);
   const known = want.length ? starts([...new Set(want)]) : new Map();
@@ -117,7 +130,7 @@ function liveRecords(home, starts = procStarts) {
     const real = r.said != null && known ? known.get(r.s.pid) : undefined;
     if (r.said != null && known && real === undefined) continue; // gone since the look
     if (real != null && Math.abs(real - r.said) > START_SLACK_MS) continue; // its pid is someone else's now
-    out.push({ ...r.s, verified: real != null, touchedAt: r.touchedAt });
+    out.push({ ...r.s, verified: r.ticked || real != null, touchedAt: r.touchedAt });
   }
   return out;
 }
@@ -125,9 +138,9 @@ function liveRecords(home, starts = procStarts) {
 // Each running Claude Code process's own record (~/.claude/sessions/<pid>.json), by session id: its status
 // (busy, idle, waiting on a dialog), what it waits for, its name. Records of processes that ended are skipped, and
 // so are those whose pid another process has taken since.
-export function readLive(home, { starts = procStarts } = {}) {
+export function readLive(home, { starts = procStarts, ticks = procTicks } = {}) {
   const out = new Map();
-  for (const s of liveRecords(home, starts)) {
+  for (const s of liveRecords(home, starts, ticks)) {
     // Another process can hold the same session (someone has it open in a terminal): the job's own process wins.
     if (out.get(s.sessionId)?.job && !s.jobId) continue;
     out.set(s.sessionId, { pid: s.pid, status: s.status ?? null, waitingFor: s.waitingFor ?? null, name: s.name ?? '', nameSource: s.nameSource ?? null, job: s.jobId ?? null, cwd: s.cwd ?? null, bridge: s.bridgeSessionId ?? null, version: s.version ?? null, kind: s.kind ?? null, startedAt: Number.isFinite(s.startedAt) ? s.startedAt : null, verified: s.verified, touchedAt: s.touchedAt });

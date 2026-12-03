@@ -243,6 +243,15 @@ test('a process record whose pid another process took since is a dead one\'s; th
   assert.equal(procStarts([pid]).get(pid) > 0, true);
 });
 
+test('on Linux a record says when its process started in clock ticks, and is checked against them', (t) => {
+  const { h, record } = deadHome(t);
+  const pid = record(S1, { jobId: 'j1', procStart: '286801' }, DAYS4);
+  assert.deepEqual([readLive(h, { ticks: () => '286801' }).get(S1)?.pid, readLive(h, { ticks: () => '286801' }).get(S1)?.verified], [pid, true]);
+  assert.equal(readLive(h, { ticks: () => '999999' }).size, 0, 'the pid is another process’s now');
+  // Where there is no /proc to ask, the digits are never read as a date that would drop a running process.
+  assert.equal(readLive(h, { ticks: () => null }).get(S1)?.pid, pid);
+});
+
 test('a copy and a session restarted for Remote Control reconcile the same way, and keep their name and link', (t) => {
   const { h, job, transcript, record, look } = deadHome(t);
   const COPY = 'eeeeeeee-2222-4222-8222-222222222222';
