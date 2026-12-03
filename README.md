@@ -81,6 +81,7 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | `bin/release.mjs` | [Versions and updates](#updating): the installed version, the check against GitHub Releases, `channels update` |
 | `bin/web.mjs`, `web/` | [The web app](#the-web-app): the server behind `channels web`, and the page it serves (plain JavaScript and CSS, no build step) |
 | `bin/slash.mjs` | The web app's `/` menu: asking Claude Code what a session can run, and typing a command into its terminal |
+| `bin/threads.mjs`, `bin/catalog.mjs` | [How the web app gets its data](#how-the-web-app-gets-its-data): conversations held open and read by what their transcripts gain, and the record of what every session published |
 | `bin/far.mjs` | [The web app on a server](#the-web-app-on-a-server): reading tasks on a store's other machines through the store's own command |
 | `install.mjs` | Installer for the command, mod and layout |
 | `test/` | Tests for the command and the installer |
@@ -925,6 +926,47 @@ runs the same `channels` commands the Herdr layout runs, and reads each session'
 conversation. A message to the chat is typed into the chat's terminal, which runs in the background
 (`channels chat <channel> --bg`), so the chat is the same session whether you look at it here or in
 Herdr. The page updates as things change, without a reload.
+
+#### How the web app gets its data
+
+A reload shows the channel list and the end of the conversation at once, however long the chat has run.
+It does because of how the data is held, on both sides:
+
+- **A conversation is read once, then only by what it gained.** A transcript is a file that only grows,
+  and a long chat's is tens of megabytes. The server holds each open conversation as a model in memory
+  (`bin/threads.mjs`): the items the page draws, and what the transcript says of the session. It is fed
+  line by line, a piece of the file at a time so nothing else waits behind it, and after the first
+  reading only the bytes the file gained are read. Everything the server answers about a conversation
+  (its messages, the strip above the message box, a run of work opened in full, the folder a shell
+  command runs in) comes from that one model; no request reads a transcript from its start. A run of
+  work remembers which bytes it came from, so opening it reads just those lines again.
+- **A page is sent what it lacks.** The model counts its changes, and each item remembers when it last
+  changed. A page says what it holds (`<session>~<reading>~<count>` when it connects to
+  `/api/events`) and is sent only the items that changed or were added since: a few hundred bytes for
+  a step, not the conversation. It holds the last 80 items of a conversation and asks for older ones a
+  run at a time as you scroll up (`/api/thread?session=…&before=<item>`), or for the run from one
+  message on when a link names it (`&from=<item>`). When the server reads a transcript afresh (it was
+  restarted, or a mirror was written again), the page is given a fresh run in the same way.
+- **The first screen comes inside the page.** The HTML the server answers a reload with carries the
+  list and the conversations its address shows, so the page draws before it has asked for anything,
+  and the stream of events then brings whatever differs. A server started by `channels web` keeps the
+  list read while no page is open (every 20 seconds; every 2 while one is) and reads the open channels'
+  chats when it starts, so the first page after a restart doesn't wait for either. The list a page
+  opens with is at most that old, and is read again the moment the page connects.
+- **Its own files are fetched once.** Each script and stylesheet is named in the page by a mark of
+  what it holds (`/app.js?v=<mark>`), kept by the browser for good, and sent compressed; a changed file
+  has a new mark. The scripts `app.js` loads are named up front, so a first visit fetches them together.
+- **What sessions published is found once and remembered.** The Pages list wants every publish from
+  every chat and task: hundreds of megabytes of transcripts. They are read in the background, each
+  from where its last reading ended, and what they published is written down beside the pages' copies
+  (`<store>/artifacts/scans.json`, `bin/catalog.mjs`), so a restarted server reads only what grew. A
+  request for the list never reads a transcript.
+- **A task on another machine opens from its mirror.** Its conversation shows at once as it was last
+  mirrored, the machine is asked for what is newer behind that, and the page is sent what arrived (a
+  line says so when the machine is slow to answer).
+
+The reading place and an unsent draft are the browser's: a chat being read further back reopens at
+the message that was at the top of the screen, and what was typed is back in the box.
 
 Not in it yet: routines, notification rules, and harness
 controls. Use the Herdr layout or the command for those.

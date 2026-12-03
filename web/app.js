@@ -401,7 +401,10 @@ async function loadPages() {
   const d = await fetch('/api/artifacts').then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (!d) return;
   const list = d.artifacts ?? [];
-  if (!S.pg.seen) { S.pg.seen = seenMap(); if (!S.pg.seen) { S.pg.seen = {}; for (const a of list) S.pg.seen[a.art] = seenKey(a); try { localStorage.setItem(SEEN, JSON.stringify(S.pg.seen)); } catch { /* off */ } } }
+  // The server is still finding what was published: ask again soon, and on a first visit wait for all of it
+  // before taking what is there as already seen.
+  if (d.reading) { clearTimeout(loadPages.again); loadPages.again = setTimeout(loadPages, 1500); }
+  if (!S.pg.seen && (!d.reading || seenMap())) { S.pg.seen = seenMap(); if (!S.pg.seen) { S.pg.seen = {}; for (const a of list) S.pg.seen[a.art] = seenKey(a); try { localStorage.setItem(SEEN, JSON.stringify(S.pg.seen)); } catch { /* off */ } } }
   const same = S.pg.loaded && JSON.stringify(list) === JSON.stringify(S.pg.list) && (d.off?.text ?? null) === (S.pg.off?.text ?? null);
   S.pg.off = d.off ?? null;
   S.pg.list = list;

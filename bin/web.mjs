@@ -6,6 +6,11 @@
 // Claude Code transcript, as messages a person would recognise (what was said, a folded count of the work between,
 // the tasks it started), never the terminal.
 //
+// How a page gets what it shows (the README's "How the web app gets its data"): each open conversation is a model
+// in memory, read from its transcript once and then only by what the file gained (bin/threads.mjs); a page opens
+// with the list and the end of its conversations inside its own HTML, and is then sent only what changed. No
+// request reads a transcript from its start, and no reading holds the server while it runs.
+//
 // The server answers only requests addressed to this computer (the Host and Origin headers are checked, which
 // stops another site's page from reaching it through the browser) and listens on 127.0.0.1.
 import { spawn } from 'node:child_process';
@@ -21,7 +26,7 @@ import * as P from './prompts.mjs';
 import { commandList, modelList, pickModel, serverList, slashOf, typeSlash, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
 import { createCatalog } from './catalog.mjs';
-import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishesIn, publishOf, publishTracker, readMeta } from './artifacts.mjs';
+import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
@@ -507,7 +512,19 @@ const helpersIn = (dir) => {
   });
 };
 // A helper's work so far: what it is doing now, how many steps it has taken, what it said last, whether it is done.
+// Read again only when the helper's transcript has grown: a helper that has ended, or is waiting, costs nothing.
+const helped = new Map(); // a helper's transcript → { sig, facts }
 function helperFacts(h, full = false) {
+  let sig = '';
+  try { const st = statSync(h.file); sig = `${st.size}:${st.mtimeMs}:${full}:${h.meta.finished === true}`; } catch { /* not started */ }
+  const had = helped.get(h.file);
+  if (had && had.sig === sig) return had.facts;
+  const facts = helperRead(h, full);
+  if (helped.size > 400) helped.clear();
+  helped.set(h.file, { sig, facts });
+  return facts;
+}
+function helperRead(h, full) {
   let text = '';
   try { if (statSync(h.file).size < 24_000_000) text = readFileSync(h.file, 'utf8'); } catch { /* not started */ }
   const t = parseThread(text, { side: true, keep: full ? 160 : Infinity });
