@@ -36,6 +36,8 @@
 //   channels update [--check | --status] [--bg] [--json]   install the latest herdr-channels release; --check only looks,
 //                                             --status says what the last look found, looking again when it is old
 //   channels web [--port <n>] [--open]        the app in a browser on this computer (see "The web app" in the README)
+//   channels web --command <words> --store <dir> [--prompts <dir>] [--origin <url>]
+//                                             the same app over another command's store ("The web app on a server")
 //   channels capabilities --json              what this command can do, for the herdr mod (FEATURES)
 //   channels tick                             what the launchd agent runs every minute: fires the routines that are due
 //
@@ -3524,7 +3526,7 @@ function listenLine(e, judged = () => null) {
 }
 
 const REPEATED = new Set(['--env', '--claude-arg']);
-const VALUED = new Set(['--port', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run']);
+const VALUED = new Set(['--port', '--listen', '--command', '--store', '--prompts', '--origin', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run']);
 export function parseArgs(args) {
   const opts = {};
   const pos = [];
@@ -3549,7 +3551,7 @@ export function parseArgs(args) {
 
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | web [--port <n>] [--open] | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] [--chat claude|codex] | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | terminal <session> [--json] | listen <channel> --once | pending <channel> [--hook] | chat <channel> --bg [--json] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | refresh [--auto] [--all] [--json] | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
 
 async function routineCommand({ dir, deps, pos, opts }) {
@@ -4053,16 +4055,45 @@ export async function channels(args, { deps = defaultDeps(), dir = channelsDir(d
       return 0;
     }
     if (sub === 'web') {
-      if (pos.length) fail('channels web [--port <n>] [--open]');
+      if (pos.length) fail('channels web [--port <n>] [--open] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>]');
       const port = opts.port == null ? WEB.port : /^\d{2,5}$/.test(opts.port) ? Number(opts.port) : NaN;
       if (!Number.isInteger(port) || port < 1024 || port > 65535) fail(`A port is a number from 1024 to 65535 (got "${opts.port}").`);
+      // The address it is reached at through a forward of the person's own (a tailnet's HTTPS name for this port).
+      let origins = [];
+      if (opts.listen != null && !/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(opts.listen)) fail('--listen is an address of this computer\'s own, like 127.0.0.2: the app never listens where another computer could reach it directly.');
+      if (opts.listen != null && opts.origin == null) fail('--listen goes with --origin: the address a forward of your own serves the app at.');
+      if (opts.origin != null) {
+        let u = null;
+        try { u = new URL(opts.origin); } catch { /* below */ }
+        if (!u || !/^https?:$/.test(u.protocol) || u.pathname !== '/' || u.search || u.username) fail(`--origin is the address the app is reached at, like https://server.example.ts.net:4780 (got "${opts.origin}").`);
+        origins = [u.origin];
+      }
       // Every change the page makes is this same command, run again with the store and projects folder this one uses.
       const self = process.env.CHANNELS_BIN ? [process.env.CHANNELS_BIN] : [process.execPath, fileURLToPath(import.meta.url)];
       const env = { ...process.env, CHANNELS_DIR: dir, CHANNELS_PROJECTS: deps.projects };
+      let run = (args, o = {}) => deps.run(self[0], [...self.slice(1), ...args], { ...o, env });
+      let store = dir;
+      let more = {};
+      if (opts.command != null) {
+        // Another command's store (a hub that files tasks from several machines): the page's changes are that
+        // command's, and it is asked once what it can do. Nothing of this repo's own store is touched.
+        const words = `${opts.command}`.trim().split(/\s+/).filter(Boolean);
+        if (!words.length) fail('--command is the store\'s command, as words: "hub channels".');
+        if (!opts.store) fail('--command needs --store <dir>: the folder that command keeps its channels in (attachments and page copies go there too).');
+        store = resolve(opts.store);
+        if (!existsSync(store)) fail(`${store} isn't there: --store is the folder the command keeps its channels in.`);
+        run = (args, o = {}) => deps.run(words[0], [...words.slice(1), ...args], { timeout: 110_000, ...o });
+        const said = await run(['capabilities', '--json']);
+        let features = [];
+        try { features = JSON.parse(said.out.trim().split('\n').pop()).features.filter((x) => typeof x === 'string'); } catch { fail(`${words.join(' ')} capabilities --json didn't answer: ${oneLine(said.err || said.out, 200)}`); }
+        const { createFar } = await import('./far.mjs');
+        more = { features, far: createFar({ dir: store, run, features, log: (m) => console.error(m) }), promptDir: opts.prompts ? dirname(resolve(opts.prompts)) : null };
+        if (opts.prompts && !resolve(opts.prompts).endsWith('/prompts')) fail('--prompts is the folder the chats\' held prompts are kept in, named prompts.');
+      } else if (opts.store != null || opts.prompts != null) fail('--store and --prompts go with --command.');
       try {
-        return await web({ dir,
+        return await web({ dir: store, origins, ...more, ...(opts.listen ? { listen: opts.listen } : {}),
           home: deps.home, port, open: Boolean(opts.open),
-          run: (args, o = {}) => deps.run(self[0], [...self.slice(1), ...args], { ...o, env }),
+          run,
           hc: (args) => deps.run(deps.hc, args, { timeout: 50_000 }),
           opener: (url) => { deps.run(deps.open, [url]).catch(() => {}); },
         });
