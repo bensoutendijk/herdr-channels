@@ -30,6 +30,8 @@ const S = {
   open: new Set(), // folded steps opened
   details: new Map(), // folded steps id → its steps in full (asked for when opened)
   pending: new Map(), // channel id, or a task's ref → [{ text, at }] sent and not yet in the transcript
+  partials: new Map(), // session id → the words a chat the host runs is writing now
+  note: null, // { channel, text }: a line about the last message sent to a chat (it moved, or went to its terminal)
   cmds: new Map(), // a message box's key → what its session has: { at, loading, how, why, commands, models }
   slash: null, // the / menu: { box, q, i, browse } (`browse`: opened from its button, over words already typed)
   slashShut: null, // the words the / menu was closed on with Escape: it stays closed until they change
@@ -186,6 +188,7 @@ function connect() {
     if (routeKey() !== S.routedKey) routed(); else render();
   });
   src.addEventListener('thread', (e) => { const d = JSON.parse(e.data); const was = S.threads.get(d.session)?.working; const t = takeThread(d); if (!t) return; tellDone(was, t); settlePending(); sawArts(t, true); render(); });
+  src.addEventListener('partial', (e) => { const d = JSON.parse(e.data); if (d.text) S.partials.set(d.session, d.text); else S.partials.delete(d.session); render(); });
   src.addEventListener('trouble', (e) => trouble(JSON.parse(e.data).text));
   src.addEventListener('hello', (e) => { S.ver = JSON.parse(e.data); freshen(); render(); });
   // The server is starting again on a new version: it answers again in a moment, which isn't "not answering".
@@ -741,6 +744,9 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const asks = chat ? chatPrompt(chat) : null;
   const working = !asks && ((Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || pending.length > 0);
   if (working) {
+    // What it is writing now, until the conversation has it.
+    const writing = chat ? S.partials.get(chat.chat?.session_id) : null;
+    if (writing && !(last?.t === 'ai' && writing.trim().endsWith(last.text))) for (const b of bubbles(writing, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}" data-writing><div class="bub">${b.html}</div></div>`);
     const run = last?.t === 'steps' ? last.steps[last.steps.length - 1] : null;
     out.push(`<div class="live">${st.w}<span>${run ? `${esc(run.verb)} ${esc(run.what)}` : 'Working'}</span></div>`);
   } else if (chat && !asks && last?.t === 'ai') {
@@ -867,8 +873,27 @@ function promptHtml(t, summary) {
 
 // The chat's own prompt, docked above the message box: its question as a form, one question at a time, or what it
 // asks leave to do. Typing in the message box answers it too.
+// What to know about a chat the session host runs, in lines above the message box: it can't be reached, it was
+// given up, it waits for another program to let go of it, a call was blocked.
+function hostedHtml(c) {
+  const h = S.data?.hosted?.[c.chat?.session_id];
+  const said = S.note?.channel === c.id ? S.note.text : null;
+  const lines = [];
+  if (h?.down) lines.push(['bad', 'The session host isn’t running on this computer, so this chat can’t answer. Installing channels again (node install.mjs) starts it.']);
+  else if (h?.failed) lines.push(['bad', h.failed]);
+  else if (h?.blocked) lines.push(['', h.blocked]);
+  else if (h?.error && !h.working) lines.push(['', `Its Claude Code ended: ${h.error}`]);
+  if (h?.draining && h.waiting) lines.push(['', 'channels is updating: your message goes in once it has.']);
+  if (h?.notice) lines.push(['', h.notice]);
+  if (said) lines.push(['', said]);
+  return lines.map(([kind, text]) => `<div class="hostline${kind ? ` ${kind}` : ''}" role="${kind ? 'alert' : 'status'}">${esc(text)}</div>`).join('');
+}
+
 function chatDockHtml(c) {
   const p = chatPrompt(c);
+  if (p?.kind === 'elicitation') {
+    return `<div class="dock" role="group" aria-label="A tool server asks for something"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>${esc(p.tool)} asks for something</span></div><div>${esc((p.lines ?? []).join('\n'))}</div>${p.url ? `<div><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Open its page</a>, then say it is done.</div>` : '<div class="help">It asks with a form this page can’t fill in yet, so it can only be declined.</div>'}<div class="btns">${p.url ? `<button class="btn pri" data-act="chat-allow" data-id="${esc(p.id)}">Done</button>` : ''}<button class="btn" data-act="chat-deny" data-id="${esc(p.id)}">Decline</button></div></div>`;
+  }
   if (!p) return stuckHtml(c.chat?.session_id, 'The chat', `<button class="btn pri" data-act="unstick">Close it</button><span class="help" style="flex:1;text-align:right">Closing is pressing Esc there.</span>`);
   if (p.plan) return planDock(p.plan, 'The chat', `data-act="chat-allow" data-id="${esc(p.id)}"`, `data-act="chat-deny" data-id="${esc(p.id)}"`);
   if (p.kind !== 'question') {
@@ -997,12 +1022,12 @@ function render() {
   const c = current();
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
-  put('above', `${S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}` : ''}`);
+  put('above', `${S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}` : ''}`);
   const box = $('#cmp');
   box.hidden = !c || Boolean(c.archived_at);
   if (c) {
     const held = chatPrompt(c);
-    $('#say').placeholder = held ? (held.kind === 'question' ? 'Or answer in your own words' : 'Or say what to do instead') : working ? 'Enter to queue a message' : `Message ${c.everything ? 'Everything' : `#${c.name}`}`;
+    $('#say').placeholder = held && held.kind !== 'elicitation' ? (held.kind === 'question' ? 'Or answer in your own words' : 'Or say what to do instead') : working ? 'Enter to queue a message' : `Message ${c.everything ? 'Everything' : `#${c.name}`}`;
     $('#stop').hidden = !th?.working;
     drawModel('say', th?.model);
   }
@@ -1160,14 +1185,17 @@ async function say(text, files = []) {
     if (files.length) S.atts.set(`c:${c.id}`, [...files.map((f) => ({ ...f, key: f.id, sub: 'Not sent yet' })), ...(S.atts.get(`c:${c.id}`) ?? [])]);
   };
   const held = chatPrompt(c);
-  if (held) { if (!(await post('chat-answer', held.kind === 'question' ? { id: held.id, said: words } : { id: held.id, decision: 'deny', said: words }))) back(); return; }
+  // A tool server's request is answered by its own buttons: words typed meanwhile are a message like any other.
+  if (held && held.kind !== 'elicitation') { if (!(await post('chat-answer', held.kind === 'question' ? { id: held.id, said: words } : { id: held.id, decision: 'deny', said: words }))) back(); return; }
   const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
   S.pending.set(c.id, [...(S.pending.get(c.id) ?? []), mine]);
   if (S.route.m && current()?.id === c.id) go({ pane: S.route.pane, task: S.route.task, art: S.route.art }, { replace: true }); // back to following the chat
   render();
   const f = $('#feed');
   f.scrollTop = f.scrollHeight;
+  S.note = null;
   const r = await post('chat-send', { channel: c.name, text: words, files: files.map((f) => f.id) });
+  if (r?.note) { S.note = { channel: c.id, text: r.note }; render(); }
   if (!r) { S.pending.set(c.id, (S.pending.get(c.id) ?? []).filter((p) => p !== mine)); back(); render(); }
 }
 async function tell(ref, text, files = []) {

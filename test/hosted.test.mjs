@@ -1,0 +1,179 @@
+// Channel chats run by the session host, with a stand-in for the host: moving a chat there and back, what
+// `channels attend` hands over, and what the web app does with such a chat.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { readStore, updateStore } from '../bin/channels.mjs';
+import { attendChat, messageId, moveChat, permissionModeOf, releaseChat, NO_HOST } from '../bin/hosted.mjs';
+import { createApp, parseThread } from '../bin/web.mjs';
+
+const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
+const SID = '0f4a3c1e-5d2b-4f7a-9c8e-1b2a3c4d5e6f';
+
+function setup(t) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'hosted-')));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const projects = join(home, 'projects');
+  mkdirSync(projects);
+  const dir = join(home, 'store');
+  const made = spawnSync(process.execPath, [cli, 'create', 'storefront'], { encoding: 'utf8', env: { ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: projects } });
+  assert.equal(made.status, 0, made.stderr);
+  const deps = { home, projects, claude: 'claude', sleep: async () => {} };
+  const channel = () => readStore(dir).channels[0];
+  return { home, projects, dir, deps, channel };
+}
+
+function fakeHost({ up = true, sessions = [], busy = false } = {}) {
+  const calls = [];
+  const record = (name) => async (...args) => { calls.push([name, ...args]); return { ok: true }; };
+  return {
+    calls,
+    running: async () => up,
+    status: async () => ({ sessions }),
+    watch: () => () => {},
+    register: record('register'),
+    send: record('send'),
+    interrupt: record('interrupt'),
+    answer: record('answer'),
+    model: record('model'),
+    forget: async (...args) => { calls.push(['forget', ...args]); return busy && !args[1]?.force ? { busy: true } : { ok: true }; },
+  };
+}
+
+test('a chat moves to the host with what it needs to run, and back', async (t) => {
+  const { dir, deps, channel } = setup(t);
+  const down = fakeHost({ up: false });
+  assert.deepEqual(await moveChat({ dir, deps, name: 'storefront', client: down }), { hosted: false, why: NO_HOST });
+  assert.equal(channel().chat?.runs_on, undefined);
+
+  const host = fakeHost();
+  const moved = await moveChat({ dir, deps, name: 'storefront', client: host });
+  assert.equal(moved.hosted, true);
+  assert.equal(channel().chat.runs_on, 'host');
+  assert.equal(channel().chat.session_id, moved.session_id);
+  const [, id, { name, spec }] = host.calls[0];
+  assert.equal(id, moved.session_id);
+  assert.equal(name, '#storefront');
+  assert.equal(spec.cwd, deps.projects);
+  assert.equal(spec.permissionMode, 'auto');
+  assert.equal(spec.env.CHANNELS_CHANNEL, channel().id);
+  assert.match(spec.append, /\[task notice\]/);
+
+  // Asked again: the same chat, nothing new.
+  assert.deepEqual(await moveChat({ dir, deps, name: 'storefront', client: host }), { hosted: true, session_id: id, moved: false });
+  // Host down: the chat stays the host's, so nothing opens it a second time.
+  assert.deepEqual(await moveChat({ dir, deps, name: 'storefront', client: down }), { hosted: false, why: NO_HOST, stays: true });
+
+  const working = await releaseChat({ dir, deps, name: 'storefront', client: fakeHost({ busy: true }) });
+  assert.equal(working.released, false);
+  assert.equal(channel().chat.runs_on, 'host');
+  const lock = join(dir, `listen-${channel().id}.pid`);
+  writeFileSync(lock, '1');
+  assert.deepEqual(await releaseChat({ dir, deps, name: 'storefront', client: host }), { released: true, session_id: id });
+  assert.equal(channel().chat.runs_on, undefined);
+  assert.equal(existsSync(lock), false, 'a terminal chat’s own listener can take the channel');
+});
+
+test('a hosted chat starts in the permission mode the person’s settings name', (t) => {
+  const { home, projects } = setup(t);
+  assert.equal(permissionModeOf({ home, cwd: projects }), 'auto');
+  mkdirSync(join(home, '.claude'), { recursive: true });
+  writeFileSync(join(home, '.claude', 'settings.json'), '{"permissions":{"defaultMode":"default"}}');
+  assert.equal(permissionModeOf({ home, cwd: projects }), 'default');
+});
+
+test('a task’s notice is handed to the host once, as a message of its own', async (t) => {
+  const { dir, deps, channel } = setup(t);
+  const host = fakeHost();
+  await moveChat({ dir, deps, name: 'storefront', client: host });
+  host.calls.length = 0;
+  updateStore(dir, (s) => { s.channels[0].notices = [{ id: 'n1', text: 'Task "fix" finished: done' }]; });
+  await attendChat({ dir, deps, channel: channel(), client: host, seen: new Map(), log: () => {} });
+  const sent = host.calls.filter((c) => c[0] === 'send');
+  assert.deepEqual(sent.map((c) => c[2]), [{ uuid: messageId(`notice ${channel().id} n1`), text: '[task notice] Task "fix" finished: done', from: 'other' }]);
+  assert.deepEqual(channel().notices, []);
+});
+
+const line = (o) => JSON.stringify(o);
+const user = (text, origin) => line({ type: 'user', uuid: `u${Math.random()}`, timestamp: '2026-01-05T10:00:00.000Z', ...(origin ? { origin: { kind: origin } } : {}), message: { content: text } });
+
+test('what channels itself said to a chat is a notice or a plain line, never the person’s words', () => {
+  const items = parseThread([
+    user('[task notice] Task "fix" (studio/0f4a3c1e) finished: done'),
+    user('[from channels, not the user] This session was restarted while a turn was running.'),
+  ].join('\n')).items;
+  assert.deepEqual(items.map((i) => i.t), ['notice', 'info']);
+  assert.equal(items[0].task, 'studio/0f4a3c1e');
+});
+
+async function web(t, { host, move }) {
+  const home = mkdtempSync(join(tmpdir(), 'hosted-web-'));
+  const dir = join(home, 'store');
+  mkdirSync(join(home, 'web'), { recursive: true });
+  mkdirSync(dir);
+  const ran = [];
+  let chat = move ? null : { session_id: SID, runs_on: 'host' };
+  const run = async (args) => {
+    ran.push(args);
+    if (args[0] === 'host') { if (move.hosted) chat = { session_id: SID, runs_on: 'host' }; return { code: 0, out: `${JSON.stringify(move)}\n`, err: '' }; }
+    if (args[0] === 'chat') return { code: 0, out: '{"address":"t7","started":false}\n', err: '' };
+    return { code: 0, out: JSON.stringify({ machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat, tasks: [] }] }), err: '' };
+  };
+  const typed = [];
+  const hc = async (args) => { typed.push(args); return { code: 0, out: '❯ \n', err: '' }; };
+  const make = (port) => createApp({ dir, run, hc, home, root: join(home, 'web'), port, host });
+  const probe = make(0);
+  await new Promise((done) => probe.listen(0, '127.0.0.1', done));
+  const { port } = probe.address();
+  probe.close();
+  const app = make(port);
+  await new Promise((done) => app.listen(port, '127.0.0.1', done));
+  t.after(() => { app.close(); app.closeAllConnections?.(); rmSync(home, { recursive: true, force: true }); });
+  const at = `http://127.0.0.1:${port}`;
+  const post = async (path, body) => {
+    const r = await fetch(`${at}/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: at }, body: JSON.stringify(body) });
+    return { status: r.status, ...(await r.json()) };
+  };
+  return { post, ran, typed, state: async () => (await fetch(`${at}/api/state`)).json() };
+}
+
+const session = (extra = {}) => ({ id: SID, state: 'idle', live: true, requests: [], queue: [], waiting: 0, ...extra });
+
+test('the web app sends to, stops and answers a hosted chat through the host', async (t) => {
+  const request = { id: 'toolu_1', kind: 'permission', tool: 'Bash', input: { command: 'touch x' }, asked_at: '2026-01-05T10:00:00.000Z' };
+  const host = fakeHost({ sessions: [session({ state: 'waiting', requests: [request] })] });
+  const { post, typed, state } = await web(t, { host });
+  const seen = await state();
+  assert.equal(seen.hosted[SID].working, true);
+  assert.equal(seen.chat_prompts[SID].lines[0], 'Permission to run: touch x');
+
+  assert.equal((await post('chat-send', { channel: 'storefront', text: 'Hello' })).status, 200);
+  const [, id, message] = host.calls.find((c) => c[0] === 'send');
+  assert.equal(id, SID);
+  assert.deepEqual([message.text, message.from], ['Hello', 'person']);
+  assert.equal((await post('chat-stop', { channel: 'storefront' })).status, 200);
+  assert.deepEqual(host.calls.at(-1), ['interrupt', SID]);
+  assert.equal((await post('chat-answer', { id: 'toolu_1', decision: 'allow' })).status, 200);
+  assert.deepEqual(host.calls.at(-1), ['answer', SID, 'toolu_1', { behavior: 'allow', updatedInput: { command: 'touch x' } }]);
+  assert.deepEqual(typed, [], 'nothing goes to a terminal');
+});
+
+test('a message to a terminal chat moves it first, or is typed into its terminal with the reason', async (t) => {
+  const host = fakeHost({ sessions: [session()] });
+  const there = await web(t, { host, move: { hosted: true, session_id: SID, moved: true } });
+  const sent = await there.post('chat-send', { channel: 'storefront', text: 'Hello' });
+  assert.equal(sent.note, 'This chat runs without a terminal now.');
+  assert.deepEqual(there.ran.find((a) => a[0] === 'host'), ['host', 'move', 'storefront', '--json']);
+  assert.deepEqual(there.typed, []);
+
+  const stays = await web(t, { host: fakeHost(), move: { hosted: false, why: 'Its terminal chat can’t be moved just now: it is working.' } });
+  const typed = await stays.post('chat-send', { channel: 'storefront', text: 'Hello' });
+  assert.equal(typed.status, 200);
+  assert.match(typed.note, /it is working\. Your message went to its terminal\.$/);
+  assert.deepEqual(stays.typed.at(-1), ['send', 't7', '--', 'Hello']);
+});

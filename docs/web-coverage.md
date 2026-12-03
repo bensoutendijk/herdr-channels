@@ -4,7 +4,7 @@ The web app (`channels web`) should cover nearly everything the Claude Code term
 checked against. **A change to the web app, or a Claude Code release that adds or changes a terminal feature, checks
 its work against this list and updates it** (CLAUDE.md).
 
-Last checked 2026-12-03 against Claude Code 2.1.335, in a sandbox with a throwaway chat and task. "Not tried" marks
+Last checked 2026-12-03 against Claude Code 2.1.335, in a sandbox with a throwaway chat and task, the chat run by the session host. "Not tried" marks
 what couldn't be set up there; things that are the page's own (paste, copy, dictation, keys) were not repeated in both.
 
 - **works**: does what the terminal does, in a page's way.
@@ -14,26 +14,28 @@ what couldn't be set up there; things that are the page's own (paste, copy, dict
 - **n/a**: has no meaning in a web page, or is left out on purpose; the line says why.
 
 "Task" is a task as `channels start` makes one, which has no terminal the app can type into. A task running in a
-Herdr terminal takes the same commands as a chat. "Design limit" marks what typing into a terminal and reading its
+Herdr terminal takes the same commands as a chat. With the channels' own store on the computer, "chat" is a chat the
+[session host](programmatic-sessions-research.md) runs, with no terminal; a chat still in a terminal (a store on another
+machine, or a Codex chat) lacks what the host adds. "Design limit" marks what typing into a terminal and reading its
 transcript can't do properly; see [the programmatic sessions research](programmatic-sessions-research.md).
 
-143 rows. In a chat: 52 work, 30 partly, 48 missing, 1 silent, 12 n/a. In a task: 34 work, 32 partly, 64 missing, 1 silent, 12 n/a.
+144 rows. In a chat: 53 work, 31 partly, 47 missing, 1 silent, 12 n/a. In a task: 34 work, 32 partly, 65 missing, 1 silent, 12 n/a.
 
 | What | Chat | Task | In the web app |
 | --- | --- | --- | --- |
 | **Open gaps, most painful first** | | | |
-| Dialogs at a session's start: folder trust, .mcp.json or CLAUDE.md import approval | **silent** | **silent** | Not tried: the session may not have a process record yet, so the notice below may not appear. Answer them once in a terminal. |
-| Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | The page says the session is waiting on its terminal; a chat can close the dialog. It can't be answered from the page. Tried with settings dialogs; the others not tried. Design limit. |
+| Dialogs at a session's start: folder trust, .mcp.json or CLAUDE.md import approval | **silent** | **silent** | Not tried: the session may not have a process record yet, so the notice below may not appear. Answer them once in a terminal. A chat the host runs was not tried in a folder that asks. |
+| Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | A chat has no terminal screens to get stuck on; an MCP server asking for input gets Allow or Decline and its link, not its form (not tried). A task: the page says it is waiting on its terminal and it can't be answered from the page. |
 | A message sent while it is working | works | partly | A task gets it as a channel event marked "not from your user" mid-turn and may refuse to act on it. Design limit until sessions are run programmatically. |
 | @ file mention | works | partly | A chat attaches the file; a task gets the path as words and reads it itself. |
 | @ completion of files, folders and agents | missing | missing | No list pops up while typing @. |
 | Stop one background command, helper or workflow | missing | missing | The strip shows them running; only Stop for the whole turn. |
 | Context left, and how close to a usage limit | partly | partly | Only by asking (/context, /usage view); nothing on screen warns you. A task with no terminal has neither. |
 | Thinking | missing | missing | Never shown, not even collapsed. |
-| Retrying an API request, a stalled reply | missing | missing | Shows "Working" only; the retries are not written to the transcript. Design limit. |
+| Retrying an API request, a stalled reply | partly | missing | A chat has a line saying it is retrying (not tried). A task shows "Working" only. Design limit. |
 | Built-in commands in a task with no terminal (/context, /compact, /model …) | works | partly | Skills run; built-ins are answered with why not. Design limit. |
 | "Yes, and don't ask again" on a permission prompt | missing | missing | Allow once or Deny only, on purpose today: an answer from the page never makes a standing rule. |
-| A queued message | partly | partly | Says "Waiting its turn"; no way to take it back. |
+| A queued message | partly | partly | A chat reads it mid-turn; a task says "Waiting its turn". Neither can be taken back. |
 | Seeing all changes (/diff) | partly | partly | Each edit's before and after opens from its step; no one view of the whole diff. |
 | Syntax highlighting in code | missing | missing | Plain monospace. |
 | Mode indicator (auto, plan, accept edits) | missing | missing | Nothing says which mode the session is in. Switching is not needed: sessions run in auto mode. |
@@ -63,6 +65,7 @@ transcript can't do properly; see [the programmatic sessions research](programma
 | /server:prompt commands from MCP servers | partly | partly | Run in a chat if listed; not tried with a server that has prompts. |
 | **What you see while it works** | | | |
 | Replies in markdown: lists, tables, code, links | works | works | Copy button on replies and code. |
+| A reply appearing as it is written | works | missing | A chat's reply grows as it is written. A task's appears whole. Design limit for tasks. |
 | Reading back through a long conversation | works | works | Opens at its end; older messages load as you scroll up. |
 | Tool calls, folded | works | works | One line, opens to commands, output and edits. |
 | Pictures a tool made or read (screenshots, charts) | works | works | Thumbnails under the work, which open large. A subagent's pictures are not shown. |
@@ -100,7 +103,7 @@ transcript can't do properly; see [the programmatic sessions research](programma
 | Waiting for a usage limit to reset | missing | missing | The error says when; no wait-and-continue. |
 | Signing in again | missing | missing | /login is a terminal step; the page says so. |
 | Context full, attachment too large, model unavailable, safety refusal | partly | partly | Shown if written as an error or a reply; not tried. |
-| Session ended or crashed | works | works | The next message starts it again. |
+| Session ended or crashed | works | works | A chat comes back by itself, also after a restart of the computer, and finishes the turn it was in. A task starts again at the next message. |
 | **Slash commands: work** | | | |
 | `/ menu` | works | works | The session's own commands and skills, with filtering. |
 | `skills (/code-review, /deep-research, /loop …)` | works | works | Run in both. |
@@ -155,7 +158,7 @@ transcript can't do properly; see [the programmatic sessions research](programma
 | `/sandbox` | missing | missing | Typed, it says it only works in a terminal. |
 | `/release-notes` | missing | missing | Typed, it says it only works in a terminal. |
 | `/feedback, /bug` | missing | missing | Typed, it says it only works in a terminal. |
-| `/remote-control` | missing | missing | Sessions have it on already. |
+| `/remote-control` | missing | missing | Tasks and terminal chats have it on; a chat the host runs doesn't show in the Claude apps. |
 | `/artifacts` | missing | missing | The Pages view lists them. |
 | `/privacy-settings` | missing | missing | Typed, it says it only works in a terminal. |
 | `/rate-limit-options` | missing | missing | Typed, it says it only works in a terminal. |
@@ -169,7 +172,7 @@ transcript can't do properly; see [the programmatic sessions research](programma
 | `/background, /bg, /desktop, /app, /cd, /tui` | n/a | n/a | Would move the session. |
 | `/vim, /terminal-setup, /keybindings, /ide, /chrome, /voice, /mobile, /powerup, /passes` | n/a | n/a | About the terminal, an editor or a device, not the conversation. |
 | **Keys and terminal habits with no place in a page** | | | |
-| Shift+Tab to change permission mode | n/a | n/a | Sessions run in auto mode. |
+| Shift+Tab to change permission mode | n/a | n/a | Sessions run in auto mode, or the mode your settings name. |
 | Esc Esc to rewind | n/a | n/a | Rewinding a channel conversation is refused, as above. |
 | Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L | n/a | n/a | Quit, suspend and redraw a terminal. |
 | Option+P, Option+T, Option+O | partly | partly | The model picker; thinking and fast mode by command only in a chat. |

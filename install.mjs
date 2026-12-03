@@ -24,6 +24,8 @@
 // 5. Adds the routines timer: a launchd user agent (~/Library/LaunchAgents/<label>.plist, label
 //    dev.herdr-channels.tick unless --label says otherwise) that runs `channels tick` every minute and once when the
 //    Mac wakes. --no-timer leaves it out; it is macOS only.
+// 5b. Adds the session host (bin/host/): a launchd agent of its own (<label, without .tick>.host) that runs chats with
+//    no terminal, and the Agent SDK it needs (`npm ci` in this clone). --no-host (or --no-timer) leaves it out.
 // 6. Remote Control (off unless asked for): with --remote-control the command gets CHANNELS_REMOTE_CONTROL=1, and
 //    the chats and tasks `channels` starts also show at claude.ai/code. --no-remote-control turns it off again; an
 //    install with neither keeps what the command had, and a first install in a terminal asks. Claude Code's own
@@ -59,11 +61,11 @@ const MOD_MARK = '.herdr-channels.json';
 // What herdr writes into a mod folder itself: never copied, and left alone in an installed copy.
 const GENERATED = new Set(['gpui-kit.d.ts', 'jsconfig.json', MOD_MARK, 'config.js']);
 
-const usage = 'usage: node install.mjs [--app-home <dir>] [--bin <dir>] [--chat-mod <dir>] [--store <dir>] [--projects <dir>] [--by <who>] [--name <name>] [--label <label>] [--remote-control | --no-remote-control] [--cloud | --no-cloud] [--codex | --no-codex] [--no-timer] [--no-switch] [--dry-run]\n       node install.mjs --on <machine> --command <command> --local <name> --projects <dir> [--by <who>] [--name <name>] [--app-home <dir>] [--no-switch] [--dry-run]\n       node install.mjs --uninstall [--app-home <dir>] [--bin <dir>] [--chat-mod <dir>] [--label <label>]';
+const usage = 'usage: node install.mjs [--app-home <dir>] [--bin <dir>] [--chat-mod <dir>] [--store <dir>] [--projects <dir>] [--by <who>] [--name <name>] [--label <label>] [--remote-control | --no-remote-control] [--cloud | --no-cloud] [--codex | --no-codex] [--no-timer] [--no-host] [--no-switch] [--dry-run]\n       node install.mjs --on <machine> --command <command> --local <name> --projects <dir> [--by <who>] [--name <name>] [--app-home <dir>] [--no-switch] [--dry-run]\n       node install.mjs --uninstall [--app-home <dir>] [--bin <dir>] [--chat-mod <dir>] [--label <label>]';
 export const LABEL = 'dev.herdr-channels.tick';
 
 export function parse(argv, env = process.env, home = homedir()) {
-  const o = { appHome: env.HERDR_APP_HOME || join(home, '.config', 'herdr-app'), bin: join(home, '.local', 'bin'), chatMod: join(home, '.local', 'share', 'herdr-channels', 'chat-mod'), store: join(home, '.local', 'state', 'herdr-channels'), projects: join(home, 'projects'), by: 'user', switch: true, dryRun: false, timer: true, uninstall: false, label: LABEL, remote: null, cloud: null, codex: null, on: null, command: null, local: null, name: null };
+  const o = { appHome: env.HERDR_APP_HOME || join(home, '.config', 'herdr-app'), bin: join(home, '.local', 'bin'), chatMod: join(home, '.local', 'share', 'herdr-channels', 'chat-mod'), store: join(home, '.local', 'state', 'herdr-channels'), projects: join(home, 'projects'), by: 'user', switch: true, dryRun: false, timer: true, host: true, uninstall: false, label: LABEL, remote: null, cloud: null, codex: null, on: null, command: null, local: null, name: null };
   const valued = { '--app-home': 'appHome', '--bin': 'bin', '--chat-mod': 'chatMod', '--store': 'store', '--projects': 'projects', '--by': 'by', '--label': 'label', '--on': 'on', '--command': 'command', '--local': 'local', '--name': 'name' };
   const given = new Set();
   for (let i = 0; i < argv.length; i++) {
@@ -71,6 +73,7 @@ export function parse(argv, env = process.env, home = homedir()) {
     if (a === '--no-switch') o.switch = false;
     else if (a === '--dry-run') o.dryRun = true;
     else if (a === '--no-timer') o.timer = false;
+    else if (a === '--no-host') o.host = false;
     else if (a === '--uninstall') o.uninstall = true;
     else if (a === '--remote-control') o.remote = true;
     else if (a === '--no-remote-control') o.remote = false;
@@ -300,12 +303,93 @@ export function installTimer({ label, wrapper, store, home, platform = process.p
   return { plist, state: r.status === 0 ? `loaded as ${label}, every minute` : `written, but launchctl couldn't load it: ${`${r.stderr || r.stdout || ''}`.trim()}` };
 }
 
+// ---------- the session host ----------
+//
+// bin/host/main.mjs, kept running by a launchd agent of its own: it runs the chats that have no terminal. It is apart
+// from the timer and the web app, and an install or update never restarts it while a session is at work: its own code
+// changing is something it sees, and acts on once everything is idle.
+
+export const hostLabel = (label) => `${label.replace(/\.tick$/, '')}.host`;
+
+export function hostPlistText({ label, node, main, store, wrapper, home, path, log }) {
+  const words = [node, main, '--dir', store, '--sidekick', wrapper].map((w) => `<string>${xml(w)}</string>`).join('');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by herdr-channels' install.mjs: the session host, which runs chats with no terminal. \`node install.mjs --uninstall\` removes it. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${xml(label)}</string>
+  <key>ProgramArguments</key>
+  <array>${words}</array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>ExitTimeOut</key><integer>60</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>HOME</key><string>${xml(home)}</string><key>PATH</key><string>${xml(path)}</string></dict>
+  <key>StandardOutPath</key><string>${xml(log)}</string>
+  <key>StandardErrorPath</key><string>${xml(log)}</string>
+</dict>
+</plist>
+`;
+}
+
+// The one package the host needs (the Agent SDK), installed beside this code when it isn't there at the version
+// package.json names. Without its own copy of Claude Code: the host runs the one installed here.
+export function installSdk({ node, repo = REPO, path = process.env.PATH, run = spawnSync }) {
+  const read = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
+  const SDK = '@anthropic-ai/claude-agent-sdk';
+  const want = read(join(repo, 'package.json'))?.dependencies?.[SDK];
+  const have = () => read(join(repo, 'node_modules', ...SDK.split('/'), 'package.json'))?.version;
+  if (want && have() === want) return { ok: true };
+  const beside = join(dirname(node), 'npm');
+  const npm = existsSync(beside) ? beside : findProgram('npm', { env: { PATH: path } });
+  if (!npm) return { ok: false, why: 'npm wasn\'t found' };
+  const r = run(npm, ['ci', '--omit=optional', '--omit=dev', '--no-audit', '--no-fund'], { cwd: repo, encoding: 'utf8', timeout: 300_000, env: { ...process.env, PATH: `${dirname(node)}:${path ?? ''}` } });
+  if (r.status !== 0 || have() !== want) return { ok: false, why: `npm ci failed: ${`${r.stderr || r.stdout || r.error?.message || ''}`.trim().split('\n').slice(-3).join(' ').slice(0, 300)}` };
+  return { ok: true };
+}
+
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// Writes the host's agent and loads it. One that is loaded as it should be is left running; one whose agent has to
+// change is replaced only while nothing in it is at work.
+export function installHost({ label, node, store, wrapper, home, path, platform = process.platform, run = launchctl, sdk = installSdk, busy = hostBusy, wait = pause }) {
+  if (platform !== 'darwin') return { plist: null, state: 'not added: launchd is macOS only. Chats run in terminals here' };
+  const got = sdk({ node, path });
+  if (!got.ok) return { plist: null, state: `not added (${got.why}), so chats run in terminals. Install again to try once more` };
+  const name = hostLabel(label);
+  const plist = plistPath(home, name);
+  mkdirSync(dirname(plist), { recursive: true });
+  mkdirSync(join(store, 'host'), { recursive: true, mode: 0o700 });
+  const text = hostPlistText({ label: name, node, main: join(REPO, 'bin', 'host', 'main.mjs'), store, wrapper, home, path, log: join(store, 'host', 'host.log') });
+  let was = null;
+  try { was = readFileSync(plist, 'utf8'); } catch { /* none yet */ }
+  const target = `gui/${uid()}/${name}`;
+  const loaded = run(['print', target]).status === 0;
+  if (loaded && was === text) return { plist, state: `running as ${name}; it takes up new code once its sessions are idle` };
+  if (loaded && busy(wrapper)) return { plist, state: `left running as ${name}: a session is at work. Install again once it is idle to apply what changed` };
+  writeAtomic(plist, text);
+  if (loaded) run(['bootout', target]);
+  let r = run(['bootstrap', `gui/${uid()}`, plist]);
+  // launchd takes a moment to let go of one just booted out.
+  for (let i = 0; i < 20 && r.status !== 0 && loaded; i++) { wait(500); r = run(['bootstrap', `gui/${uid()}`, plist]); }
+  return { plist, state: r.status === 0 ? `running as ${name}` : `written, but launchctl couldn't load it: ${`${r.stderr || r.stdout || ''}`.trim()}` };
+}
+
+function hostBusy(wrapper) {
+  const r = spawnSync(wrapper, ['host', 'status', '--json'], { encoding: 'utf8', timeout: 20_000 });
+  try { return (JSON.parse(r.stdout).sessions ?? []).some((x) => x.state !== 'idle' || x.background?.length || (x.queue?.length && !x.failed)); } catch { return false; }
+}
+
 export function uninstall(o, { home = homedir(), platform = process.platform, run = launchctl, log = console.log } = {}) {
   const gone = [];
   if (platform === 'darwin') {
-    run(['bootout', `gui/${uid()}/${o.label}`]);
-    const plist = plistPath(home, o.label);
-    if (existsSync(plist)) {
+    for (const label of [hostLabel(o.label), o.label]) {
+      run(['bootout', `gui/${uid()}/${label}`]);
+      const plist = plistPath(home, label);
+      if (!existsSync(plist)) continue;
       if (!readFileSync(plist, 'utf8').includes("herdr-channels' install.mjs")) log(`${plist} isn't from this install; it's left alone.`);
       else { rmSync(plist, { force: true }); gone.push(plist); }
     }
@@ -378,9 +462,10 @@ export function install(o, { home = homedir(), env = process.env, log = console.
   writeAtomic(join(o.store, 'build.json'), `${JSON.stringify({ id, label: commitLabel(REPO) ?? id, version, at: new Date().toISOString() })}\n`);
   writeInstall(o.store, { repo: REPO, args: installArgs(o, name), at: new Date().toISOString() });
   const feed = installFeed({ claude: env.CHANNELS_CLAUDE || found.claude, store: o.store, wrapper, home });
+  const host = o.timer && o.host !== false ? installHost({ label: o.label, node, store: o.store, wrapper, home, path: `${path}:/usr/bin:/bin:/usr/sbin:/sbin`, platform, run }) : { plist: null, state: `not added (${o.timer ? '--no-host' : '--no-timer'}); chats run in terminals` };
   const refreshed = refreshChats(wrapper, { store: o.store });
   const web = restartOldWeb({ script, wrapper, store: o.store });
-  return { wrapper, modDir, layoutFile, name, update, config, found, selected, timer, feed, refreshed, web, build: id, version, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
+  return { wrapper, modDir, layoutFile, name, update, config, found, selected, timer, host, feed, refreshed, web, build: id, version, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
 }
 
 // 9. The channel feed (bin/feed.mjs): this repo's plugins/ copied into the store with the command's own path, known
@@ -410,7 +495,7 @@ export function installFeed({ claude, store, wrapper, home, run = spawnSync }) {
 // The options an update installs with again: this install's, with the name it got. Remote Control and cloud tasks
 // aren't in it: an install keeps what the command has.
 export function installArgs(o, name) {
-  return ['--app-home', o.appHome, '--bin', o.bin, '--chat-mod', o.chatMod, '--store', o.store, '--projects', o.projects, '--by', o.by, '--name', name, '--label', o.label, ...(o.timer ? [] : ['--no-timer'])];
+  return ['--app-home', o.appHome, '--bin', o.bin, '--chat-mod', o.chatMod, '--store', o.store, '--projects', o.projects, '--by', o.by, '--name', name, '--label', o.label, ...(o.timer ? [] : ['--no-timer']), ...(o.host === false ? ['--no-host'] : [])];
 }
 
 // The same for an install for a store on another machine.
@@ -576,6 +661,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`  cloud    ${r.cloud ? 'on: channels start --cloud runs tasks at claude.ai/code (--no-cloud turns it off)' : 'off (--cloud turns it on; see the README, "Cloud tasks")'}`);
     console.log(`  codex    ${r.codex ? `on: channels start --harness codex runs tasks on Codex${r.codexAt ? '' : ' (codex isn\'t installed yet)'} (--no-codex turns it off)` : `off (--codex turns it on${r.codexAt ? '' : ', once codex is installed'}; see the README, "Codex tasks")`}`);
     if (r.timer) console.log(`  timer    ${r.timer.plist ? `${r.timer.plist}: ` : ''}${r.timer.state}`);
+    if (r.host) console.log(`  host     ${r.host.plist ? `${r.host.plist}: ` : ''}${r.host.state}`);
     if (r.feed) console.log(`  feed     ${r.feed.state}`);
     if (r.refreshed) console.log(`  chats    ${r.refreshed.summary ?? `not refreshed: ${r.refreshed.error}. They restart on their own once the sidebar sees it.`}`);
     for (const w of r.web ?? []) console.log(`  web      http://localhost:${w.port} was running an older version and was started again on this one. It updates by itself from now on; channels web --stop stops it.`);

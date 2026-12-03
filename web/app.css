@@ -245,6 +245,8 @@ display:flex;height:100vh;min-height:600px;background:var(--bg);color:var(--tx);
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .sel-in{display:flex;align-items:center;gap:8px;justify-content:space-between;text-align:left}
 .help{font-size:12.5px;color:var(--mut)}
+.hostline{max-width:720px;margin:0 auto 8px;box-sizing:border-box;font-size:12.5px;color:var(--mut);padding:0 6px}
+.hostline.bad{color:var(--tx)}
 .tabs{width:180px;flex:none;border-right:1px solid var(--line);padding:14px 8px;display:flex;flex-direction:column;gap:2px;background:var(--panel)}
 .rule{display:flex;align-items:center;gap:10px;height:38px;padding:0 6px 0 12px;border:1px solid var(--line);border-radius:9px;font-size:14px;background:var(--bg)}
 .rule .by{font-size:11.5px;color:var(--mut);border:1px solid var(--line);border-radius:8px;padding:1px 7px;white-space:nowrap}

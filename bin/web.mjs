@@ -15,7 +15,7 @@
 // stops another site's page from reaching it through the browser) and listens on 127.0.0.1.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,7 @@ import { createThreads, readLines, THREADS } from './threads.mjs';
 import { createCatalog } from './catalog.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
+import { hostClient } from './host/client.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
@@ -205,6 +206,9 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 // The tools a session keeps its own list of things to do with: the list is drawn as a list, never as steps.
 const TODO_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
 const NOTE = /<task-notification>([\s\S]*?)<\/task-notification>/;
+const TASK_NOTICE = /^\[task notice\] ([\s\S]+)$/;
+const NOTICE_REF = /\(((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64})\)/;
+const FROM_CHANNELS = '[from channels, not the user]';
 // The tools a session ends something it left running with: no notice follows a stop it asked for itself.
 const STOP_TOOLS = new Set(['TaskStop', 'KillShell', 'KillBash']);
 // What Claude Code says, on resuming, of a command its earlier process took down with it.
@@ -364,6 +368,10 @@ export function threadReader({ detail = false, side = false } = {}) {
     if (sh) { shell = { t: 'shell', id, at, text: `!${sh[1].trim()}`, command: sh[1].trim(), out: null }; push(shell); return; }
     const so = SHELL_OUT.exec(raw);
     if (so) { if (shell) { shell.out = printed(so[1], so[2]); if (so[2].trim() && !so[1].trim()) shell.failed = true; shell = null; } return; }
+    // What channels itself said to a session the host runs: a task's notice, or that it was restarted mid-turn.
+    const notice = TASK_NOTICE.exec(raw);
+    if (notice) { working = true; push({ t: 'notice', id, at, task: NOTICE_REF.exec(notice[1])?.[1] ?? null, text: notice[1] }); return; }
+    if (raw.startsWith(FROM_CHANNELS)) { working = true; push({ t: 'info', id, at, text: raw.includes('background jobs') ? 'Restarted: what it had running in the background was stopped, and it was told so.' : 'Restarted while it was working: it was told to check what was done and carry on.' }); return; }
     if (ranFor(relayOf(raw)?.text ?? raw, id, at)) return;
     if (!raw || (!kind && raw.startsWith('<'))) return;
     // Stop leaves this line in the person's name: the turn is over, and they said nothing.
@@ -400,7 +408,8 @@ export function threadReader({ detail = false, side = false } = {}) {
       const a = r.attachment;
       const kind = a.origin?.kind;
       if (a.commandMode === 'task-notification') noted(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt), a.timestamp ?? r.timestamp);
-      if (a.commandMode === 'prompt' && !a.isMeta && (kind === 'human' || kind === 'channel')) said(clean(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt)), kind, r.uuid || `${items.length}`, a.timestamp ?? r.timestamp ?? null);
+      const words = typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt);
+      if (a.commandMode === 'prompt' && !a.isMeta && (kind === 'human' || kind === 'channel' || (!kind && (TASK_NOTICE.test(words) || words.startsWith(FROM_CHANNELS))))) said(clean(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt)), kind, r.uuid || `${items.length}`, a.timestamp ?? r.timestamp ?? null);
     }
     if ((r.type !== 'user' && r.type !== 'assistant') || (r.isSidechain && !side)) continue;
     if (typeof r.cwd === 'string' && r.cwd) cwd = r.cwd;
@@ -744,7 +753,7 @@ export function chatAnswer(record, data) {
 // `ask(cwd, wants)` asks a headless Claude Code started in `cwd` (bin/slash.mjs, askClaude); `chatCwd` is the folder
 // a chat runs in before it has said anything. `warm` keeps the list, and the open channels' chats, ready while no page
 // is open, so the first page to open waits for neither (what `channels web` runs with).
-export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, ask = null, chatCwd = null, warm = false }) {
+export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, ask = null, chatCwd = null, warm = false, host = null }) {
   const can = (f) => !features || features.includes(f);
   // What a session has (its commands and models), by the folder it runs in: asked once, kept a minute, and asked
   // again behind what is shown.
@@ -759,6 +768,56 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     }
     return had.answer ?? had.going;
   };
+  // The chats the session host runs (bin/host/), each as the host says it stands. `host` is its client; without one
+  // (a store with a command of its own) every chat is a terminal's.
+  const hosted = new Map(); // session id → the host's summary
+  const hostedIds = new Set(); // the chats the store says the host runs, whether or not the host answers
+  const partials = new Map(); // session id → the words being written now
+  let hostUp = false;
+  let stopWatch = null;
+  let listSoon = null;
+  async function hostNow() {
+    if (!host) return;
+    try {
+      const st = await host.status();
+      hosted.clear();
+      for (const h of st.sessions ?? []) hosted.set(h.id, h);
+      hostUp = true;
+    } catch { hosted.clear(); hostUp = false; }
+  }
+  // A turn under way, or about to be: the transcript of a session run this way doesn't record where a turn ends.
+  const workingOf = (h) => Boolean(h) && (h.state !== 'idle' || (!h.failed && !h.blocked && !h.draining && (h.queue ?? []).some((i) => i.from === 'person')));
+  const hostedView = (h) => (!h ? { down: true } : {
+    state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
+    notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
+  });
+  // A request of a hosted chat, as the page draws a chat's prompt.
+  const requestView = (r) => (r.kind === 'elicitation'
+    ? { id: r.id, kind: 'elicitation', tool: r.tool, at: r.asked_at, lines: [r.input.message || `${r.tool} asks for something.`], url: /^https?:\/\//i.test(r.input.url ?? '') ? r.input.url : null, questions: [] }
+    : promptView(r));
+  const hostChanged = (session) => {
+    if (session) look(session);
+    listSoon ??= setTimeout(() => { listSoon = null; if (clients.size) lookList(); }, 60);
+  };
+  const sayPartial = (session) => {
+    for (const c of clients) if (c.threads.has(session)) event(c.res, 'partial', { session, text: partials.get(session) ?? '' });
+  };
+  function hostEvent(e) {
+    if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) hosted.set(h.id, h); hostUp = true; for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
+    if (e.type === 'partial') {
+      if (e.text) { partials.set(e.id, e.text); sayPartial(e.id); return; }
+      partials.delete(e.id);
+      // Written to the transcript: the page gets that first, so the words never blink out.
+      look(e.id).then(() => sayPartial(e.id));
+      return;
+    }
+    if (e.type === 'session') {
+      const h = e.session;
+      if (h.gone) hosted.delete(h.id); else hosted.set(h.id, h);
+      hostChanged(h.id);
+    }
+  }
+
   // The session the page speaks of: a channel's chat, or a task, with the folder it runs in and how a command
   // reaches it: 'terminal' (typed into its own terminal), or 'none'.
   async function sessionOf({ channel, ref }) {
@@ -776,7 +835,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     if (!c) throw new Error('That channel is gone.');
     const cwd = (c.chat?.session_id ? (await conv(c.chat.session_id)).th?.facts().cwd : null) ?? chatCwd ?? home;
     const codex = (c.chat?.harness ?? 'claude') !== 'claude';
-    return { channel: c, cwd: cwd && existsSync(cwd) ? cwd : null, how: codex ? 'none' : 'terminal', why: codex ? 'This chat doesn’t run on Claude Code: it has no slash commands here.' : null };
+    // A chat the host runs takes commands as messages: to the page it is the same as one typed into.
+    return { channel: c, hosted: Boolean(host) && c.chat?.runs_on === 'host', cwd: cwd && existsSync(cwd) ? cwd : null, how: codex ? 'none' : 'terminal', why: codex ? 'This chat doesn’t run on Claude Code: it has no slash commands here.' : null };
   }
   // A task with no terminal of its own takes its skills as words through its channel, and none of Claude Code's own
   // commands: those are only run by typing them.
@@ -1022,12 +1082,22 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     let held = [];
     try { held = promptDir ? P.pendingPrompts(promptDir) : []; } catch { /* none readable: the list alone */ }
     const data = JSON.parse(text);
+    hostedIds.clear();
+    for (const c of data.channels ?? []) if (host && c.chat?.runs_on === 'host') hostedIds.add(c.chat.session_id);
+    if (hostedIds.size) await hostNow();
     const stuck = stuckNow(data, held);
-    if (!held.length && !features && !Object.keys(stuck).length) return text;
+    if (!held.length && !features && !Object.keys(stuck).length && !hostedIds.size) return text;
     if (Object.keys(stuck).length) data.stuck = stuck;
     if (held.length) {
       const chats = new Set((data.channels ?? []).map((c) => c.chat?.session_id).filter(Boolean));
       data.chat_prompts = Object.fromEntries(held.filter((p) => chats.has(p.session_id)).map((p) => [p.session_id, promptView(p)]));
+    }
+    if (hostedIds.size) {
+      data.hosted = Object.fromEntries([...hostedIds].map((id) => [id, hostedView(hosted.get(id))]));
+      for (const id of hostedIds) {
+        const first = hosted.get(id)?.requests?.[0];
+        if (first) data.chat_prompts = { ...data.chat_prompts, [id]: requestView(first) };
+      }
     }
     // A store with a command of its own: what that command can do, and whether tasks on its other machines read here.
     if (features) { data.web = { features, far: Boolean(far?.reads) }; index(data); }
@@ -1036,7 +1106,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   const waitingSince = new Map();
   function stuckNow(data, held) {
     if (!home || !existsSync(join(home, '.claude', 'sessions'))) return {};
-    const ids = (data.channels ?? []).flatMap((c) => [c.chat?.session_id, ...(c.tasks ?? []).filter((t) => !t.dismissed && (!data.machine || t.machine === data.machine)).map((t) => t.session_id)]).filter(Boolean);
+    const ids = (data.channels ?? []).flatMap((c) => [hostedIds.has(c.chat?.session_id) ? null : c.chat?.session_id, ...(c.tasks ?? []).filter((t) => !t.dismissed && (!data.machine || t.machine === data.machine)).map((t) => t.session_id)]).filter(Boolean);
     try { return stuckOf([...new Set(ids)], readLive(home), held, waitingSince); } catch { return {}; }
   }
   // The list as it is now: read again, kept, and told to every open page when it changed (`all`: or not).
@@ -1072,6 +1142,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (!file) { await far.sync(away.ref); file = far.have(away.ref); } else if (far.due(away.ref)) far.sync(away.ref).then(() => look(session));
     } else file = localFile(session);
     const where = { away: away?.machine ?? null, unreached: Boolean(away && far.troubleOf(away.ref)), catching: Boolean(away && !far.troubleOf(away.ref) && !far.synced(away.ref)) };
+    // The host knows whether a turn is under way; it goes with where the session runs, over what the transcript says.
+    if (hostedIds.has(session) || hosted.has(session)) where.working = workingOf(hosted.get(session));
     if (!file) return { session, away, where, th: null, file: null };
     const th = threads.get(file);
     await th.refresh();
@@ -1079,7 +1151,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     return { session, away, where, th, file };
   }
   // What the transcript says of the session beside its items, with what has ended since settled.
-  const factsOf = (cv) => { const f = cv.th.facts(); if (!cv.away) settleJobs(f.jobs, runOf(home, cv.session)); return f; };
+  const factsOf = (cv) => { const f = cv.th.facts(); if (!cv.away) settleJobs(f.jobs, runOf(home, cv.session)); return cv.where.working === undefined ? f : { ...f, working: cv.where.working }; };
   const NONE = { missing: true, epoch: 'none', v: 0, items: [], working: false, title: '', model: null, more: false };
   // A conversation as a page is given it: a run of its items (bin/threads.mjs `view`) and the facts beside them.
   const wire = (cv, range = {}) => (cv.th ? { session: cv.session, ...cv.th.view({ limit: WEB.window, ...range }), ...factsOf(cv), ...cv.where } : { session: cv.session, ...NONE, ...cv.where });
@@ -1098,16 +1170,17 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       return;
     }
     // A page that says what it holds hasn't said where it took the conversation to run: only a task elsewhere is told.
-    if (d.v === at.v && (at.where === where || (at.where === null && !cv.away))) { at.where = where; return; }
+    if (d.v === at.v && (at.where === where || (at.where === null && !cv.away && cv.where.working === undefined))) { at.where = where; return; }
     c.threads.set(cv.session, { epoch, v: d.v, where });
     event(c.res, 'thread', { session: cv.session, epoch, v: d.v, since: at.v, items: d.items, added: d.added, gone: d.gone, ...(d.facts ? factsOf(cv) : {}), ...cv.where });
   }
   // Looks at a conversation again, for the pages that show it. One look at a time for each.
   const looks = new Map();
+  const again = new Set(); // asked for while one was being taken: it may have missed what was asked about
   function look(session) {
-    if (looks.has(session)) return looks.get(session);
+    if (looks.has(session)) { again.add(session); return looks.get(session).then(() => looks.get(session)); }
     if (![...clients].some((c) => c.threads.has(session))) return Promise.resolve();
-    const p = conv(session).then((cv) => { for (const c of clients) tell(c, cv); }).catch((err) => log(`thread ${session}: ${err.message}`)).finally(() => looks.delete(session));
+    const p = conv(session).then((cv) => { for (const c of clients) tell(c, cv); }).catch((err) => log(`thread ${session}: ${err.message}`)).finally(() => { looks.delete(session); if (again.delete(session)) look(session); });
     looks.set(session, p);
     return p;
   }
@@ -1120,6 +1193,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   let releaseTimer = null;
   function timers() {
     if (closed) return;
+    if (host && !stopWatch && (clients.size || warm)) stopWatch = host.watch(hostEvent, { up: (is) => { if (hostUp === is) return; hostUp = is; if (!is) hosted.clear(); for (const id of hostedIds) hostChanged(id); hostChanged(); } });
     if (clients.size && !releaseTimer) { releaseTimer = setInterval(lookRelease, WEB.updateMs); releaseTimer.unref?.(); lookRelease(); }
     if (!clients.size && releaseTimer) { clearInterval(releaseTimer); releaseTimer = null; }
     if (!listTimer && (clients.size || warm)) { listTimer = setInterval(() => { if (clients.size || Date.now() - listAt >= WEB.idleMs) lookList(); }, WEB.listMs); listTimer.unref?.(); }
@@ -1151,6 +1225,74 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       await new Promise((done) => setTimeout(done, ms));
     }
     return false;
+  }
+
+  // A chat the session host runs, or is about to: what the page asks of it. Answers { code, body } when that is all
+  // there is to do, { note } when the message is to be typed into its terminal after all (and why), else null (a
+  // chat in a terminal).
+  async function byHost(path, channel, data, sl) {
+    if (!host) return null;
+    const c = (JSON.parse(await known()).channels ?? []).find((x) => x.name === channel);
+    if (!c || (c.harness?.chat ?? c.chat?.harness ?? 'claude') !== 'claude') return null;
+    const mine = c.chat?.runs_on === 'host';
+    const done = (body, code = 200) => ({ code, body });
+    await hostNow();
+    // Opening a channel starts nothing and moves nothing.
+    if (path === 'chat-open') return mine || hostUp ? done({ ok: true, started: false }) : null;
+    if (path === 'chat-unstick') return mine ? done({ ok: true }) : null;
+    if (path === 'chat-stop') {
+      if (!mine) return null;
+      try { await host.interrupt(c.chat.session_id); } catch (err) { return done({ error: err.message }, 502); }
+      lookList({ all: true });
+      return done({ ok: true });
+    }
+    let session = mine ? c.chat.session_id : null;
+    let moved = false;
+    // A chat the host doesn't know (the list is a moment old, or it was given back since) is asked about again.
+    if (!mine || !hosted.has(session)) {
+      const r = await run(['host', 'move', channel, '--json']);
+      let how = null;
+      try { how = JSON.parse(r.out.trim().split('\n').pop()); } catch { /* below */ }
+      if (!how) return done({ error: oneLine(r.err || r.out || 'The chat couldn’t be reached.', 300) }, 502);
+      if (!how.hosted) return how.stays ? done({ error: how.why }, 502) : { note: how.why };
+      session = how.session_id;
+      moved = !mine && Boolean(how.moved);
+      listAt = 0;
+      await fresh();
+      await hostNow();
+    }
+    let text = words(data.text);
+    if (/^!\s*\S/.test(text.trimStart())) {
+      // A shell command: run in the chat's folder, and the chat is handed it with what it printed.
+      const command = text.trimStart().replace(/^!\s*/, '');
+      const { cwd } = await sessionOf({ channel });
+      if (!cwd) return done({ error: 'The chat’s folder isn’t there, so the command wasn’t run.' }, 422);
+      text = shellWords(command, await sh(command, cwd));
+    } else if (sl) text = text.trim();
+    try { await host.send(session, { uuid: randomUUID(), text, from: 'person' }); } catch (err) { return done({ error: err.message }, 502); }
+    hostChanged(session);
+    lookList();
+    return done({ ok: true, hosted: true, ...(moved ? { note: 'This chat runs without a terminal now.' } : {}) });
+  }
+  // The page's answer to what a hosted chat asks, or null when no such request is the host's.
+  async function answerHosted(data) {
+    if (!host) return null;
+    await hostNow();
+    for (const h of hosted.values()) {
+      const record = (h.requests ?? []).find((r) => r.id === data.id);
+      if (!record) continue;
+      let result;
+      if (record.kind === 'elicitation') result = { action: data.decision === 'allow' ? 'accept' : 'decline' };
+      else {
+        result = P.decisionFor(record, chatAnswer(record, data));
+        if (!result) return { code: 422, body: { error: 'Answer each of its questions.' } };
+        if (result.behavior === 'allow' && !result.updatedInput) result = { ...result, updatedInput: record.input };
+      }
+      try { await host.answer(h.id, record.id, result); } catch (err) { return { code: 409, body: { error: err.message } }; }
+      lookList({ all: true });
+      return { code: 200, body: { ok: true } };
+    }
+    return null;
   }
 
   async function body(req) {
@@ -1274,6 +1416,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       req.on('close', () => { clearInterval(ping); clients.delete(c); timers(); });
       timers();
       event(res, 'hello', hello());
+      for (const [session, text] of partials) if (c.threads.has(session)) event(res, 'partial', { session, text });
       if (listText && c.state !== listHash) { c.state = listHash; event(res, 'state', JSON.parse(listText)); }
       // A page has just opened: the list is read now, not at the next round.
       if (!listText || Date.now() - listAt > 500) lookList();
@@ -1325,6 +1468,10 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const models = s.cwd ? modelList(await Promise.resolve(whatIn(s.cwd)).catch(() => null)) : [];
       const m = models.find((x) => x.name === data.model);
       if (!m) return send(res, 422, { error: 'That isn’t a model this session offers.' });
+      if (s.hosted) {
+        try { await host.model(s.channel.chat.session_id, m.value); } catch (err) { return send(res, 502, { error: err.message }); }
+        return send(res, 200, { ok: true });
+      }
       const address = s.task ? await taskAddress(s.ref) : (await chatOf(s.channel.name)).address;
       if (!address) return send(res, 422, { error: 'The session has no terminal to switch it in.' });
       const r = await pickModel(hc, address, m.name);
@@ -1336,6 +1483,9 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       // A slash command: checked against what the chat has, then typed and seen through.
       const sl = text && !data.files?.length ? slashOf(text) : null;
       if (sl) { const ok = await slashCheck(await sessionOf({ channel }), sl); if (ok.error) return send(res, 422, { error: ok.error }); }
+      const own = await byHost(path, channel, data, sl);
+      if (own?.code) return send(res, own.code, own.body);
+      const note = own?.note ? { note: `${own.note} Your message went to its terminal.` } : {};
       const chat = await chatOf(channel);
       if (path === 'chat-open') return send(res, 200, { ok: true, started: Boolean(chat.started) });
       // Nothing was running, so there is nothing to stop (asking for the chat has started it, ready for next time).
@@ -1362,7 +1512,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       }
       if (r.code !== 0) return send(res, r.plain ? 422 : 502, { error: oneLine(r.err || r.out || 'The chat didn\'t take it.', 300) });
       lookList();
-      return send(res, 200, { ok: true, started: Boolean(chat.started) });
+      return send(res, 200, { ok: true, started: Boolean(chat.started), ...note });
     }
     if (path === 'task-send' && /^!\s*\S/.test(`${data.text ?? ''}`.trimStart())) {
       // A shell command is typed into the task's own terminal, where Claude Code runs it: a channel can't carry one.
@@ -1411,6 +1561,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 502, { error: oneLine(r.err || r.out || 'The task didn\'t stop.', 300) });
     }
     if (path === 'chat-answer') {
+      const own = await answerHosted(data);
+      if (own) return send(res, own.code, own.body);
       if (!promptDir) return send(res, 404, { error: 'Not something this page can do.' });
       const record = P.pendingPrompts(promptDir).find((p) => p.id === data.id && SESSION.test(p.session_id));
       if (!record) return send(res, 409, { error: 'That was already answered.' });
@@ -1528,7 +1680,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     }
   });
   app.on('listening', () => { if (warm) { timers(); warmUp(); } });
-  app.once('close', () => { closed = true; clearInterval(codeTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); });
+  app.once('close', () => { closed = true; stopWatch?.(); clearTimeout(listSoon); clearInterval(codeTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); });
   app.lookCode = lookCode; // one look, as the timer takes (tests)
   return app;
 }
@@ -1545,7 +1697,7 @@ export async function web({ dir = null, run, hc, home, port = WEB.port, open = f
   const running = { version: cloneVersion(CODE) ?? version, ...codeOf() };
   let restart = null;
   const asked = new Promise((done) => { restart = () => done(RESTART); });
-  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, warm: true, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir) });
+  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, warm: true, host: !features && dir ? hostClient(dir) : null, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir) });
   await new Promise((done, fail) => { app.once('error', fail); app.listen(port, listen, done); });
   const at = `http://${listen === '127.0.0.1' ? 'localhost' : listen}:${port}`;
   const v = running.version ? ` ${running.version}` : '';
