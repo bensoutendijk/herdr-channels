@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.25.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.24.2...v2.25.0) (2026-12-03)
+
+### Features
+
+* The web app shows the pictures a session makes or reads, notifies you when it needs you, and takes several choices in a task's question ([#120](https://github.com/bensoutendijk/herdr-channels/issues/120)) ([73af396](https://github.com/bensoutendijk/herdr-channels/commit/73af3968f9bd22103c7a390eb1103c2c6c5a0d67))
+
 ## [2.24.2](https://github.com/bensoutendijk/herdr-channels/compare/v2.24.1...v2.24.2) (2026-12-03)
 
 ### Performance Improvements
