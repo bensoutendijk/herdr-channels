@@ -273,7 +273,8 @@ unauthenticated and with nothing in it about the Mac or its user. Each ask carri
 ETag, so while nothing is new GitHub answers "not modified" with no body. (The REST API would count
 every ask, even an unchanged one, against the 60 an hour GitHub allows an IP without an account.)
 
-Updates happen on their own. A new release is installed as soon as the mod sees it, and the chats
+Updates happen on their own. A new release is installed as soon as the mod sees it (or
+[the web app](#the-web-app), while a page of it is open, which then moves to it by itself), and the chats
 restart on it as soon as each one is free. What is going on is said in Herdr's own toasts, at the
 bottom right of the window. None of them stays: each goes by itself within seconds, so none sits
 over the chat, and a click on any of them closes it at once.
@@ -818,7 +819,10 @@ channels web --port 5000
   the whole list), each helper it started (what it is doing now, how long it has run, and its steps
   when opened), each command left running (its latest line, and its output when opened) and each
   workflow (its phases and the helpers in each). They stay after the turn ends, under "Still
-  working in the background", until each one finishes. Afterwards a helper's step in the folded
+  working in the background", until each one finishes. One drops off as soon as it has ended,
+  however that happened: it finished, the session stopped it, or the session was restarted or its
+  process went away and took it along (nothing a session leaves running outlives its process).
+  One that has run for more than a day counts in days ("2d 4h"). Afterwards a helper's step in the folded
   line opens onto what it did and what it reported.
 
   <img src="docs/web-background-work.png" width="720" alt="The #storefront chat after its turn has ended. Above the message box a strip headed Still working in the background has three rows, each with a turning ring and how long it has run: the helper Hoodie pages, opened to show its three steps so far; the helper Tee pages; and the command Check the product pages, whose latest line says checked page 7 of 12.">
@@ -862,6 +866,14 @@ channels web --port 5000
   uses claude.ai's own data or connectors, and a page whose file was gone before the app saw it.
   Pages of tasks on another machine are shown when the app runs [on a server](#the-web-app-on-a-server)
   whose command can fetch them.
+
+  Publishing is Claude Code's Artifact tool, and an account may not have it: an organization can
+  turn artifacts off for its members, Claude Code's `enableArtifact` setting can, and a session
+  that runs through Bedrock, Vertex or Foundry has none. The app then says so where the pages would
+  be, with the reason, instead of showing nothing: in the conversation when a publish is refused,
+  and in Pages. Nothing in the app can turn them on; an admin of the organization can.
+
+  <img src="docs/web-artifact-off.png" width="720" alt="The #storefront chat in the web app. First a page published earlier, Where checkout loses people, as a card. Then, under a message asking to publish a page too and a line Wrote a file, a card with a dashed outline says This page wasn't published: Your organization has turned artifacts off for this Claude account. An admin of the organization can turn them on in its Claude settings. Below it the chat says it couldn't publish the page. At the foot of the channel list: studio, this computer, and the version the app runs, Channels 2.23.1.">
 - **When it can't reach the computer.** If `channels web` stops or the computer sleeps, a bar under
   the channel's name says so and the page keeps trying; it clears by itself when the server is back.
   A message sent meanwhile isn't lost: it stays in the box, with a line saying nothing was sent.
@@ -886,6 +898,27 @@ To keep it as an app of its own, use your browser's install button (in Chrome, t
 of the address bar, or ⋮ → Cast, save and share → Install page as app): Channels then opens in its own
 window with its own Dock icon. `channels web` still has to be running.
 
+**It keeps itself up to date.** A new release installs by itself (the app looks for one every
+minute while a page is open, as the Herdr sidebar does), and the app moves to it by itself: the
+server starts again on the new version at the same address, and each open page loads itself again
+a moment later. Nothing is run or restarted by hand. What you are typing stays: a page waits until
+you have stopped typing for a few seconds and nothing is half done (a dialog, a file on its way, a
+message not yet in the conversation), and the words in a message box are back after the load with
+the cursor where it was. Chats and tasks are not touched by this: they restart on a new version by
+their own rules, each when it is free ([Updating](#updating)).
+
+The version the app is running is at the foot of the channel list (`Channels 2.23.0`; hover for
+since when), and `http://localhost:4780/api/version` answers the same. While an update is on its
+way in, the line says so.
+
+`channels web` is two processes for this: the command you started, which only keeps the server
+running, and the server, which ends when an update has put newer code under it and is started
+again. ctrl+c stops both. A web app that was started by a version before 2.23.0 can't do this, so
+the update that brings 2.23.0 or later stops it and starts it again once, with the options it had;
+it then no longer belongs to the terminal it was started in (`channels web --stop` stops it, and
+what it prints goes to `web.log` in the store). A page that was open across that one update needs
+one reload by hand.
+
 How it works: `channels web` is a small server that only this computer can reach (it listens on
 `127.0.0.1`, and refuses a request made under another host name or from another site's page). It
 runs the same `channels` commands the Herdr layout runs, and reads each session's transcript for the
@@ -893,8 +926,8 @@ conversation. A message to the chat is typed into the chat's terminal, which run
 (`channels chat <channel> --bg`), so the chat is the same session whether you look at it here or in
 Herdr. The page updates as things change, without a reload.
 
-Not in it yet: routines, notification rules, and harness and
-update controls. Use the Herdr layout or the command for those.
+Not in it yet: routines, notification rules, and harness
+controls. Use the Herdr layout or the command for those.
 
 ### The web app on a server
 
@@ -1401,6 +1434,7 @@ channels routine help
 channels refresh [--auto] [--all] [--json]
 channels update [--check] [--bg] [--json]
 channels web [--port <n>] [--open]
+channels web --stop
 channels tick
 ```
 

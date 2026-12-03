@@ -10,7 +10,7 @@
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { ic, st } from './icons.js';
-import { age, blockHtml, blocksOf, dayLine, esc, linker, promptOptions, quoted, quoteOf } from './text.js';
+import { age, blockHtml, blocksOf, dayLine, esc, linker, promptOptions, quoted, quoteOf, running } from './text.js';
 import { joinWords, listen, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -20,7 +20,7 @@ const S = {
   threads: new Map(), // session id → { items, working, model, … }
   reads: new Map(), // task ref → { key, summary } (`channels read`, for a held prompt's options)
   route: { channel: null, pane: null, task: null, m: null, art: null, pages: false, inn: null },
-  pg: { list: [], loaded: false, q: '', sel: null, keys: false, seen: null, cards: new Map() }, // Pages: every channel's, what is typed to find one, the one the arrows are on
+  pg: { list: [], loaded: false, off: null, q: '', sel: null, keys: false, seen: null, cards: new Map() }, // Pages: every channel's, what is typed to find one, the one the arrows are on
   arts: { channel: null, list: [] }, // the pages published in the channel shown
   artSeen: new Set(), // publishes already seen, so one that arrives while you watch can open by itself
   open: new Set(), // folded steps opened
@@ -32,6 +32,9 @@ const S = {
   mpick: null, // the model picker: { box, busy, error }
   picks: new Map(), // task ref → { step, answers: [] } in a question form
   trouble: null,
+  ver: null, // what the server runs: { version, build, page, since }
+  grace: 0, // until when a server that said it is starting again isn't "not answering"
+  typedAt: 0, // when a key was last pressed
   starting: new Set(), // channels whose chat is being started
   resolvedOpen: false,
   overlay: null, // { kind: 'new-channel' | 'channel-menu' | 'task-menu', … }
@@ -175,15 +178,58 @@ function connect() {
   });
   src.addEventListener('thread', (e) => { const t = JSON.parse(e.data); S.threads.set(t.session, t); settlePending(); sawArts(t, true); render(); });
   src.addEventListener('trouble', (e) => trouble(JSON.parse(e.data).text));
+  src.addEventListener('hello', (e) => { S.ver = JSON.parse(e.data); freshen(); render(); });
+  // The server is starting again on a new version: it answers again in a moment, which isn't "not answering".
+  src.addEventListener('restarting', () => {
+    S.grace = Date.now() + RESTART_MS;
+    setTimeout(() => { if (S.source?.readyState !== EventSource.OPEN && !S.offline) { S.offline = true; render(); } }, RESTART_MS + 100);
+  });
   src.onopen = () => { if (S.source === src && S.offline) { S.offline = false; render(); } };
   src.onerror = () => {
     if (S.source !== src) return;
-    if (!S.offline) { S.offline = true; render(); }
+    if (!S.offline && Date.now() > S.grace) { S.offline = true; render(); }
     // The browser tries again by itself unless it gave up: then this does.
     if (src.readyState === EventSource.CLOSED) { S.source = null; S.sourceKey = ''; setTimeout(connect, 3000); }
   };
 }
 const routeKey = () => `${current()?.id ?? ''}|${S.route.task && taskByRef(S.route.task) ? S.route.task : ''}`;
+
+// ---------- moving to a new version ----------
+// An update installs by itself, and the server starts again on it by itself. The page then holds code older than
+// the server's (the server says which code it serves; this page carries the id of the code it was drawn from), so it
+// loads itself again: at a moment when nothing would be lost. What is typed in a message box is kept as that box's
+// draft and is back, with the cursor where it was, after the load; anything else half done (a dialog, a menu, a file
+// on its way, a question half answered, a message not yet in the conversation) makes it wait, as does typing.
+const RESTART_MS = 15_000;
+const PAGE = document.querySelector('meta[name="channels-page"]')?.content ?? null;
+const RESUME = 'channels:resume';
+const stale = () => Boolean(PAGE && S.ver?.page && S.ver.page !== PAGE);
+function quiet() {
+  if (S.overlay || S.layer || S.lightbox || S.menu || S.voice || S.picks.size) return false;
+  if ([...S.atts.values()].some((l) => l.length) || S.reply.size || [...S.pending.values()].some((l) => l.length)) return false;
+  const el = document.activeElement;
+  if (el?.matches?.('input, textarea, [contenteditable]') && !el.matches('#say, #tsay') && el.value) return false;
+  return document.hidden || Date.now() - S.typedAt > 3000;
+}
+function freshen() {
+  if (!stale()) return;
+  clearTimeout(freshen.timer);
+  if (!quiet()) { freshen.timer = setTimeout(freshen, 1000); return; }
+  const el = document.activeElement;
+  for (const box of ['say', 'tsay']) saveDraft(box);
+  try { sessionStorage.setItem(RESUME, JSON.stringify({ at: Date.now(), box: el?.matches?.('#say, #tsay') ? el.id : null, from: el?.selectionStart ?? null, to: el?.selectionEnd ?? null })); } catch { /* the draft is kept all the same */ }
+  location.reload();
+}
+// After such a load: the cursor back where it was, once the box has its draft again.
+function resume() {
+  let r = null;
+  try { r = JSON.parse(sessionStorage.getItem(RESUME)); sessionStorage.removeItem(RESUME); } catch { /* none */ }
+  if (!r?.box || Date.now() - r.at > 60_000) return;
+  const el = $(`#${r.box}`);
+  if (!el || el.closest('[hidden]')) return;
+  el.focus();
+  if (r.from != null) el.setSelectionRange(Math.min(r.from, el.value.length), Math.min(r.to ?? r.from, el.value.length));
+}
 // What a held question offers comes from `channels read`: asked for once for each thing a task says.
 async function look() {
   for (const t of everyTask()) {
@@ -237,6 +283,7 @@ async function loadArts() {
   if (!c) return;
   const d = await fetch(`/api/artifacts?channel=${encodeURIComponent(c.name)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (d && current()?.name === d.channel) { S.arts = { channel: d.channel, list: d.artifacts ?? [] }; render(); }
+  if (d && (d.off?.text ?? null) !== (S.pg.off?.text ?? null)) { S.pg.off = d.off ?? null; render(); }
 }
 // What a conversation has published. A page published while you watch the chat opens beside it by itself, when
 // nothing else is open there; the channel's list is read again for anything new.
@@ -276,7 +323,8 @@ async function loadPages() {
   if (!d) return;
   const list = d.artifacts ?? [];
   if (!S.pg.seen) { S.pg.seen = seenMap(); if (!S.pg.seen) { S.pg.seen = {}; for (const a of list) S.pg.seen[a.art] = seenKey(a); try { localStorage.setItem(SEEN, JSON.stringify(S.pg.seen)); } catch { /* off */ } } }
-  const same = S.pg.loaded && JSON.stringify(list) === JSON.stringify(S.pg.list);
+  const same = S.pg.loaded && JSON.stringify(list) === JSON.stringify(S.pg.list) && (d.off?.text ?? null) === (S.pg.off?.text ?? null);
+  S.pg.off = d.off ?? null;
   S.pg.list = list;
   S.pg.loaded = true;
   if (!same) render();
@@ -364,9 +412,13 @@ function drawPages() {
   none.hidden = shown.size > 0 || !S.pg.loaded;
   if (!none.hidden) {
     const q = S.pg.q.trim();
-    put('pg-none', !S.pg.list.length ? `<div class="hero">${ic('pages', 30)}<h1>No pages yet</h1><p>When a chat or a task publishes a page (a report, a dashboard, a small tool), it shows up here. Ask one for a page to try it.</p></div>` : `<div class="hero"><p>${q ? `No page called “${esc(q)}”${S.route.inn ? ` in #${esc(S.route.inn)}` : ''}.` : `Nothing published in #${esc(S.route.inn ?? '')} yet.`}</p></div>`);
+    put('pg-none', !S.pg.list.length ? (S.pg.off ? `<div class="hero">${ic('pages', 30)}<h1>Pages are off here</h1><p>${esc(S.pg.off.text)}</p><p>Until then a chat or a task can still write a page as a file; it just can’t publish it, so nothing shows here.</p></div>` : `<div class="hero">${ic('pages', 30)}<h1>No pages yet</h1><p>When a chat or a task publishes a page (a report, a dashboard, a small tool), it shows up here. Ask one for a page to try it.</p></div>`) : `<div class="hero"><p>${q ? `No page called “${esc(q)}”${S.route.inn ? ` in #${esc(S.route.inn)}` : ''}.` : `Nothing published in #${esc(S.route.inn ?? '')} yet.`}</p></div>`);
   }
   bd.hidden = shown.size === 0;
+  // Pages from before artifacts were turned off stay; a line above them says no new one can come.
+  const off = $('#pg-off');
+  off.hidden = !S.pg.off || !S.pg.list.length;
+  if (!off.hidden) put('pg-off', `${ic('warn', 14)}<span>No new pages can be published: ${esc(S.pg.off.text)}</span>`);
   bd.classList.toggle('few', shown.size <= PG_FEW);
   // Which channels have pages, to narrow to one. Not worth a row for a single channel.
   const by = new Map();
@@ -553,6 +605,9 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       if (t) out.push(labelFor({ ...t, channel: t.channel }));
     } else if (it.t === 'artifact') {
       out.push(artCard(it, task));
+    } else if (it.t === 'artifact-off') {
+      // A page that couldn't be published because artifacts aren't allowed here: said where its card would be.
+      out.push(`<div class="acard flat off" id="m-${esc(it.id)}" role="status"><span class="ameta"><span class="ai">${ic('file', 16)}</span><span class="tt"><b>This page wasn’t published</b><small>${esc(it.text)}</small></span></span></div>`);
     } else if (it.t === 'shell') {
       // A command the person ran in the session's shell: the line, then what it printed.
       const running = it.out == null && idx === items.length - 1;
@@ -605,14 +660,18 @@ function sideHtml() {
     const draft = c.name !== sel && localStorage.getItem(`draft:${c.id}`);
     return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}" title="${esc(c.everything ? 'Everything' : c.name)}" aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
   };
-  const v = S.data?.updates?.build?.version;
+  // The version the server runs (not the one installed: they differ for a moment while an update lands).
+  const v = S.ver?.version ?? (S.ver ? null : S.data?.updates?.build?.version);
+  const to = S.data?.updates?.release?.update?.state === 'running' ? S.data.updates.release.update.to ?? S.data.updates.release.latest : null;
+  const vs = (x) => `${x}`.split('+')[0];
+  const moving = to && vs(to) !== vs(v ?? '') ? `updating to ${vs(to)}…` : stale() ? 'updating…' : '';
   const fresh = S.pg.list.filter(isNew).length;
   return `<div class="side-top"><span class="brand">Channels</span></div>
 <div class="nav">${ev ? row(ev) : ''}<a class="row${S.route.pages ? ' sel' : ''}" href="/pages" data-nav title="Pages" aria-label="Pages${fresh ? `, ${fresh} new` : ''}"><span class="chi">${ic('pages', 16)}</span><span class="nm">Pages</span>${fresh ? '<span class="nd"></span>' : ''}</a></div>
 <div class="sect">Channels</div>
 <div class="nav grow">${openChannels().map(row).join('')}
 <button class="row" data-act="new-channel" title="New channel" aria-label="New channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
-<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : HERE ? 'this computer' : 'connected'}</span></div>${v ? `<div class="mach" style="margin-top:4px"><span>v${esc(`${v}`.split('+')[0])}</span></div>` : ''}</div>`;
+<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : HERE ? 'this computer' : 'connected'}</span></div>${v || moving ? `<div class="mach ver" style="margin-top:4px" title="${esc(`Channels ${v ?? ''}${S.ver?.since ? `, running since ${new Date(S.ver.since).toLocaleString()}` : ''}. New versions install by themselves.`)}"><span>${v ? `Channels ${esc(vs(v))}` : 'Channels'}</span><span class="sp"></span>${moving ? `<span>${esc(moving)}</span>` : ''}</div>` : ''}</div>`;
 }
 
 function archivedHtml() {
@@ -909,6 +968,7 @@ function routed() {
   if (moved) S.mDone = null;
   render();
   if (moved && !S.route.m) { const f = $('#feed'); f.scrollTop = f.scrollHeight; }
+  if (S.data && !resume.done) { resume.done = true; resume(); }
 }
 
 // A message box is as tall as its words, up to a point. A conversation read at its end stays at its end.
@@ -1219,10 +1279,7 @@ function startVoice(box, held = false) {
 }
 
 // ---------- beside the turn: the session's to-do list, its helpers, commands left running, workflows ----------
-const elapsed = (at) => {
-  const s = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 1000));
-  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
-};
+const elapsed = (at) => running(at);
 // What a conversation has running now: the jobs its transcript started, less those seen to have ended since.
 function runningOf(sid, th) {
   const live = S.live.get(sid) ?? {};
@@ -1676,7 +1733,7 @@ function start() {
   $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
 <main class="main" id="main"><header class="hd" id="hd"></header><div id="conn"></div><div class="feed" id="feed"><div class="col" id="col"></div></div><div class="jump-at"><button class="jump" id="feed-jump" data-act="jump" data-feed="feed" hidden></button></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
 <div class="cmp-wrap" id="cmp">${boxHtml('say', 'Message', 'model', 'stop', 'stop')}</div></main>
-<main class="pgs" id="pgs" aria-label="Pages" hidden><div class="pgs-hd"><span class="ttl">Pages</span><label class="find">${ic('search', 14)}<input id="pg-q" placeholder="Find a page" aria-label="Find a page" autocomplete="off" spellcheck="false"></label></div><div class="pchips" id="pg-chips"></div><div class="pgs-sc"><div class="pgs-bd" id="pg-bd"></div><div id="pg-none" hidden></div></div></main>
+<main class="pgs" id="pgs" aria-label="Pages" hidden><div class="pgs-hd"><span class="ttl">Pages</span><label class="find">${ic('search', 14)}<input id="pg-q" placeholder="Find a page" aria-label="Find a page" autocomplete="off" spellcheck="false"></label></div><div class="pchips" id="pg-chips"></div><div class="pgs-sc"><div class="pg-off" id="pg-off" role="status" hidden></div><div class="pgs-bd" id="pg-bd"></div><div id="pg-none" hidden></div></div></main>
 <section class="art" id="art" aria-label="Page" hidden><div class="art-hd" id="art-hd"></div><div class="art-bd" id="art-bd"></div></section>
 <aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
 <div id="over"></div><div id="layer"></div><div id="lightbox"></div><div id="menu"></div><div id="tipl" class="tipl" role="status" hidden></div>`;
@@ -1932,6 +1989,9 @@ function start() {
   loadPages();
   setInterval(() => { if (!document.hidden) loadPages(); }, 15_000); // a page some other channel's task published shows up, and marks the sidebar
   addEventListener('popstate', () => { S.route = readRoute(); S.overlay = null; routed(); });
+  addEventListener('keydown', () => { S.typedAt = Date.now(); }, true);
+  addEventListener('input', () => { S.typedAt = Date.now(); }, true);
+  document.addEventListener('visibilitychange', freshen);
   S.route = readRoute();
   connect();
   routed();

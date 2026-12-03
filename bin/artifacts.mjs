@@ -10,12 +10,14 @@
 // What can't be drawn here still shows, as a link to claude.ai: an artifact made from a type (a design canvas, a
 // slide deck, a document), whose page is claude.ai's own; a page that needs claude.ai's runtime (its database,
 // connectors, asking Claude); and a page whose file was gone before the app saw it.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 
 export const ART = { pageMax: 16 * 1024 * 1024, fileMax: 32 * 1024 * 1024, files: 64 };
 export const ART_ID = /^[A-Za-z0-9_-]{6,64}$/;
-const LINK = /https:\/\/claude\.ai\/(?:code\/)?artifact\/([A-Za-z0-9_-]{6,64})/;
+// An artifact's link as a publish answers with it: claude.ai, or the address an organization's sign-in uses in its
+// place (a host under claude.ai or claude.com). Such a link is kept as it was given, so it opens where it was published.
+const LINK = /https:\/\/(?:[a-z0-9-]+\.)*claude\.(?:ai|com)\/(?:code\/)?artifact\/([A-Za-z0-9_-]{6,64})/;
 const MCP = /^mcp__[\w-]*artifacts?__(publish_version|publish_files|edit_version|create_from_type)$/;
 const textOf = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') : '');
 const isHtml = (p) => /\.html?$/i.test(`${p ?? ''}`);
@@ -59,8 +61,8 @@ export function publishTracker() {
       const p = calls.get(block?.tool_use_id);
       if (!p) return null;
       calls.delete(block.tool_use_id);
-      if (block.is_error) return null;
       const said = textOf(block.content) || '';
+      if (block.is_error) { const off = refusalOf(said); return off ? { call: block.tool_use_id, at, refused: off } : null; }
       const m = LINK.exec(said) ?? LINK.exec(p.url ?? '');
       if (!m) return null;
       const version = Number(/\(Version (\d+)/.exec(said)?.[1] ?? /"seq":\s*(\d+)/.exec(said)?.[1] ?? 0) || null;
@@ -70,16 +72,70 @@ export function publishTracker() {
       const base = p.root ? resolve(cwd ?? '/', p.root) : cwd ?? '/';
       const files = (p.files ?? []).map((f) => ({ as: inside(f.as), path: resolve(base, f.path) })).filter((f) => f.as);
       const title = p.title ?? (typeof record?.toolUseResult?.title === 'string' ? record.toolUseResult.title : null);
-      return { call: block.tool_use_id, at, id: m[1], url: `https://claude.ai/artifact/${m[1]}`, version, title, page, src: page ? { file: p.file ? resolve(cwd ?? '/', p.file) : null, content: p.content ?? null, edits: p.edits ?? null, path: p.path ?? null, beside: Boolean(p.beside), files } : null };
+      return { call: block.tool_use_id, at, id: m[1], url: m[0].startsWith('https://claude.ai/') ? `https://claude.ai/artifact/${m[1]}` : m[0], version, title, page, src: page ? { file: p.file ? resolve(cwd ?? '/', p.file) : null, content: p.content ?? null, edits: p.edits ?? null, path: p.path ?? null, beside: Boolean(p.beside), files } : null };
     },
   };
 }
 
-// Every publish in a transcript, oldest first. Only lines that can hold one are parsed.
-export function artifactsIn(text) {
+// A publish that Claude Code refused because artifacts aren't allowed where the session runs, in words for the
+// person: null for any other failure (a file that isn't there, a conflict, the network).
+//   { why: 'org' | 'settings' | 'login' | 'policy', text }
+// The wording is Claude Code's own (2.1.335): "Artifacts are disabled by your organization's policy. …",
+// "Artifacts are turned off in settings, …", "Artifacts need a claude.ai login. …", "Artifacts can't check the
+// signed-in Claude account's organization settings …", "Couldn't verify your organization's policy for artifacts. …".
+export const OFF = {
+  org: 'Your organization has turned artifacts off for this Claude account. An admin of the organization can turn them on in its Claude settings.',
+  settings: 'Artifacts are turned off in Claude Code\'s settings on this computer (enableArtifact).',
+  login: 'Artifacts need a claude.ai sign-in, and Claude Code here is signed in another way. Run /login in Claude Code and pick the Claude account.',
+  policy: 'Claude Code couldn\'t read whether your organization allows artifacts, so it publishes none.',
+  provider: 'Claude Code here runs through another provider (Bedrock, Vertex or Foundry), which has no artifacts.',
+  tool: 'The sessions on this computer don\'t have Claude Code\'s Artifact tool, so they can\'t publish pages. On an organization\'s account that is the organization\'s setting: an admin can turn artifacts on.',
+};
+export function refusalOf(said) {
+  const s = `${said ?? ''}`.replace(/\s+/g, ' ').trim().slice(0, 1200);
+  if (!/artifacts?\b/i.test(s)) return null;
+  const why = /turned off in settings|\benableArtifact\b|CLAUDE_CODE_DISABLE_ARTIFACT/i.test(s) ? 'settings'
+    : /need a claude\.ai login|\/login\b/i.test(s) && !/organi[sz]ation/i.test(s) ? 'login'
+      : /(disabled|turned off|not (allowed|enabled)|blocked|denie[sd]) by (your|the) organi[sz]ation|organi[sz]ation admin|organi[sz]ation requires/i.test(s) ? 'org'
+        : /organi[sz]ation('s)? (policy|settings)|policy (lookup|denies)/i.test(s) ? 'policy'
+          : null;
+  return why ? { why, text: OFF[why] } : null;
+}
+
+// Whether the session has a tool that publishes artifacts: true, false, or null when its transcript doesn't say.
+// Claude Code records the tools it sent with a request ("api-request-shape": the tools the session has from its
+// start) and the ones that arrive later ("deferred_tools_delta"); a session that published has one, whatever is recorded.
+export function hasArtifactTool(text) {
+  let said = null;
+  const at = text.lastIndexOf('{"type":"api-request-shape"');
+  if (at >= 0) {
+    const end = text.indexOf('\n', at);
+    try {
+      const tools = JSON.parse(text.slice(at, end < 0 ? text.length : end)).shape?.tools;
+      if (Array.isArray(tools) && tools.length) said = tools.some((t) => t?.name === 'Artifact' || MCP.test(`${t?.name ?? ''}`));
+    } catch { /* being written: no answer from it */ }
+  }
+  if (said) return true;
+  for (let i = text.indexOf('"deferred_tools_delta"'); i >= 0; i = text.indexOf('"deferred_tools_delta"', i + 1)) {
+    const end = text.indexOf('\n', i);
+    const line = text.slice(i, end < 0 ? text.length : end);
+    const names = /"addedNames":\[([^\]]*)\]/.exec(line)?.[1] ?? '';
+    // Named outright, or on its way from the server Claude Code publishes through.
+    if (/"Artifact"|"mcp__[\w-]*artifacts?__publish/.test(names) || /"pendingMcpServers":\[[^\]]*artifact/.test(line)) return true;
+    if (end < 0) break;
+    i = end;
+  }
+  return said;
+}
+
+// Every publish in a transcript, oldest first, and whether the session can publish at all: `off` is why its last
+// publish was refused ({ why, text, at }, as refusalOf gives it), and `can` is whether it has a tool to publish with
+// (true, false, or null when nothing says). Only lines that can hold a publish are parsed.
+export function publishesIn(text) {
   const tracker = publishTracker();
-  const out = [];
+  const pubs = [];
   let cwd = null;
+  let off = null;
   for (const line of text.split('\n')) {
     if (!line || line.length > 20_000_000 || !line.includes('rtifact')) continue;
     if (line.startsWith('{"type":"api-request') || line.startsWith('{"type":"data-flow')) continue;
@@ -89,10 +145,41 @@ export function artifactsIn(text) {
     if (typeof r.cwd === 'string' && r.cwd) cwd = r.cwd;
     for (const b of r.message.content) {
       if (b?.type === 'tool_use') tracker.use(b);
-      else if (b?.type === 'tool_result') { const p = tracker.result(b, r, { at: r.timestamp ?? null, cwd }); if (p) out.push(p); }
+      else if (b?.type === 'tool_result') {
+        const p = tracker.result(b, r, { at: r.timestamp ?? null, cwd });
+        if (p?.refused) off = { ...p.refused, at: p.at };
+        else if (p) { pubs.push(p); off = null; }
+      }
     }
   }
-  return out;
+  return { pubs, off, can: off ? false : pubs.length ? true : hasArtifactTool(text) };
+}
+export const artifactsIn = (text) => publishesIn(text).pubs;
+
+// What Claude Code's own settings on this computer say about artifacts: why they are off ({ why, text }), or null.
+// Read from the person's settings, the organization's (a file an admin installed, or the copy Claude Code keeps of
+// the settings its sign-in sent), and the environment those give every session.
+export function artifactsOffBySettings({ home, env = process.env, managed = ['/Library/Application Support/ClaudeCode', '/etc/claude-code'] } = {}) {
+  const read = (file) => { try { const j = JSON.parse(readFileSync(file, 'utf8')); return j && typeof j === 'object' ? j : null; } catch { return null; } };
+  const on = (v) => v != null && !/^(|0|false|no|off)$/i.test(`${v}`.trim());
+  const layers = [];
+  if (home) {
+    layers.push({ org: false, s: read(join(home, '.claude', 'settings.json')) });
+    const sent = read(join(home, '.claude', 'remote-settings.json'));
+    layers.push({ org: true, s: sent?.settings && typeof sent.settings === 'object' ? sent.settings : sent });
+  }
+  for (const d of managed) {
+    layers.push({ org: true, s: read(join(d, 'managed-settings.json')) });
+    try { for (const f of readdirSync(join(d, 'managed-settings.d')).sort()) if (f.endsWith('.json')) layers.push({ org: true, s: read(join(d, 'managed-settings.d', f)) }); } catch { /* none */ }
+  }
+  layers.push({ org: false, s: { env } });
+  for (const { org, s } of layers) {
+    if (!s) continue;
+    const e = s.env && typeof s.env === 'object' ? s.env : {};
+    if (s.enableArtifact === false || s.disableArtifact === true || on(e.CLAUDE_CODE_DISABLE_ARTIFACT)) return { why: org ? 'org' : 'settings', text: org ? OFF.org : OFF.settings };
+    if (on(e.CLAUDE_CODE_USE_BEDROCK) || on(e.CLAUDE_CODE_USE_VERTEX) || on(e.CLAUDE_CODE_USE_FOUNDRY)) return { why: 'provider', text: OFF.provider };
+  }
+  return null;
 }
 
 const UNESC = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': '\'', '&nbsp;': ' ' };

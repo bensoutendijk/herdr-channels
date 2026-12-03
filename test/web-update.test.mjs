@@ -1,0 +1,295 @@
+// The web app across an update: the server says what it runs, starts again when newer code is under it (never
+// mid-answer), tells the open pages when the page's code changed, installs a release it sees, and is found and
+// started again by the installer when it was started by a version that did none of this. And artifacts that an
+// organization doesn't allow: said where the pages would be.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { artifactsOffBySettings, hasArtifactTool, OFF, publishesIn, refusalOf } from '../bin/artifacts.mjs';
+import { codeOf, createApp, parseThread, RESTART, serveAgain } from '../bin/web.mjs';
+import { restartOldWeb, webServers } from '../install.mjs';
+
+const SID = 'e350c233-7594-4135-b290-406b603cb84b';
+const line = (o) => JSON.stringify(o);
+let clock = 0;
+const stamp = () => new Date(Date.UTC(2026, 0, 5, 10, 0, clock++)).toISOString();
+const said = (...content) => line({ type: 'assistant', uuid: `a${clock}`, timestamp: stamp(), cwd: '/work', message: { content } });
+const use = (id, name, input) => ({ type: 'tool_use', id, name, input });
+const result = (id, content, extra = {}) => line({ type: 'user', uuid: `r${id}`, timestamp: stamp(), cwd: '/work', message: { content: [{ type: 'tool_result', tool_use_id: id, content, ...extra }] } });
+const ORG = 'Artifacts are disabled by your organization\'s policy. Contact your organization admin to enable them, then retry.';
+
+async function serve(t, opts = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'web-upd-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const root = join(home, 'web');
+  mkdirSync(root);
+  writeFileSync(join(root, 'index.html'), '<!doctype html><html><head><title>Channels</title></head><body></body></html>');
+  mkdirSync(join(home, '.claude', 'projects', '-tmp'), { recursive: true });
+  const list = JSON.stringify({ machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat: { session_id: SID }, tasks: [] }] });
+  const calls = [];
+  const run = opts.run ?? (async (args) => { calls.push(args.join(' ')); return { code: 0, out: list, err: '' }; });
+  const make = (port) => createApp({ dir: join(home, 'store'), run, hc: async () => ({ code: 0, out: '', err: '' }), home, root, port, managed: [], ...opts.app });
+  const probe = make(0);
+  await new Promise((done) => probe.listen(0, '127.0.0.1', done));
+  const { port } = probe.address();
+  probe.close();
+  const app = make(port);
+  await new Promise((done) => app.listen(port, '127.0.0.1', done));
+  t.after(() => { app.close(); app.closeAllConnections?.(); });
+  return { app, at: `http://127.0.0.1:${port}`, home, calls, transcript: (lines) => writeFileSync(join(home, '.claude', 'projects', '-tmp', `${SID}.jsonl`), lines.join('\n')) };
+}
+// The events a page gets, as they arrive: { name, data }.
+async function events(at, t) {
+  const stop = new AbortController();
+  t.after(() => stop.abort());
+  const res = await fetch(`${at}/api/events`, { signal: stop.signal });
+  const got = [];
+  const waits = [];
+  (async () => {
+    let buf = '';
+    try {
+      for await (const chunk of res.body) {
+        buf += Buffer.from(chunk).toString('utf8');
+        for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
+          const m = /^event: (\S+)\ndata: (.*)$/s.exec(buf.slice(0, i));
+          buf = buf.slice(i + 2);
+          if (m) { got.push({ name: m[1], data: JSON.parse(m[2]) }); for (const w of waits.splice(0)) w(); }
+        }
+      }
+    } catch { /* closed */ }
+  })();
+  const next = async (name, from = 0) => {
+    for (;;) {
+      const e = got.slice(from).find((x) => x.name === name);
+      if (e) return e.data;
+      await new Promise((done) => { waits.push(done); setTimeout(done, 200); });
+    }
+  };
+  return { got, next, stop: () => stop.abort() };
+}
+
+test('the server says which version it runs: to a page as it connects, to anyone who asks, and in the page it serves', async (t) => {
+  const { at } = await serve(t, { app: { running: { version: '2.23.0', server: 'aaa111', page: 'bbb222' }, code: () => ({ server: 'aaa111', page: 'bbb222' }) } });
+  const v = await (await fetch(`${at}/api/version`)).json();
+  assert.deepEqual([v.version, v.build, v.page], ['2.23.0', 'aaa111', 'bbb222']);
+  assert.ok(Date.parse(v.since) > 0);
+  const page = await (await fetch(`${at}/c/storefront`)).text();
+  assert.match(page, /<head>\n<meta name="channels-page" content="bbb222">/);
+  const ev = await events(at, t);
+  assert.equal((await ev.next('hello')).version, '2.23.0');
+  assert.equal(ev.got[0].name, 'hello'); // before anything else, so the page knows at once
+});
+
+test('newer code under the server: it starts again once the code has stopped changing, and never mid-answer', async (t) => {
+  let disk = { server: 'aaa111', page: 'bbb222' };
+  let asked = 0;
+  let free = null;
+  const held = new Promise((done) => { free = done; });
+  const list = JSON.stringify({ machine: 'studio', channels: [] });
+  // `channels describe` is slow here: a request that is still being answered when the update lands.
+  const run = async (args) => { if (args[0] === 'describe') await held; return { code: 0, out: args[0] === 'describe' ? 'words' : list, err: '' }; };
+  const { app, at } = await serve(t, { run, app: { running: { version: '2.22.0', ...disk }, code: () => disk, restart: () => { asked += 1; } } });
+  const ev = await events(at, t);
+  await ev.next('hello');
+  app.lookCode();
+  assert.equal(asked, 0); // nothing changed
+  disk = { server: 'ccc333', page: 'ddd444' };
+  app.lookCode();
+  assert.equal(asked, 0); // seen once: an update may still be writing
+  disk = { server: 'eee555', page: 'ddd444' };
+  app.lookCode();
+  assert.equal(asked, 0); // and it was: other code again
+  const slow = fetch(`${at}/api/describe?channel=storefront`);
+  await new Promise((done) => setTimeout(done, 50));
+  app.lookCode();
+  assert.equal(asked, 0); // the same code twice, but a request is being answered
+  free();
+  assert.equal((await slow).status, 200);
+  await ev.next('restarting');
+  assert.equal(asked, 1);
+  app.lookCode();
+  assert.equal(asked, 1); // asked once
+});
+
+test('only the page\'s code changed: the open pages are told, and nothing restarts', async (t) => {
+  let disk = { server: 'aaa111', page: 'bbb222' };
+  let asked = 0;
+  const { app, at } = await serve(t, { app: { running: { version: '2.23.0', ...disk }, code: () => disk, restart: () => { asked += 1; } } });
+  const ev = await events(at, t);
+  await ev.next('hello');
+  disk = { server: 'aaa111', page: 'fff666' };
+  app.lookCode();
+  assert.equal((await ev.next('hello', 1)).page, 'fff666');
+  app.lookCode();
+  assert.equal(asked, 0);
+  assert.match(await (await fetch(`${at}/`)).text(), /content="fff666"/);
+});
+
+test('the code\'s ids follow what is in bin/ and web/, each on its own', (t) => {
+  const repo = mkdtempSync(join(tmpdir(), 'web-code-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, 'bin', 'harness'), { recursive: true });
+  mkdirSync(join(repo, 'web'));
+  writeFileSync(join(repo, 'bin', 'web.mjs'), 'a');
+  writeFileSync(join(repo, 'bin', 'harness', 'claude.mjs'), 'b');
+  writeFileSync(join(repo, 'web', 'app.js'), 'c');
+  const one = codeOf(repo);
+  assert.deepEqual(codeOf(repo), one);
+  writeFileSync(join(repo, 'web', 'app.js'), 'c2');
+  const two = codeOf(repo);
+  assert.equal(two.server, one.server);
+  assert.notEqual(two.page, one.page);
+  writeFileSync(join(repo, 'bin', 'harness', 'claude.mjs'), 'b2');
+  assert.notEqual(codeOf(repo).server, one.server);
+});
+
+test('the command you start keeps the server running: again after each RESTART, and it ends with any other ending', async () => {
+  const started = [];
+  const child = (code) => { const c = new EventEmitter(); c.kill = () => {}; setTimeout(() => c.emit('exit', code, null), 5); return c; };
+  const endings = [RESTART, RESTART, 3];
+  const code = await serveAgain({ start: (again) => { started.push(again); return child(endings.shift()); }, on: () => {}, pause: 1 });
+  assert.equal(code, 3);
+  assert.deepEqual(started, [false, true, true]);
+  // ctrl+c: the server is told, and its ending is the command's own, clean.
+  const handlers = {};
+  let killed = null;
+  const c = new EventEmitter();
+  c.kill = (sig) => { killed = sig; setTimeout(() => c.emit('exit', null, sig), 1); };
+  const run = serveAgain({ start: () => c, on: (sig, fn) => { handlers[sig] = fn; }, pause: 1 });
+  handlers.SIGINT();
+  assert.equal(await run, 0);
+  assert.equal(killed, 'SIGINT');
+});
+
+test('a release that is out is installed from the open app, once for each version', async (t) => {
+  const calls = [];
+  const status = { available: true, latest: '2.24.0', current: '2.23.0', update: null };
+  const run = async (args) => {
+    calls.push(args.join(' '));
+    if (args[0] === 'update' && args[1] === '--status') return { code: 0, out: JSON.stringify(status), err: '' };
+    if (args[0] === 'update') return { code: 0, out: '{"started":true,"pid":1}', err: '' };
+    return { code: 0, out: JSON.stringify({ machine: 'studio', channels: [] }), err: '' };
+  };
+  const { at } = await serve(t, { run, app: { selfUpdate: true } });
+  const ev = await events(at, t);
+  await ev.next('state');
+  await new Promise((done) => setTimeout(done, 50));
+  assert.deepEqual(calls.filter((c) => c.startsWith('update')), ['update --status --json', 'update --bg --json']);
+  // A second page connecting asks again, and the same version isn't started twice.
+  ev.stop();
+  await new Promise((done) => setTimeout(done, 50));
+  const again = await events(at, t);
+  await again.next('hello');
+  await new Promise((done) => setTimeout(done, 50));
+  assert.equal(calls.filter((c) => c === 'update --bg --json').length, 1);
+});
+
+test('without it (another command\'s store) the app installs nothing', async (t) => {
+  const { at, calls } = await serve(t);
+  const ev = await events(at, t);
+  await ev.next('state');
+  await new Promise((done) => setTimeout(done, 30));
+  assert.deepEqual(calls.filter((c) => c.startsWith('update')), []);
+});
+
+test('the installer finds a web app started before it kept itself current, and starts it again with what it had', () => {
+  const script = '/clone/bin/channels.mjs';
+  const store = '/home/me/.local/state/herdr-channels';
+  const ps = () => [
+    `  101     1 /usr/bin/node ${script} web --port 4790 --open TERM=xterm CHANNELS_DIR=${store} CHANNELS_BIN=/home/me/.local/bin/channels`,
+    `  202     1 /usr/bin/node ${script} web CHANNELS_DIR=${store}`, // one that keeps itself current
+    `  203   202 /usr/bin/node ${script} web CHANNELS_DIR=${store} CHANNELS_WEB_SERVE=first`, // and its server
+    `  303     1 /usr/bin/node ${script} web --port 4999 CHANNELS_DIR=/somewhere/else`, // another store's
+    `  404     1 /usr/bin/node ${script} web --port 4998`, // a store that can't be told
+    `  505     1 /usr/bin/node ${script} chat storefront CHANNELS_DIR=${store}`,
+    `  606     1 /usr/bin/node /other/bin/channels.mjs web CHANNELS_DIR=${store}`,
+  ].join('\n');
+  assert.deepEqual(webServers({ script, ps }).map((s) => [s.pid, s.args.join(' '), s.store]), [[101, '--port 4790 --open', store], [202, '', store], [203, '', store], [303, '--port 4999', '/somewhere/else'], [404, '--port 4998', null]]);
+  const dir = mkdtempSync(join(tmpdir(), 'web-keep-'));
+  try {
+    writeFileSync(join(dir, 'web-keeper-202.json'), '{}');
+    const alive = new Set([101, 202, 203, 303, 404]);
+    const killed = [];
+    const started = [];
+    const kill = (pid, sig) => { if (!alive.has(pid)) throw new Error('ESRCH'); if (sig) { killed.push([pid, sig]); alive.delete(pid); } };
+    const done = restartOldWeb({ script, wrapper: '/home/me/.local/bin/channels', store: dir, servers: () => webServers({ script, ps }).map((s) => ({ ...s, store: s.store === store ? dir : s.store })), kill, start: (cmd, args, o) => { started.push([cmd, args.join(' '), o.detached]); return { unref() {} }; } });
+    assert.deepEqual(killed, [[101, 'SIGTERM']]);
+    assert.deepEqual(started, [['/home/me/.local/bin/channels', 'web --port 4790', true]]); // not --open: no second window
+    assert.deepEqual(done, [{ pid: 101, port: '4790' }]);
+    assert.match(readFileSync(join(dir, 'web.log'), 'utf8'), /^$/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a publish the organization refuses is told from one that just failed, in words for the person', () => {
+  assert.equal(refusalOf(ORG).why, 'org');
+  assert.equal(refusalOf(ORG).text, OFF.org);
+  assert.equal(refusalOf('Artifacts are turned off in settings, so every Artifact call is refused and this one did nothing.').why, 'settings');
+  assert.equal(refusalOf('Artifacts need a claude.ai login. Run /login and select "Claude account with subscription", then retry.').why, 'login');
+  assert.equal(refusalOf('Couldn\'t verify your organization\'s policy for artifacts. Check your network connection and try again.').why, 'policy');
+  assert.equal(refusalOf('Your organization requires a person to approve each new artifact.').why, 'org');
+  assert.equal(refusalOf('File does not exist: /work/report.html'), null);
+  assert.equal(refusalOf('The artifact changed since you read it (conflict). Read it again.'), null);
+});
+
+test('a transcript says whether its session can publish: a refusal, a publish after it, the tools it was given', () => {
+  const refused = [said(use('p1', 'Artifact', { file_path: '/work/a.html' })), result('p1', ORG, { is_error: true })];
+  const r = publishesIn(refused.join('\n'));
+  assert.deepEqual([r.pubs.length, r.off.why, r.can], [0, 'org', false]);
+  const then = [...refused, said(use('p2', 'Artifact', { file_path: '/work/a.html' })), result('p2', 'Published /work/a.html at https://claude.ai/artifact/QRQy2adGZUnfRrpVcKDPjb (Version 1, version id 1-0)')];
+  const ok = publishesIn(then.join('\n'));
+  assert.deepEqual([ok.pubs.length, ok.off, ok.can], [1, null, true]);
+  // An organization's own address for claude.ai: the link is kept as it was given.
+  const org = publishesIn([said(use('p3', 'Artifact', { file_path: '/work/a.html' })), result('p3', 'Published /work/a.html at https://acme.claude.ai/artifact/QRQy2adGZUnfRrpVcKDPjb (Version 2, version id 1-0)')].join('\n'));
+  assert.deepEqual([org.pubs[0].id, org.pubs[0].url, org.pubs[0].version], ['QRQy2adGZUnfRrpVcKDPjb', 'https://acme.claude.ai/artifact/QRQy2adGZUnfRrpVcKDPjb', 2]);
+  const shape = (names) => line({ type: 'api-request-shape', sessionId: SID, shape: { system: [], tools: names.map((name) => ({ name, description: 'Publishes an Artifact page' })) } });
+  assert.equal(hasArtifactTool(shape(['Bash', 'Read', 'Artifact'])), true);
+  assert.equal(hasArtifactTool(shape(['Bash', 'mcp__claude-artifacts__publish_version'])), true);
+  assert.equal(hasArtifactTool(shape(['Bash', 'Read'])), false);
+  assert.equal(hasArtifactTool([shape(['Bash']), line({ type: 'attachment', attachment: { type: 'deferred_tools_delta', addedNames: ['WebSearch'], pendingMcpServers: ['claude-artifacts'] } })].join('\n')), true);
+  assert.equal(hasArtifactTool([shape(['Bash', 'Artifact']), shape(['Bash'])].join('\n')), false); // the last word counts
+  assert.equal(hasArtifactTool(said({ type: 'text', text: 'hello' })), null); // nothing says
+  assert.equal(publishesIn(shape(['Bash', 'Read'])).can, false);
+});
+
+test('Claude Code\'s settings say when artifacts are off: the person\'s, the organization\'s, another provider', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'web-set-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, '.claude'));
+  const managed = join(home, 'managed');
+  mkdirSync(join(managed, 'managed-settings.d'), { recursive: true });
+  const ask = (env = {}) => artifactsOffBySettings({ home, env, managed: [managed] });
+  assert.equal(ask(), null);
+  writeFileSync(join(home, '.claude', 'settings.json'), '{"enableArtifact":true}');
+  assert.equal(ask(), null);
+  writeFileSync(join(home, '.claude', 'settings.json'), '{"enableArtifact":false}');
+  assert.equal(ask().why, 'settings');
+  writeFileSync(join(home, '.claude', 'settings.json'), '{}');
+  writeFileSync(join(home, '.claude', 'remote-settings.json'), '{"settings":{"enableArtifact":false}}');
+  assert.deepEqual(ask(), { why: 'org', text: OFF.org });
+  rmSync(join(home, '.claude', 'remote-settings.json'));
+  writeFileSync(join(managed, 'managed-settings.d', '10-org.json'), '{"env":{"CLAUDE_CODE_DISABLE_ARTIFACT":"1"}}');
+  assert.equal(ask().why, 'org');
+  rmSync(join(managed, 'managed-settings.d', '10-org.json'));
+  assert.equal(ask({ CLAUDE_CODE_USE_BEDROCK: '1' }).why, 'provider');
+  assert.equal(ask({ CLAUDE_CODE_USE_BEDROCK: '0', CLAUDE_CODE_DISABLE_ARTIFACT: 'false' }), null);
+});
+
+test('where the pages would be, the app says artifacts are off: in the conversation, and for Pages', async (t) => {
+  const { at, transcript } = await serve(t);
+  transcript([said(use('p1', 'Artifact', { file_path: '/work/a.html' })), result('p1', ORG, { is_error: true }), said({ type: 'text', text: 'I could not publish it.' })]);
+  const th = await (await fetch(`${at}/api/thread?session=${SID}`)).json();
+  const off = th.items.find((i) => i.t === 'artifact-off');
+  assert.deepEqual([off.why, off.text], ['org', OFF.org]);
+  assert.equal(th.items.some((i) => i.t === 'artifact'), false);
+  const pages = await (await fetch(`${at}/api/artifacts`)).json();
+  assert.deepEqual([pages.artifacts, pages.off], [[], { why: 'org', text: OFF.org }]);
+  // A refusal told twice is one notice, where it was last refused.
+  const twice = parseThread([said(use('p1', 'Artifact', { file_path: '/a.html' })), result('p1', ORG, { is_error: true }), said(use('p2', 'Artifact', { file_path: '/a.html' })), result('p2', ORG, { is_error: true })].join('\n'));
+  assert.equal(twice.items.filter((i) => i.t === 'artifact-off').length, 1);
+  // A session that publishes says nothing of the kind.
+  transcript([said(use('p1', 'Artifact', { file_path: '/work/a.html' })), result('p1', 'Published /work/a.html at https://claude.ai/artifact/QRQy2adGZUnfRrpVcKDPjb (Version 1, version id 1-0)')]);
+  assert.equal((await (await fetch(`${at}/api/artifacts`)).json()).off, null);
+});

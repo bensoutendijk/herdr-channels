@@ -10,17 +10,44 @@
 // stops another site's page from reaching it through the browser) and listens on 127.0.0.1.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findTranscript } from './harness/claude.mjs';
+import { findTranscript, readLive } from './harness/claude.mjs';
 
 import * as P from './prompts.mjs';
 import { commandList, modelList, pickModel, serverList, slashOf, typeSlash, usageList, WEB as SLASH } from './slash.mjs';
-import { ART_ID, artifactsIn, keepArtifacts, pageHtml, pagePolicy, publishOf, publishTracker, readMeta } from './artifacts.mjs';
-export const WEB = { commandsMs: 60_000, port: 4780, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'web');
+import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishesIn, publishOf, publishTracker, readMeta } from './artifacts.mjs';
+import { cloneVersion } from './release.mjs';
+export const WEB = { commandsMs: 60_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 600, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
+const CODE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = join(CODE, 'web');
+// What a server exits with to be started again on the code that is installed now (see `web` below).
+export const RESTART = 75;
+
+// The code on disk, as two ids: one over what the server runs (bin/) and one over the page it serves (web/). A
+// server keeps the ids it started with, so it can tell when an update has put other code under it.
+export function codeOf(repo = CODE) {
+  const sum = (dir) => {
+    const h = createHash('sha256');
+    const walk = (d) => {
+      let names = [];
+      try { names = readdirSync(d).sort(); } catch { return; }
+      for (const n of names) {
+        const f = join(d, n);
+        if (n === 'node_modules' || n.startsWith('.')) continue;
+        let st;
+        try { st = statSync(f); } catch { continue; }
+        if (st.isDirectory()) walk(f);
+        else { try { h.update(`${f.slice(dir.length)}\n`).update(readFileSync(f)).update('\n'); } catch { /* being replaced */ } }
+      }
+    };
+    walk(dir);
+    return h.digest('hex').slice(0, 12);
+  };
+  return { server: sum(join(repo, 'bin')), page: sum(join(repo, 'web')) };
+}
 const MORE = { '.csv': 'text/csv; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.woff2': 'font/woff2', '.woff': 'font/woff', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm' };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 
@@ -147,6 +174,10 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 // The tools a session keeps its own list of things to do with: the list is drawn as a list, never as steps.
 const TODO_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
 const NOTE = /<task-notification>([\s\S]*?)<\/task-notification>/;
+// The tools a session ends something it left running with: no notice follows a stop it asked for itself.
+const STOP_TOOLS = new Set(['TaskStop', 'KillShell', 'KillBash']);
+// What Claude Code says, on resuming, of a command its earlier process took down with it.
+const EARLIER_RUN = /previous session ended/i;
 const tagOf = (s, n) => new RegExp(`<${n}>([\\s\\S]*?)</${n}>`).exec(s)?.[1]?.trim() ?? null;
 
 // `side` reads a helper's own transcript (every line of it is marked as a side conversation).
@@ -159,13 +190,23 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
   const inputs = new Map(); // tool_use id → the call
   const creates = new Map(); // tool_use id → a to-do being made, until its result gives its id
   let todos = new Map(); // id → { id, text, active, state: 'pending' | 'in_progress' | 'completed' }
+  const over = (job, state, at) => { if (job?.state === 'running') { job.state = state; job.ended = at ?? null; } };
   const noted = (words, at) => {
     const m = NOTE.exec(`${words ?? ''}`);
     if (!m) return false;
     const job = jobs.get(tagOf(m[1], 'task-id')) ?? byUse.get(tagOf(m[1], 'tool-use-id'));
     const status = tagOf(m[1], 'status');
     if (job) { job.state = status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped'; job.ended = at ?? null; }
+    // The session's process was replaced since: whatever an earlier one left running went with it, noted or not.
+    if (EARLIER_RUN.test(tagOf(m[1], 'summary') ?? '')) for (const j of jobs.values()) if (!at || !j.at || j.at < at) over(j, 'stopped', at);
     return true;
+  };
+  // After a conversation is compacted, Claude Code lists what is still running beside it (a `task_status` each):
+  // anything from before that it left out of the list has ended, whether or not its end was ever written.
+  let census = null; // { ids: those running when it was compacted, listed: whether a list followed, at }
+  const counted = () => {
+    if (census?.listed) for (const id of census.ids) over(jobs.get(id), 'stopped', census.at);
+    census = null;
   };
   const todoUse = (b) => {
     const i = b.input ?? {};
@@ -183,6 +224,8 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
     const use = inputs.get(b.tool_use_id);
     const step = calls.get(b.tool_use_id);
     if (!use) return;
+    // Stopped by the session itself: Claude Code writes no notice for that, only the tool's answer.
+    if (STOP_TOOLS.has(use.name)) { if (!b.is_error) over(jobs.get(`${use.input?.task_id ?? use.input?.shell_id ?? use.input?.bash_id ?? tr.task_id ?? ''}`), 'stopped', at); return; }
     if (creates.has(use.id)) { if (tr.task?.id != null) todos.set(`${tr.task.id}`, { id: `${tr.task.id}`, ...creates.get(use.id), state: 'pending' }); creates.delete(use.id); return; }
     let job = null;
     if (use.name === 'Bash' && tr.backgroundTaskId) job = { id: `${tr.backgroundTaskId}`, use: use.id, kind: 'command', name: oneLine(use.input?.description || use.input?.command, 80), command: cutTo(use.input?.command, 600), out: typeof tr.backgroundOutputPath === 'string' ? tr.backgroundOutputPath : null, at, state: 'running' };
@@ -299,9 +342,16 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
     else if (r.type === 'system' && r.subtype === 'turn_duration' && (side || !r.isSidechain)) working = false;
     else if (r.type === 'system' && r.subtype === 'local_command' && (side || !r.isSidechain)) ran(r.content, r.uuid || `${items.length}`, r.timestamp ?? null, r);
-    else if (r.type === 'system' && r.subtype === 'compact_boundary' && (side || !r.isSidechain)) { compacted = { t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: 'Conversation compacted' }; push(compacted); }
+    else if (r.type === 'system' && r.subtype === 'compact_boundary' && (side || !r.isSidechain)) { census = { ids: new Set([...jobs.values()].filter((j) => j.state === 'running' && !j.fg).map((j) => j.id)), listed: false, at: r.timestamp ?? null }; compacted = { t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: 'Conversation compacted' }; push(compacted); }
     else if (r.type === 'system' && r.subtype === 'informational' && r.level === 'warning' && typeof r.content === 'string' && (side || !r.isSidechain) && /^(Unknown (command|skill)|Args from unknown)/.test(r.content)) { if (/^Unknown/.test(r.content)) push({ t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: oneLine(r.content, 200) }); }
-    else if (r.type === 'queue-operation' && r.operation === 'enqueue' && !`${r.content ?? ''}`.trimStart().startsWith('<task-notification')) working = true;
+    else if (r.type === 'attachment' && r.attachment?.type === 'task_status' && (side || !r.isSidechain)) {
+      const a = r.attachment;
+      const job = jobs.get(`${a.taskId ?? ''}`);
+      if (census) { census.listed = true; if (a.status === 'running' && job) census.ids.delete(job.id); }
+      if (a.status && a.status !== 'running') over(job, a.status === 'completed' ? 'done' : a.status === 'failed' ? 'failed' : 'stopped', r.timestamp ?? null);
+    }
+    // A notice of an end is queued before it is said: one queued as the process went down is never said at all.
+    else if (r.type === 'queue-operation' && r.operation === 'enqueue') { if (`${r.content ?? ''}`.trimStart().startsWith('<task-notification')) noted(r.content, r.timestamp ?? null); else working = true; }
     else if (r.type === 'attachment' && r.attachment?.type === 'queued_command' && (side || !r.isSidechain)) {
       // Something said while a turn was under way: Claude Code takes it in mid-turn and records it here, never as
       // a message of its own.
@@ -328,7 +378,13 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
           const m = STARTED.exec(said.trim());
           if (m) push({ t: 'started', id: `${id}-s`, at, ref: m[1], channel: m[2] });
           const pub = tracker.result(b, r, { at, cwd });
-          if (pub) {
+          // A publish that was refused because artifacts aren't allowed here says so where its card would be (once:
+          // the last time it was refused).
+          if (pub?.refused) {
+            const was = items.findIndex((i) => i.t === 'artifact-off');
+            if (was >= 0) items.splice(was, 1);
+            push({ t: 'artifact-off', id: `${id}-o`, at, why: pub.refused.why, text: pub.refused.text });
+          } else if (pub) {
             arts.push(pub);
             const was = items.findIndex((i) => i.t === 'artifact' && i.art === pub.id);
             const old = was < 0 ? null : items.splice(was, 1)[0];
@@ -354,6 +410,7 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
       continue;
     }
     working = true; // the session is speaking or working: a turn is under way until its end is recorded
+    counted();
     for (const [i, b] of (Array.isArray(content) ? content : []).entries()) {
       if (b?.type === 'text' && b.text?.trim()) { seePrs(b.text); push({ t: 'ai', id: `${id}-${i}`, at, text: b.text.trim() }); }
       else if (b?.type === 'tool_use') {
@@ -379,6 +436,7 @@ export function parseThread(text, { keep = WEB.keep, detail = false, side = fals
       }
     }
   }
+  counted();
   const more = items.length > keep;
   // A helper the turn was waiting for ended with the turn, whatever else is recorded.
   if (!working) for (const j of jobs.values()) if (j.fg && j.state === 'running') j.state = 'stopped';
@@ -448,6 +506,26 @@ function helperFacts(h, full = false) {
     } catch { /* being written */ }
   }
   return { doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1) } : {}) };
+}
+// The process a session runs in now, as Claude Code's own records have it: { alive, since } (when it started), or
+// null when this computer can't say (no records here at all: the session is another machine's).
+export function runOf(home, session, { starts } = {}) {
+  if (!home || !existsSync(join(home, '.claude', 'sessions'))) return null;
+  const live = readLive(home, starts ? { starts } : {}).get(session);
+  return live ? { alive: true, since: live.startedAt } : { alive: false, since: null };
+}
+// What a session left running lives in its process: a command, helper or workflow started by an earlier process of
+// the same session (it was restarted or resumed since), or by one that is gone, ended with that process, though
+// nothing in the transcript says so. `run` is runOf's answer; the jobs are changed in place.
+const RUN_SLACK_MS = 5000;
+export function settleJobs(jobs, run) {
+  if (!run) return jobs;
+  for (const j of jobs ?? []) {
+    if (j.state !== 'running') continue;
+    const at = Date.parse(j.at ?? '');
+    if (!run.alive || (Number.isFinite(run.since) && Number.isFinite(at) && at < run.since - RUN_SLACK_MS)) { j.state = 'stopped'; j.ended = null; j.lost = true; }
+  }
+  return jobs;
 }
 export function jobsLive(file, thread, open = null) {
   const base = join(dirname(file), basename(file, '.jsonl'));
@@ -556,9 +634,13 @@ export function chatAnswer(record, data) {
 // `far` (bin/far.mjs) reads tasks on other machines, for a store whose command files them; `features` is what
 // that command said it can do (null for this repo's own, which does everything the page offers); `promptDir` is
 // where the chats' held prompts are kept, when that isn't the store's folder.
+// `running` is the code this server runs ({ version, server, page }, as it was on disk when it started) and `code()`
+// reads what is on disk now: when an update has changed the server's code, `restart()` is called once nothing is
+// being answered, and when it has changed the page's, the open pages are told (they reload themselves). `managed`
+// is where an organization's Claude Code settings are looked for (tests pass their own).
 // `ask(cwd, wants)` asks a headless Claude Code started in `cwd` (bin/slash.mjs, askClaude); `chatCwd` is the folder
 // a chat runs in before it has said anything.
-export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, ask = null, chatCwd = null }) {
+export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, ask = null, chatCwd = null }) {
   const can = (f) => !features || features.includes(f);
   // What a session has (its commands and models), by the folder it runs in: asked once, kept a minute, and asked
   // again behind what is shown.
@@ -620,6 +702,49 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     try { return t.code === 0 ? JSON.parse(t.out.trim().split('\n').pop()).address ?? null : null; } catch { return null; }
   }
   const clients = new Set(); // { res, threads: Map<session, { file, sig }> }
+  const since = new Date().toISOString();
+  let pageNow = running?.page ?? null; // the page's code on disk, as last looked
+  let moved = null; // the server's code on disk when it isn't what runs: restart once it has stopped changing
+  let leaving = false;
+  let active = 0; // requests being answered (the pages' open event streams aside)
+  // What every page is told when it connects, and again when the page's code changes: what is running.
+  const hello = () => ({ version: running?.version ?? null, build: running?.server ?? null, page: pageNow, since });
+  const leave = () => {
+    if (leaving || !restart || active > 0 || lines.size) return;
+    leaving = true;
+    log('The code under this server changed (an update): starting again on it.');
+    for (const c of clients) event(c.res, 'restarting', {});
+    restart();
+  };
+  function lookCode() {
+    if (!running || !code || leaving) return;
+    let now;
+    try { now = code(); } catch { return; }
+    if (now.page !== pageNow) { pageNow = now.page; if (now.server === running.server) for (const c of clients) event(c.res, 'hello', hello()); }
+    // An update moves the clone and then installs: the server restarts once two looks in a row find the same code.
+    if (now.server === running.server) moved = null;
+    else if (moved !== now.server) moved = now.server;
+    else leave();
+  }
+  // A newer release is installed as soon as it is seen, as the herdr sidebar does: once for each version (again
+  // after a while, should the start have been lost), and never one whose install failed until it is asked for by hand.
+  let tried = null; // { version, at }
+  let updating = false;
+  async function lookRelease() {
+    if (!selfUpdate || updating || !clients.size) return;
+    updating = true;
+    try {
+      const said = await run(['update', '--status', '--json']);
+      const r = JSON.parse(said.out.trim().split('\n').pop());
+      const u = r.update;
+      if (!r.available || !r.latest || u?.state === 'running') return;
+      if (u?.state === 'failed' && (u.to === r.latest || !u.to)) return;
+      if (tried?.version === r.latest && Date.now() - tried.at < WEB.updateAgainMs) return;
+      tried = { version: r.latest, at: Date.now() };
+      const went = await run(['update', '--bg', '--json']);
+      log(`herdr-channels ${r.latest} is out: ${/"started":true/.test(went.out) ? 'installing it' : oneLine(went.out || went.err, 200)}.`);
+    } catch { /* no answer: next time */ } finally { updating = false; }
+  }
   let listText = null;
   let listTimer = null;
   let threadTimer = null;
@@ -690,23 +815,29 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const sig = `${st.size}:${st.mtimeMs}`;
     const had = scans.get(file);
     if (had?.sig === sig) return had.pubs;
-    const pubs = artifactsIn(readFileSync(file, 'utf8'));
+    const { pubs, off, can } = publishesIn(readFileSync(file, 'utf8'));
+    Object.assign(pubs, { off, can, when: st.mtimeMs }); // whether this session can publish, and why not
     scans.set(file, { sig, pubs });
     return pubs;
   };
   // A channel's artifacts, newest first: each once, with the chat or task that last published it. Without a name,
   // every channel's (the archived ones too: a page outlives the channel that made it).
+  // `off` is why nothing can be published here, when that is so ({ why, text }): Claude Code's settings say it, or
+  // the session that last had something to say about it was refused, or has no tool to publish with.
   async function artifactsOf(name = null) {
     const data = JSON.parse(listText ?? await list());
     const ch = name === null ? { everything: true, all: true } : (data.channels ?? []).find((c) => c.name === name);
-    if (!ch) return [];
+    if (!ch) return { list: [], off: null };
+    const said = [];
     const from = new Map();
     const all = [];
     const theirs = new Map(); // a task elsewhere → its publishes
     const see = (session, who) => {
       if (!session || !SESSION.test(session)) return;
       const away = far?.reads ? elsewhere.get(session) : null;
-      for (const p of publishesOf(session)) {
+      const pubs = publishesOf(session);
+      if (pubs.can != null) said.push(pubs);
+      for (const p of pubs) {
         if (away) theirs.set(away, [...(theirs.get(away) ?? []), p]); else all.push(p);
         const was = from.get(p.id);
         if (!was || Date.parse(p.at ?? 0) >= Date.parse(was.at ?? 0)) from.set(p.id, { at: p.at, who, n: (was?.n ?? 0) + 1 }); else was.n += 1;
@@ -719,7 +850,10 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const now = keepArtifacts(artDir, all);
     for (const [away, pubs] of theirs) for (const [id, m] of await keep(pubs, away)) now.set(id, m);
     sweep().catch((err) => log(`far: ${err.message}`));
-    return [...from].filter(([id]) => now.has(id)).map(([id, f]) => { const m = now.get(id); return { art: id, url: m.url, title: m.title || 'Untitled page', page: Boolean(m.page), behind: Boolean(m.behind), v: m.v ?? null, at: f.at, n: f.n, from: f.who }; }).sort((a, b) => Date.parse(b.at ?? 0) - Date.parse(a.at ?? 0)).slice(0, 60);
+    const last = said.sort((a, b) => b.when - a.when)[0];
+    const off = (far?.reads ? null : artifactsOffBySettings({ home, managed })) ?? (last?.can === false ? last.off ?? { why: 'tool', text: OFF.tool } : null);
+    const rows = [...from].filter(([id]) => now.has(id)).map(([id, f]) => { const m = now.get(id); return { art: id, url: m.url, title: m.title || 'Untitled page', page: Boolean(m.page), behind: Boolean(m.behind), v: m.v ?? null, at: f.at, n: f.n, from: f.who }; }).sort((a, b) => Date.parse(b.at ?? 0) - Date.parse(a.at ?? 0)).slice(0, 60);
+    return { list: rows, off: off ? { why: off.why, text: off.text } : null };
   }
   // One file of an artifact's copy, for the frame that shows it. The page itself goes out whole and dark, under
   // a policy that lets it run and load only what claude.ai lets it.
@@ -784,7 +918,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const where = away ? { away: away.machine, ...(far.troubleOf(away.ref) ? { unreached: true } : {}) } : {};
     if (!file) return { file: null, sig: `none${where.unreached ? ':unreached' : ''}`, data: { session, missing: true, items: [], working: false, title: '', model: null, more: false, ...where } };
     const st = statSync(file);
-    return { file, sig: `${st.size}:${st.mtimeMs}${where.unreached ? ':unreached' : ''}`, read: async () => ({ ...(await withArts({ session, ...parseThread(readFileSync(file, 'utf8')) }, away)), ...where }) };
+    return { file, sig: `${st.size}:${st.mtimeMs}${where.unreached ? ':unreached' : ''}`, read: async () => { const th = parseThread(readFileSync(file, 'utf8')); if (!away) settleJobs(th.jobs, runOf(home, session)); return { ...(await withArts({ session, ...th }, away)), ...where }; } };
   }
   async function lookThread(c, session) {
     const now = await thread(session);
@@ -797,9 +931,10 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   function lookThreads() {
     for (const c of clients) for (const session of c.threads.keys()) lookThread(c, session).catch((err) => log(`thread ${session}: ${err.message}`));
   }
+  let releaseTimer = null;
   function timers() {
-    if (clients.size && !listTimer) { listTimer = setInterval(lookList, WEB.listMs); threadTimer = setInterval(lookThreads, WEB.threadMs); }
-    if (!clients.size && listTimer) { clearInterval(listTimer); clearInterval(threadTimer); listTimer = threadTimer = null; listText = null; }
+    if (clients.size && !listTimer) { listTimer = setInterval(lookList, WEB.listMs); threadTimer = setInterval(lookThreads, WEB.threadMs); releaseTimer = setInterval(lookRelease, WEB.updateMs); lookRelease(); }
+    if (!clients.size && listTimer) { clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); listTimer = threadTimer = releaseTimer = null; listText = null; }
   }
 
   // The channel's chat, running, as { address }: `channels chat <name> --bg --json` starts it when it isn't.
@@ -831,6 +966,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   async function api(req, res, url) {
     const path = url.pathname.slice('/api/'.length);
     if (req.method === 'GET' && path === 'state') return send(res, 200, await list());
+    if (req.method === 'GET' && path === 'version') return send(res, 200, hello());
     if (req.method === 'GET' && path === 'thread') {
       const session = url.searchParams.get('session') ?? '';
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
@@ -863,7 +999,14 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
       const file = await fileOf(session);
       if (!file) return send(res, 200, { session, jobs: {} });
-      return send(res, 200, { session, jobs: jobsLive(file, parseThread(readFileSync(file, 'utf8'), { keep: 1 }), url.searchParams.get('open')) });
+      const th = parseThread(readFileSync(file, 'utf8'), { keep: 1 });
+      // One whose process is gone is told as ended, so the page drops it though the transcript will never say so.
+      const local = file === findTranscript(home, session);
+      const was = new Set(th.jobs.filter((j) => j.state === 'running').map((j) => j.id));
+      if (local) settleJobs(th.jobs, runOf(home, session));
+      const jobs = jobsLive(file, th, url.searchParams.get('open'));
+      for (const j of th.jobs) if (was.has(j.id) && j.state !== 'running') jobs[j.id] = { ...jobs[j.id], state: j.state };
+      return send(res, 200, { session, jobs });
     }
     if (req.method === 'GET' && path === 'task') {
       const ref = url.searchParams.get('ref') ?? '';
@@ -873,9 +1016,9 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     }
     if (req.method === 'GET' && path === 'artifacts') {
       const channel = url.searchParams.get('channel');
-      if (channel === null) return send(res, 200, { artifacts: await artifactsOf() });
-      if (!NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
-      return send(res, 200, { channel, artifacts: await artifactsOf(channel) });
+      if (channel !== null && !NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
+      const { list: artifacts, off } = await artifactsOf(channel);
+      return send(res, 200, { ...(channel === null ? {} : { channel }), artifacts, off });
     }
     if (req.method === 'GET' && (path === 'commands' || path === 'mcp')) {
       // What a session has: its commands and models, or its MCP servers as a session started there now finds them.
@@ -907,6 +1050,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const ping = setInterval(() => res.write(': ping\n\n'), WEB.pingMs);
       req.on('close', () => { clearInterval(ping); clients.delete(c); timers(); });
       timers();
+      event(res, 'hello', hello());
       if (listText) event(res, 'state', JSON.parse(listText)); else lookList();
       lookThreads();
       return undefined;
@@ -1070,10 +1214,15 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const isFile = Boolean(extname(rel));
     const path = join(root, isFile ? rel : 'index.html'); // every address without an extension is the app
     if (!path.startsWith(root) || !existsSync(path) || !statSync(path).isFile()) return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
+    // The app's page carries the id of the code it was drawn from, so it can tell when the server has newer.
+    if (!isFile && pageNow) return send(res, 200, readFileSync(path, 'utf8').replace('<head>', `<head>\n<meta name="channels-page" content="${pageNow}">`), TYPES['.html']);
     return send(res, 200, readFileSync(path), TYPES[extname(path)] ?? 'application/octet-stream');
   }
 
-  return createServer(async (req, res) => {
+  const codeTimer = running && code ? setInterval(lookCode, WEB.codeMs) : null;
+  codeTimer?.unref();
+  const app = createServer(async (req, res) => {
+    if (!req.url.startsWith('/api/events')) { active += 1; res.once('close', () => { active -= 1; if (moved && !active) setImmediate(lookCode); }); }
     try {
       const url = new URL(req.url, `http://127.0.0.1:${port}`);
       const framed = url.pathname.startsWith('/artifact/');
@@ -1088,17 +1237,48 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       return undefined;
     }
   });
+  app.once('close', () => { clearInterval(codeTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); });
+  app.lookCode = lookCode; // one look, as the timer takes (tests)
+  return app;
 }
 
 // `channels web [--port <n>] [--open]`: serves until it is stopped.
-export async function web({ dir = null, run, hc, home, port = WEB.port, open = false, opener = null, origins = [], far = null, features = null, promptDir = dir, listen = '127.0.0.1', ask = null, chatCwd = null }) {
-  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, log: (m) => console.error(m) });
+//
+// The server runs the code that was on disk when it started, and an update (which installs by itself) puts newer
+// code under it. So the command is two processes: the one you started, which only keeps the other running
+// (`serveAgain`), and the server itself, which watches the code on disk and, when an update has changed it, ends
+// with RESTART once nothing is being answered. The first then starts it again, on the new code, at the same address.
+// The open pages see the address answer again a moment later and, when the page's own code changed, reload
+// themselves (web/app.js: what is typed is kept).
+export async function web({ dir = null, run, hc, home, port = WEB.port, open = false, opener = null, origins = [], far = null, features = null, promptDir = dir, listen = '127.0.0.1', again = false, version = null, ask = null, chatCwd = null }) {
+  const running = { version: cloneVersion(CODE) ?? version, ...codeOf() };
+  let restart = null;
+  const asked = new Promise((done) => { restart = () => done(RESTART); });
+  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir) });
   await new Promise((done, fail) => { app.once('error', fail); app.listen(port, listen, done); });
   const at = `http://${listen === '127.0.0.1' ? 'localhost' : listen}:${port}`;
-  console.log(`Channels is at ${[at, ...origins].join(' and ')}  (ctrl+c stops it)`);
-  if (open && opener) opener(at);
-  await new Promise((done) => { process.once('SIGINT', done); process.once('SIGTERM', done); });
+  const v = running.version ? ` ${running.version}` : '';
+  console.log(again ? `Channels${v} is running now, at the same address.` : `Channels${v} is at ${[at, ...origins].join(' and ')}  (ctrl+c stops it)`);
+  if (open && opener && !again) opener(at);
+  const code = await Promise.race([asked, new Promise((done) => { process.once('SIGINT', () => done(0)); process.once('SIGTERM', () => done(0)); })]);
   app.close();
   app.closeAllConnections?.();
-  return 0;
+  return code;
+}
+
+// Keeps a server running: starts `start(again)` (a child process that serves), and starts it again each time it
+// ends with RESTART. Any other ending is this command's own. ctrl+c and a stop signal reach the server, which ends.
+export async function serveAgain({ start, log = () => {}, on = (sig, fn) => process.on(sig, fn), pause = 1500 }) {
+  let child = null;
+  let stopping = false;
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) on(sig, () => { stopping = true; try { child?.kill(sig === 'SIGINT' ? 'SIGINT' : 'SIGTERM'); } catch { /* gone */ } });
+  for (let n = 0; ; n++) {
+    const began = Date.now();
+    child = start(n > 0);
+    const code = await new Promise((done) => { child.once('exit', (c, sig) => done(c ?? (sig ? 1 : 0))); child.once('error', (err) => { log(err.message); done(1); }); });
+    child = null;
+    if (stopping || code !== RESTART) return stopping ? 0 : code;
+    // One that asks again right after it started isn't started in a tight loop.
+    if (Date.now() - began < pause) await new Promise((done) => setTimeout(done, pause));
+  }
 }

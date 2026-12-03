@@ -252,6 +252,18 @@ export function promptOptions(lines = []) {
   return out;
 }
 
+// How long something has been going: "42s", "5m 07s", "3h 05m", and in days once it is past one ("16d 14h").
+export function running(iso, now = Date.now()) {
+  const t = Date.parse(iso ?? '');
+  if (!Number.isFinite(t)) return '';
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  const two = (n) => String(n).padStart(2, '0');
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${two(s % 60)}s`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h ${two(Math.floor((s % 3600) / 60))}m`;
+  return `${Math.floor(s / 86_400)}d ${Math.floor((s % 86_400) / 3600)}h`;
+}
+
 // "2m", "3h", "4d": how long ago, in the fewest characters.
 export function age(iso, now = Date.now()) {
   const t = Date.parse(iso ?? '');
