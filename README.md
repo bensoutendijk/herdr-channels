@@ -1,29 +1,29 @@
 # herdr-channels
 
 A chat for each of your workstreams that plans the work, hands it to Claude Code and Codex sessions
-running side by side, and tells you what came back. It runs in the [Herdr](https://herdr.dev) app on
-your Mac.
+running side by side, and tells you what came back. It runs on your Mac and you use it
+[in your browser](#the-web-app).
 
-![The channels layout in Herdr. Left, the channel list, where #website has a red dot on its icon because a task waits on you. Middle, the #website chat: a one-line notice that the contributing task finished, then the chat answering where each task stands: contributing and page-title done, hero-headline waiting on the user to pick a headline, pricing-page still running. Right, the tasks panel: hero-headline under Needs input, and pricing-page, page-title and contributing ready for review](preview.png)
+![The web app on #storefront. Left, the channel list with storefront selected and an orange 1 beside it. Middle, the chat as message bubbles: your message on the right asking for a task named pickup window, a folded line Ran a command, a label for the task pickup window marked Needs you in orange, the chat saying the pickup window task asks how long an order is held, with the task's name as a link and the two options listed, and two reply buttons, 3 days and 7 days, above the message box.](docs/web-chat.png)
 
 You talk to a channel's chat. It writes a brief for each piece of work and starts a task for it: a
 whole Claude Code or Codex session of its own. You keep talking while the tasks run. When one
 finishes, the chat hears about it in one line and tells you what matters. When one needs you, the
-chat says so, the sidebar and the tasks panel mark it, and you answer it in the task's own view.
+chat says so, the channel list and the tasks panel mark it, and you answer it in the task's own view.
 
 ## What it does
 
 - **A chat per workstream.** Each channel (`#website`, `#api-server`) has a long-lived chat, on Claude
   Code or Codex, with instructions of its own. It keeps its history when it restarts.
 - **Tasks that are real sessions.** A task is a full Claude Code or Codex session working in a repo,
-  with its own brief. Many run at once. Open any of them live in the tasks panel and type into it.
+  with its own brief. Many run at once. Open any of them live in the tasks panel and write to it.
 - **News without noise.** A finished task reaches the chat as a one-line notice, the way a subagent's
   result does. A notice gate, with a small judge, keeps out what moves nothing: a rephrasing, a small
   fix, a report you already read.
 - **Answer tasks from the chat.** A task's question, permission prompt or Codex approval reaches the
   chat in one line, and the chat puts it to you one question at a time, with its own pick. Your reply
   goes back to the task word for word and the task carries on, so you needn't open it. The tasks panel
-  marks it *Needs input* too, and a red dot in the sidebar marks its channel, if you'd rather answer it
+  marks it *Needs input* too, and its channel is marked in the list, if you'd rather answer it
   in its own view.
 - **Routines.** Prompts a chat gets on a schedule ("every weekday at 9, ask me for my plan"). Set
   them up in a dialog or by asking the chat, run one now, and see why a run didn't happen.
@@ -31,10 +31,10 @@ chat says so, the sidebar and the tasks panel mark it, and you answer it in the 
   and in the Claude app, where you can answer them. Cloud tasks run at claude.ai/code while the Mac
   sleeps. Both are off until you turn them on.
 - **Keeps itself current.** New releases install themselves, and chats and tasks move to a newer
-  Claude Code or Codex on their own, never cutting into a turn. One toast says when it is done.
+  Claude Code or Codex on their own, never cutting into a turn.
 - **One Mac, or a hub.** Everything runs on your Mac by default: the store is a folder on disk and
-  tasks run under your own `claude` and `codex`. The sidebar can also front a store on a home server
-  that keeps the chats running while the laptop sleeps.
+  tasks run under your own `claude` and `codex`. A sidebar in the [Herdr](#herdr) app can also front
+  a store on a home server that keeps the chats running while the laptop sleeps.
 
 ## Why tasks, not subagents
 
@@ -44,7 +44,7 @@ while, that you want to watch or steer, or that should outlive the conversation 
 | | Subagent | Task |
 |---|---|---|
 | Lives | Inside the session that started it | On its own, as long as the work takes |
-| You can talk to it | Only through the agent that started it | Yes: open it and type |
+| You can talk to it | Only through the agent that started it | Yes: open it and write |
 | Its own view | A line in the parent's transcript | A live session in the tasks panel |
 | When the chat restarts | Gone | Keeps running |
 | Harness | The parent's | Claude Code or Codex, per task, or the cloud |
@@ -62,7 +62,9 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | A listener per chat | Reads the tasks' records every few seconds, turns finishes and questions into events, and runs the notice gate |
 | The notice gate and judge | Rules, then a short `claude -p` call, decide whether a finish is worth a turn of the chat |
 | The notice server | An MCP server that pushes each notice into a Claude Code chat |
-| The Herdr mod | The sidebar, header bar, tasks panel and dialogs |
+| The web app | The channel list, chats, tasks and dialogs, in your browser |
+| The session host | Runs chats and Claude Code tasks with no terminal |
+| The Herdr mod | Optional: the same as a sidebar and panels in the Herdr app |
 | Harnesses | Claude Code and Codex behind one interface ([docs/harnesses.md](docs/harnesses.md)) |
 | The timer | A launchd agent that runs `channels tick` every minute: routines, and the update check |
 
@@ -85,19 +87,18 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | `bin/slash.mjs` | The web app's `/` menu: asking Claude Code what a session can run, and typing a command into its terminal |
 | `bin/threads.mjs`, `bin/catalog.mjs` | [How the web app gets its data](#how-the-web-app-gets-its-data): conversations held open and read by what their transcripts gain, and the record of what every session published |
 | `bin/far.mjs` | [The web app on a server](#the-web-app-on-a-server): reading tasks on a store's other machines through the store's own command |
-| `install.mjs` | Installer for the command, mod and layout |
+| `install.mjs` | Installer for the command, its background services and, when asked for, the Herdr mod |
 | `test/` | Tests for the command and the installer |
 | `preview.png`, `docs/` | Screenshots of the layout, taken in a sandbox with demo channels |
 
 ## Requirements
 
 - macOS
-- The [Herdr desktop app](https://herdr.dev/download) (Herdr.app, Apple silicon), opened at least
-  once (this creates `~/.config/herdr-app` and installs `hc`, the herdr-core CLI). The separate
-  `herdr` terminal app (TUI) can't load mods, so it isn't enough on its own.
 - Node.js 20 or later, with npm (`brew install node`)
 - [Claude Code](https://claude.com/claude-code), signed in
-- `python3` and `git`, both included with the Xcode Command Line Tools
+- `git`, included with the Xcode Command Line Tools
+
+[Herdr](#herdr) is not needed. Codex chats, and a store on another machine, still run in it.
 
 ## Installation
 
@@ -114,55 +115,53 @@ It is more than a layout: a store, a command, and processes that watch the tasks
    git clone https://github.com/bensoutendijk/herdr-channels
    ```
 
-3. Trust the projects folder in Claude Code. Background sessions only start in a trusted folder.
+3. Trust the projects folder in Claude Code. Tasks only start in a trusted folder.
    Run `claude` there, accept the trust prompt, then type `/exit`:
 
    ```sh
    cd ~/projects && claude
    ```
 
-4. Install the Herdr desktop app, then open it once so that its configuration folder and `hc`
-   exist. It updates itself after this:
-
-   ```sh
-   curl -fsSL https://releases.herdr.dev/app/install.sh | sh
-   ```
-
-   Or download [Herdr.dmg](https://releases.herdr.dev/app/Herdr.dmg) and drag it to Applications.
-
-5. Run the installer:
+4. Run the installer:
 
    ```sh
    node ~/projects/herdr-channels/install.mjs
    ```
 
-6. If `~/.local/bin` is not on your `PATH`, add it so `channels` is available in a terminal. The mod
-   and the chats find the command without this step.
+5. Open the app, make a channel with **+** and say something to its chat:
+
+   ```sh
+   open http://localhost:4780
+   ```
+
+6. If you want the `channels` command in a terminal and `~/.local/bin` is not on your `PATH`, add it.
+   The app and the chats find the command without this step.
 
    ```sh
    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && exec zsh
    ```
 
-7. Verify the installation:
+## Herdr
 
-   ```sh
-   herdr-app check ~/.config/herdr-app/mods/channels
-   channels create general
-   channels list
-   ```
-
-   herdr now shows the channels layout with `#general` in the sidebar. Select it to open its chat.
-   Press `ctrl-shift-l` to switch between layouts.
+herdr-channels started as a layout of the [Herdr desktop app](https://herdr.dev/download), and still
+offers it: `node install.mjs --herdr` also copies the mod and layout into `~/.config/herdr-app` and
+selects the layout (open Herdr.app once first; the separate `herdr` terminal app can't load mods).
+Verify it with `herdr-app check ~/.config/herdr-app/mods/channels`, and press `ctrl-shift-l` to switch
+between layouts. The mod needs `python3`. Without `--herdr`, an install on a Mac where the
+[session host](#the-session-host) runs removes the mod an earlier install added there; the mod for
+[a store on another machine](#a-store-on-another-machine) stays.
 
 ### Installer options
 
 The installer:
 
 - writes the `channels` command to `~/.local/bin`,
-- copies the mod and layout into `~/.config/herdr-app`,
-- selects the channels layout, and
 - adds the routines timer: a launchd user agent, `~/Library/LaunchAgents/dev.herdr-channels.tick.plist`,
-  that runs `channels tick` every minute (see [Routines](#routines)).
+  that runs `channels tick` every minute (see [Routines](#routines)),
+- adds [the session host](#the-session-host) and the service that keeps [the web app](#the-web-app)
+  running, and
+- with `--herdr`, or where it can't add the session host, copies the [Herdr](#herdr) mod and layout
+  and selects the layout.
 
 On a first install in a terminal, the installer asks whether to turn on [Remote Control](#remote-control);
 the answer is no unless you type `y`. An install with neither `--remote-control` nor `--no-remote-control`
@@ -189,6 +188,7 @@ on). Running the installer again updates a previous installation in place.
 | `--no-cloud` | | Turn cloud tasks off again |
 | `--codex` | on when `codex` is found | Let tasks run on OpenAI's Codex CLI as well as Claude Code (see [Codex tasks](#codex-tasks)) |
 | `--no-codex` | | Turn Codex tasks off again |
+| `--herdr` | off | Also install the [Herdr](#herdr) mod and layout |
 | `--no-timer` | | Install without the routines timer and the session host |
 | `--no-host` | | Install without [the session host](#the-session-host) |
 | `--no-web` | | Install without the service that keeps [the web app](#the-web-app) running |
@@ -384,6 +384,11 @@ With a store on another machine, the menu item and the key work only when that m
 lists the `refresh-all` feature.
 
 ## Usage
+
+These are the [Herdr](#herdr) sidebar and panels. The same channels, chats, tasks and routines are in
+[the web app](#the-web-app).
+
+![The channels layout in Herdr. Left, the channel list, where #website has a red dot on its icon because a task waits on you. Middle, the #website chat: a one-line notice that the contributing task finished, then the chat answering where each task stands: contributing and page-title done, hero-headline waiting on the user to pick a headline, pricing-page still running. Right, the tasks panel: hero-headline under Needs input, and pricing-page, page-title and contributing ready for review](preview.png)
 
 - **Everything.** The top of the sidebar, above the channels: one chat across all of them, and one
   tasks panel for every channel's tasks. Its chat sees every channel (`channels list`, `channels read`
@@ -729,9 +734,8 @@ run in their own hidden terminals, as above.
 
 ## The web app
 
-`channels web` shows your channels in a browser instead of in Herdr: the same channels, chats and
-tasks, as a chat page, with no terminal on screen. It is an early version, beside the Herdr layout, not
-yet in place of it.
+The web app is your channels in a browser: chats and tasks as a chat page, with no terminal on
+screen. The installer keeps it running at `http://localhost:4780`; `channels web` starts it by hand.
 
 ```
 channels web            # then open http://localhost:4780
@@ -1765,7 +1769,7 @@ refuse to send input unless the sandbox's Herdr window is frontmost (`dev/sandbo
 node ~/projects/herdr-channels/install.mjs --uninstall
 ```
 
-This unloads the routines timer and deletes its plist, and removes the `channels` command and the
+This unloads the background services and deletes their plists, and removes the `channels` command and any
 mod and layout this repository installed. Only files the installer marked as its own are removed;
 a mod or layout called `channels` that came from elsewhere is left alone. The task cards mod an
 earlier install copied is removed too, if an update hasn't already. Pass `--label`, `--bin`, `--chat-mod` or `--app-home` if you installed with them.

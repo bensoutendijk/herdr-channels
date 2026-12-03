@@ -120,7 +120,7 @@ async function up(argv) {
   save(s);
 
   // herdr-channels from this working tree, with a launchd label of its own.
-  const inst = sh(s, process.execPath, [join(REPO, 'install.mjs'), '--projects', projects, '--label', s.label, ...(s.timer ? ['--web-port', `${s.webPort}`] : ['--no-timer'])]);
+  const inst = sh(s, process.execPath, [join(REPO, 'install.mjs'), '--projects', projects, '--label', s.label, '--herdr', ...(s.timer ? ['--web-port', `${s.webPort}`] : ['--no-timer'])]);
   if (inst.status !== 0) die(`install failed:\n${inst.stdout}${inst.stderr}`);
   const wrapper = join(home, '.local', 'bin', 'channels');
   if (existsSync(wrapper)) {

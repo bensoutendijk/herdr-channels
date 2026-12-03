@@ -1864,7 +1864,7 @@ function claudeBody(o) {
   const d = o.d;
   if (o.view === 'status') {
     const a = d.account;
-    return `<div class="cc-kv">${kv('Claude Code', d.version ?? 'not found')}${kv('Model', d.model ?? 'not said yet')}${kv('Folder', d.cwd)}${kv('Permission mode', d.mode)}${kv('Signed in', !a ? 'Claude Code didn’t say' : !a.signedIn ? 'No: run claude there and sign in' : [a.how, a.email, a.org && !(a.email && a.org.includes(a.email)) ? a.org : null].filter(Boolean).join(' · '))}${kv('Runs', d.hosted ? `On ${where()}, with no terminal` : 'In a terminal')}${kv('Session', d.session_id)}</div><span class="help">MCP servers are under /mcp, plan limits under /usage.</span>`;
+    return `<div class="cc-kv">${kv('Claude Code', d.version ?? 'not found')}${kv('Model', d.model ?? 'not said yet')}${kv('Folder', d.cwd)}${kv('Permission mode', d.mode)}${kv('Signed in', !a ? 'Claude Code didn’t say' : !a.signedIn ? 'No: run claude there and sign in' : [a.how, a.email, a.org && !(a.email && a.org.includes(a.email)) ? a.org : null].filter(Boolean).join(' · '))}${kv('Runs', d.hosted ? `On ${where()}, with no terminal` : d.session_id ? 'In a terminal' : 'Not started yet: your first message starts it')}${kv('Session', d.session_id)}</div><span class="help">MCP servers are under /mcp, plan limits under /usage.</span>`;
   }
   if (o.view === 'permissions') {
     const LIST = { allow: 'allow', ask: 'ask', deny: 'deny', additionalDirectories: 'folder' };
