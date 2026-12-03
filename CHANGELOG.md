@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.27.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.26.1...v2.27.0) (2026-12-03)
+
+### Features
+
+* Channel chats run in the web app with no terminal, and survive crashes and restarts ([#124](https://github.com/bensoutendijk/herdr-channels/issues/124)) ([a3769c1](https://github.com/bensoutendijk/herdr-channels/commit/a3769c11d88d0145d3b9a7d9baaa5f47aadda52a))
+
 ## [2.26.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.26.0...v2.26.1) (2026-12-03)
 
 ### Bug Fixes
