@@ -488,7 +488,9 @@ export function refreshChats(wrapper, { store = null, update = Boolean(process.e
 // in bin/web.mjs). One that already does leaves a note of itself in the store (web-keeper-<pid>.json) and is left
 // alone. The page's address doesn't change; the server no longer belongs to the terminal it was started in
 // (`channels web --stop` stops it), and what it prints goes to web.log in the store.
-export function webServers({ script, ps = () => spawnSync('ps', ['-xo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '' }) {
+// This person's processes that run `<script> web …`, each with its options and the store it was started for (the
+// CHANNELS_DIR the command gave it: `ps -E` prints a process's environment after its command).
+export function webServers({ script, ps = () => spawnSync('ps', ['-Exwwo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024 * 1024 }).stdout ?? '' }) {
   const out = [];
   for (const line of `${ps()}`.split('\n')) {
     const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
@@ -496,15 +498,19 @@ export function webServers({ script, ps = () => spawnSync('ps', ['-xo', 'pid=,pp
     const words = m[3].split(/\s+/);
     const at = words.indexOf(script);
     if (at < 0 || words[at + 1] !== 'web') continue;
-    out.push({ pid: Number(m[1]), ppid: Number(m[2]), args: words.slice(at + 2) });
+    const rest = words.slice(at + 2);
+    const env = rest.findIndex((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+    const store = rest.slice(env < 0 ? rest.length : env).find((w) => w.startsWith('CHANNELS_DIR='))?.slice('CHANNELS_DIR='.length) ?? null;
+    out.push({ pid: Number(m[1]), ppid: Number(m[2]), args: env < 0 ? rest : rest.slice(0, env), store });
   }
   return out;
 }
 export function restartOldWeb({ script, wrapper, store, servers = webServers, kill = (pid, sig) => process.kill(pid, sig), start = spawn, waitMs = 8000 }) {
   try {
     const kept = (pid) => existsSync(join(store, `web-keeper-${pid}.json`));
-    // Another command's store (--command) isn't this install's; --stop isn't a server.
-    const old = servers({ script }).filter((s) => s.pid !== process.pid && !kept(s.pid) && !kept(s.ppid) && !s.args.includes('--command') && !s.args.includes('--stop'));
+    // Only a server that was started for this store, by this install's command: one whose store can't be told, or
+    // that shows another command's store (--command), is left alone. --stop isn't a server.
+    const old = servers({ script }).filter((s) => s.store === store && s.pid !== process.pid && !kept(s.pid) && !kept(s.ppid) && !s.args.includes('--command') && !s.args.includes('--stop'));
     const done = [];
     for (const s of old) {
       try { kill(s.pid, 'SIGTERM'); } catch { continue; }
