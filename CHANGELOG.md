@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.30.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.29.0...v2.30.0) (2026-12-03)
+
+### Features
+
+* The web app starts at login and keeps itself running and current, with no Herdr needed ([#127](https://github.com/bensoutendijk/herdr-channels/issues/127)) ([76ee23e](https://github.com/bensoutendijk/herdr-channels/commit/76ee23ed297a485f60e50812993ca360ac727d7a))
+
 ## [2.29.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.28.0...v2.29.0) (2026-12-03)
 
 ### Features
