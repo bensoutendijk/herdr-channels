@@ -1008,9 +1008,10 @@ channel chats through Claude Code's programmatic interface (the Agent SDK, insta
 this clone, using your own `claude` and its sign-in). It is a separate process from `channels web`, so
 closing or updating the web app doesn't stop a chat's turn.
 
-- **Moving a chat.** A chat moves to the host with your first message to it from the web app: same
-  conversation, same history, its terminal closed. One that is mid-turn or has words typed in its
-  prompt isn't moved yet: the message goes to its terminal and the page says why.
+- **Moving a chat.** Chats move to the host by themselves, each as soon as it is free: same
+  conversation, same history, its terminal closed. One that is mid-turn, asks something, has words
+  typed in its prompt or has a background command running waits until it is done. A message sent to
+  one that is still waiting goes to its terminal, and the page says why.
 - **One owner.** A chat the host runs is opened nowhere else: its terminal in Herdr only says where it
   went. `channels host release <channel>` gives it back to a terminal.
 - **Nothing is lost.** A message is written down before it is handed over. If the host is killed or the
@@ -1023,7 +1024,7 @@ closing or updating the web app doesn't stop a chat's turn.
 ```
 channels host                      # whether it runs, and each chat it holds
 channels host move <channel>       # move a chat to it now
-channels host release <channel>    # give it back to a terminal (--force while it works)
+channels host release <channel>    # give it back to a terminal (--force while it works), until you message it there again
 ```
 
 `node install.mjs --no-host` installs without it. Its log is `host/host.log` in the store.
