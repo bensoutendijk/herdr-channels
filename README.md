@@ -764,9 +764,13 @@ channels web --port 5000
 - **Plans.** When the chat or a task asks to start on a plan, the plan shows whole above the message
   box, with **Start on the plan** and **Keep planning**; typed words say what to change. It stays in
   the conversation, marked approved or not.
+
+  <img src="docs/web-plan.png" width="720" alt="The #storefront chat in the web app with a form above the message box: The chat has a plan. Start on it?, then the plan, headed Cart total: multiply price by quantity, with three bullets, and the buttons Start on the plan and Keep planning, beside the words Or say what to change below.">
 - **When a request fails.** An error that ends a turn (the API overloaded, a usage limit, a sign-in
   that ran out) shows as an error and not as an answer, with what to do about it and a button that
   puts your message back in the box.
+
+  <img src="docs/web-error.png" width="720" alt="The #storefront chat. The plan is in the conversation, marked Approved, with the chat's answer under it. After a further message, a block with an orange border headed It stopped on an error says API Error: 529 Overloaded, a server-side issue, and has a button, Put my message back.">
 - **A task, up close.** An open task is where the code work shows. Under its name: the project folder
   it works in, its branch, and a link for each pull request its conversation names. A folded line of
   work opens to every step in full: a command and what it printed, an edit as the lines taken out and
@@ -801,7 +805,7 @@ channels web --port 5000
   and the app says so in a line. A task that has no terminal
   of its own takes its skills, and none of Claude Code's own commands.
 
-  <img src="docs/web-slash.png" width="720" alt="The #demo chat in the web app with /co typed in the message box. Above the box a list of commands, each with what it is for: /code-review, lit, then /compact, /config, /context, /usage, and others whose names hold co, one of them marked synced. Its foot says arrows to move, Enter or tab to pick, esc to close. The message box has a / button, lit, and the model, Sonnet 5.5, with a small arrow.">
+  <img src="docs/web-slash.png" width="720" alt="The #storefront chat in the web app with /co typed in the message box. Above the box a list of commands, each with what it is for: /code-review, lit, then /compact, /config, /context, /usage, and others whose names hold co, one of them marked synced. Its foot says arrows to move, Enter or tab to pick, esc to close. The message box has a / button, lit, and the model, Sonnet 5.5, with a small arrow.">
 - **Talking.** Hold Space in an empty message box (or with the keyboard nowhere) and talk; let go
   to finish, Escape throws it away. The microphone button does the same by clicks. The words are
   made by the browser's own speech recognition (in Chrome that is the browser maker's service, so
