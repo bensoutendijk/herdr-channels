@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.23.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.22.1...v2.23.0) (2026-12-03)
+
+### Features
+
+* The web app moves to a new version by itself, shows the version it runs, and says when artifacts are off ([#114](https://github.com/bensoutendijk/herdr-channels/issues/114)) ([6f46657](https://github.com/bensoutendijk/herdr-channels/commit/6f4665769e94b253616e40547661bdb3a2db09f7))
+
 ## [2.22.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.22.0...v2.22.1) (2026-12-03)
 
 ### Bug Fixes
