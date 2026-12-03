@@ -799,6 +799,8 @@ channels web --port 5000
   line opens onto what it did and what it reported.
 
   <img src="docs/web-background-work.png" width="720" alt="The #storefront chat after its turn has ended. Above the message box a strip headed Still working in the background has three rows, each with a turning ring and how long it has run: the helper Hoodie pages, opened to show its three steps so far; the helper Tee pages; and the command Check the product pages, whose latest line says checked page 7 of 12.">
+
+  <img src="docs/web-todo.png" width="720" alt="The #storefront chat with the strip above the message box showing a To do row, 1 of 4 done, Checking the tee pages, opened to the list: Check the hoodie pages ticked and struck through, Checking the tee pages with a turning ring, then Run the page check and Report still to do.">
 - **When it can't reach the computer.** If `channels web` stops or the computer sleeps, a bar under
   the channel's name says so and the page keeps trying; it clears by itself when the server is back.
   A message sent meanwhile isn't lost: it stays in the box, with a line saying nothing was sent.

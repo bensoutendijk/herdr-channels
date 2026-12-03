@@ -938,7 +938,9 @@ const elapsed = (at) => {
 // What a conversation has running now: the jobs its transcript started, less those seen to have ended since.
 function runningOf(sid, th) {
   const live = S.live.get(sid) ?? {};
-  return (th?.jobs ?? []).filter((j) => j.state === 'running' && !(live[j.id]?.state && live[j.id].state !== 'running'));
+  // One whose end was never written (its session died under it) isn't shown as running for ever.
+  const stale = (j) => !th.working && Date.now() - new Date(j.at).getTime() > 12 * 3600 * 1000;
+  return (th?.jobs ?? []).filter((j) => j.state === 'running' && !stale(j) && !(live[j.id]?.state && live[j.id].state !== 'running'));
 }
 function workHtml(sid, th) {
   if (!sid || !th) return '';
