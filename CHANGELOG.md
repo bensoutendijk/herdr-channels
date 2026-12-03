@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.31.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.30.0...v2.31.0) (2026-12-03)
+
+### Features
+
+* Routines in the web app: make, switch, run and read them, and a run is one line in the chat ([#128](https://github.com/bensoutendijk/herdr-channels/issues/128)) ([8b40806](https://github.com/bensoutendijk/herdr-channels/commit/8b40806561fcfb77cca9be29195446ba576e8471))
+
 ## [2.30.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.29.0...v2.30.0) (2026-12-03)
 
 ### Features
