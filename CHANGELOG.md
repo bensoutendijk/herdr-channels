@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.24.2](https://github.com/bensoutendijk/herdr-channels/compare/v2.24.1...v2.24.2) (2026-12-03)
+
+### Performance Improvements
+
+* The web app opens at once on a reload, however long the chat, and loads older messages as you scroll up ([#118](https://github.com/bensoutendijk/herdr-channels/issues/118)) ([7047dda](https://github.com/bensoutendijk/herdr-channels/commit/7047dda5a73cd43dc36269f0b643fc2e93e07875))
+
 ## [2.24.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.24.0...v2.24.1) (2026-12-03)
 
 ### Bug Fixes
