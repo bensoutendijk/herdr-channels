@@ -768,6 +768,11 @@ channels web --port 5000
   browser, which asks your leave at your first message.
 
   <img src="docs/web-pictures.png" width="720" alt="The #design chat in the web app: a message asking it to look at an image, the folded line Read a file with a thumbnail of the image under it, and a question above the message box, which parts of the screen should be tidied, with Sidebar and Task panel ticked in their boxes, Header not, the words Pick one or more, and a Send button.">
+- **When only the terminal can answer.** A dialog Claude Code draws only in a terminal (a sign-in, an
+  MCP server's question, a settings screen) is said above the message box, with **Close it** for a
+  chat; words sent while one is open are held back, not typed into it.
+
+  <img src="docs/web-waiting.png" width="720" alt="A form above the web app's message box: The chat is waiting on something only its terminal shows. Claude Code says: dialog open. This page can't draw that. A button, Close it, and the words Closing is pressing Esc there.">
 - **Plans.** When the chat or a task asks to start on a plan, the plan shows whole above the message
   box, with **Start on the plan** and **Keep planning**; typed words say what to change. It stays in
   the conversation, marked approved or not.
@@ -794,7 +799,7 @@ channels web --port 5000
   words you selected), copy it, copy it as Markdown, copy a link to it, copy a code block, or edit
   one of your own and send it again. The same three as buttons when the pointer is on a message.
   Channels and tasks have a menu of their own; Shift with a right-click gives the browser's. ↑ in
-  an empty box brings back your last message.
+  an empty box brings back what you sent, one further back each time, and ↓ comes forward.
 
   <img src="docs/web-message-menu.png" width="720" alt="The #storefront chat. A message of the person's has a picture above it, a green thumbnail reading BLUE 42, and asks what two words are written in the image; the chat read the file and answered BLUE 42. A menu is open on that answer: Reply to this message, Copy message, Copy link to message. Below, a message that replies to it shows the quoted words BLUE 42 above Say only: got it.">
 - **Skills and commands.** Type `/` at the start of a message (or press the / button) for the

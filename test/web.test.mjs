@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, pictureOf, runOf, settleJobs, shellRun, shellWords, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
+import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, pictureOf, runOf, settleJobs, shellRun, shellWords, stuckOf, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
 import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf, running, waitsOf } from '../web/text.js';
 import { joinWords, listen } from '../web/voice.js';
@@ -688,4 +688,20 @@ test('what newly waits on the person is told apart by a key that holds while it 
   assert.deepEqual([...waits.keys()], ['chat:p1', 'needs:m/1', 'new:m/2']);
   assert.deepEqual(waits.get('needs:m/1'), { title: 'Badge needs you', body: '#shop', to: { channel: 'shop', pane: 'tasks', task: 'm/1' } });
   assert.equal(waits.get('chat:p1').title, '#shop needs you');
+});
+
+test('a session waiting on what the page cannot draw is told, once it has waited a moment', () => {
+  const live = new Map([['a', { status: 'waiting', waitingFor: 'dialog open' }], ['b', { status: 'waiting', waitingFor: 'permission prompt' }], ['c', { status: 'busy' }]]);
+  const since = new Map();
+  const held = [{ session_id: 'b' }];
+  assert.deepEqual(stuckOf(['a', 'b', 'c', 'gone'], live, held, since, { now: 1000 }), {});
+  assert.deepEqual(stuckOf(['a', 'b', 'c', 'gone'], live, held, since, { now: 9000 }), { a: 'dialog open' }, 'a held prompt is the page’s to answer');
+  live.set('a', { status: 'idle' });
+  assert.deepEqual(stuckOf(['a'], live, held, since, { now: 10_000 }), {});
+  assert.equal(since.size, 0);
+});
+
+test('a recap Claude Code left for the person is drawn', () => {
+  const recap = line({ type: 'system', subtype: 'away_summary', uuid: 'a1', content: 'Fixed the cart.\nNext: tests.' });
+  assert.equal(parseThread([user('hi'), recap].join('\n')).items[1].text, 'Recap: Fixed the cart. Next: tests.');
 });

@@ -17,14 +17,15 @@ what couldn't be set up there; things that are the page's own (paste, copy, dict
 Herdr terminal takes the same commands as a chat. "Design limit" marks what typing into a terminal and reading its
 transcript can't do properly; see [the programmatic sessions research](programmatic-sessions-research.md).
 
-142 rows. In a chat: 50 work, 29 partly, 49 missing, 2 silent, 12 n/a. In a task: 32 work, 31 partly, 65 missing, 2 silent, 12 n/a.
+143 rows. In a chat: 52 work, 30 partly, 48 missing, 1 silent, 12 n/a. In a task: 34 work, 32 partly, 64 missing, 1 silent, 12 n/a.
 
 | What | Chat | Task | In the web app |
 | --- | --- | --- | --- |
 | **Open gaps, most painful first** | | | |
-| Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, folder trust, .mcp.json or CLAUDE.md import approval | **silent** | **silent** | From the code, not tried: the page has no way to see them, so it can sit on "Working" with nothing to answer. Needs the programmatic-sessions design (see its research). |
+| Dialogs at a session's start: folder trust, .mcp.json or CLAUDE.md import approval | **silent** | **silent** | Not tried: the session may not have a process record yet, so the notice below may not appear. Answer them once in a terminal. |
+| Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | The page says the session is waiting on its terminal; a chat can close the dialog. It can't be answered from the page. Tried with settings dialogs; the others not tried. Design limit. |
 | A message sent while it is working | works | partly | A task gets it as a channel event marked "not from your user" mid-turn and may refuse to act on it. Design limit until sessions are run programmatically. |
-| @ file mention | works | partly | A chat attaches the file; in a task the words arrive as text and the file is not attached. |
+| @ file mention | works | partly | A chat attaches the file; a task gets the path as words and reads it itself. |
 | @ completion of files, folders and agents | missing | missing | No list pops up while typing @. |
 | Stop one background command, helper or workflow | missing | missing | The strip shows them running; only Stop for the whole turn. |
 | Context left, and how close to a usage limit | partly | partly | Only by asking (/context, /usage view); nothing on screen warns you. A task with no terminal has neither. |
@@ -32,8 +33,7 @@ transcript can't do properly; see [the programmatic sessions research](programma
 | Retrying an API request, a stalled reply | missing | missing | Shows "Working" only; the retries are not written to the transcript. Design limit. |
 | Built-in commands in a task with no terminal (/context, /compact, /model …) | works | partly | Skills run; built-ins are answered with why not. Design limit. |
 | "Yes, and don't ask again" on a permission prompt | missing | missing | Allow once or Deny only, on purpose today: an answer from the page never makes a standing rule. |
-| A queued message | partly | partly | Looks like a sent one, a little faded; no "queued" label and no way to take it back. |
-| Session recap after time away | missing | missing | The recap lines in the transcript are not drawn; /recap in a chat works. |
+| A queued message | partly | partly | Says "Waiting its turn"; no way to take it back. |
 | Seeing all changes (/diff) | partly | partly | Each edit's before and after opens from its step; no one view of the whole diff. |
 | Syntax highlighting in code | missing | missing | Plain monospace. |
 | Mode indicator (auto, plan, accept edits) | missing | missing | Nothing says which mode the session is in. Switching is not needed: sessions run in auto mode. |
@@ -47,7 +47,7 @@ transcript can't do properly; see [the programmatic sessions research](programma
 | Attach any file | works | works | Pick, paste or drop. |
 | Paste a very long text | works | works | Becomes an attached file. |
 | Dictation | works | works | The microphone button. |
-| Recall your last message (↑) | partly | partly | Only the last one; the terminal walks back through all of them. |
+| Recall sent messages (↑ ↓) | works | works | Walks back and forward through what you sent here. |
 | Search past prompts (Ctrl+R) | missing | missing | No history search. |
 | Stop the turn (Esc) | works | works | Esc or the Stop button. |
 | Clear the box (Esc Esc), undo typing, line editing keys | works | works | The browser's own editing keys. |
@@ -77,6 +77,7 @@ transcript can't do properly; see [the programmatic sessions research](programma
 | Pull request links and branch | works | works | Shown for the conversation. |
 | Artifacts | works | works | Opened in the app. |
 | Interrupted marker | works | works | "You stopped this". |
+| Session recap after time away | works | works | Claude Code's recap line shows in the conversation (tried from a test record). |
 | Compaction | works | works | A marker where the conversation was summarized. |
 | Output style and hook messages | partly | partly | Style applies; messages a hook prints are not drawn (not tried). |
 | Custom status line | missing | missing | The terminal's own; not drawn. |
@@ -93,7 +94,7 @@ transcript can't do properly; see [the programmatic sessions research](programma
 | Plan approval | works | works | The plan whole, Start or Keep planning, kept marked in the conversation. No choice of mode to start in: auto stays. |
 | Auto mode blocking something | partly | partly | The session says so in its reply; no "Recently blocked" list or retry. |
 | Sandbox network and workflow launch prompts | partly | partly | Not tried; they would show as a plain permission prompt if the hook gets them. |
-| Model change, usage credits, stale-resume and autocompact questions | **silent** | **silent** | From the code, not tried: drawn by the terminal only. Same limit as the first row. |
+| Model change, usage credits, stale-resume and autocompact questions | partly | partly | Same as the first row: said, not answerable. Not tried. |
 | **Errors and session trouble** | | | |
 | API error ending a turn (overloaded, rate or usage limit, sign-in expired) | works | works | An error block with what to do and your message put back. Overloaded tried against a mock API; the others share the record. |
 | Waiting for a usage limit to reset | missing | missing | The error says when; no wait-and-continue. |
@@ -117,8 +118,8 @@ transcript can't do properly; see [the programmatic sessions research](programma
 | `/reload-plugins` | works | missing | Reports what loaded. (A task with no terminal: answered with why not.) |
 | `/reload-skills` | works | missing | Reports what loaded. (A task with no terminal: answered with why not.) |
 | `/goal <words\|clear>` | works | missing | Sets or clears it. (A task with no terminal: answered with why not.) |
-| `/usage` | works | missing | A view of its own from the menu (typed, it points there). Not offered in a task with no terminal. |
-| `/mcp` | partly | missing | A view from the menu: servers and their state; no sign-in or reconnect. Not offered in a task with no terminal. |
+| `/usage` | works | missing | A view of its own, from the menu or typed. Not offered in a task with no terminal. |
+| `/mcp` | partly | missing | A view, from the menu or typed: servers and their state; no sign-in or reconnect. Not offered in a task with no terminal. |
 | **Slash commands: listed, not run in this check** | | | |
 | `/init` | partly | partly | In the menu and typed into the chat; its output was not tried. |
 | `/import` | partly | partly | In the menu and typed into the chat; its output was not tried. |
