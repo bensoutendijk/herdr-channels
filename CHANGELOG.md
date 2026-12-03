@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.17.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.17.0...v2.17.1) (2026-12-03)
+
+### Bug Fixes
+
+* channels update is back in seconds and says each step; chats and tasks restart by themselves after it ([#107](https://github.com/bensoutendijk/herdr-channels/issues/107)) ([3768825](https://github.com/bensoutendijk/herdr-channels/commit/376882503c1990dfead92433e7dd170e6d1790ad))
+
 ## [2.17.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.16.0...v2.17.0) (2026-12-03)
 
 ### Features
