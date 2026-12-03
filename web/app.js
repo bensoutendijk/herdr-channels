@@ -34,6 +34,7 @@ const S = {
   slash: null, // the / menu: { box, q, i, browse } (`browse`: opened from its button, over words already typed)
   slashShut: null, // the words the / menu was closed on with Escape: it stays closed until they change
   mpick: null, // the model picker: { box, busy, error }
+  recall: null, // a sent message brought back with ↑: { box, n, text }
   picks: new Map(), // task ref → { step, answers: [] } in a question form
   trouble: null,
   ver: null, // what the server runs: { version, build, page, since }
@@ -734,7 +735,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       for (const q of it.questions) out.push(`<div class="msg" ${mark}><div class="bub"><p>${esc(q.question)}</p>${q.options.length ? `<ul>${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? `: ${esc(o.description)}` : ''}</li>`).join('')}</ul>` : ''}</div></div>`);
     }
   });
-  for (const p of pending) out.push(mineHtml(p, { attrs: 'style="opacity:.6"', bar: false }));
+  for (const p of pending) out.push(mineHtml(p, { attrs: 'style="opacity:.6"', bar: false, cap: `<span class="cap">${th?.working ? 'Waiting its turn' : 'Sending'}</span>` }));
   const last = items[items.length - 1];
   // A task that waits on you isn't working, though its turn hasn't ended: its question is what shows.
   const asks = chat ? chatPrompt(chat) : null;
@@ -835,8 +836,16 @@ ${done.length ? `<button class="grp" data-act="resolved" style="background:none;
 <div class="pan-body">${body}</div>`;
 }
 
+// A session that waits on something only its terminal draws, said so in place of a page that looks busy or idle.
+function stuckHtml(session, who, buttons) {
+  const on = session ? S.data?.stuck?.[session] : null;
+  if (!on) return '';
+  return `<div class="dock" role="group" aria-label="${who} is waiting in its terminal"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>${who} is waiting on something only its terminal shows</span></div><div class="help">Claude Code says: ${esc(on)}. This page can’t draw that.</div><div class="btns">${buttons}</div></div>`;
+}
+
 function promptHtml(t, summary) {
   const p = summary?.prompt;
+  if (!p) { const stuck = stuckHtml(t.session_id, 'This task', '<span class="help">Answer it where the task runs, in a terminal or the Claude app.</span>'); if (stuck) return stuck; }
   if (!p || (!needs(t) && !S.data?.web)) return ''; // a store on a server may not say a task needs you: its held prompt does
   const ref = refOf(t);
   if (p.plan) return planDock(p.plan, 'This task', `data-act="approve" data-ref="${esc(ref)}" data-decision="allow"`, `data-act="approve" data-ref="${esc(ref)}" data-decision="deny"`);
@@ -860,7 +869,7 @@ function promptHtml(t, summary) {
 // asks leave to do. Typing in the message box answers it too.
 function chatDockHtml(c) {
   const p = chatPrompt(c);
-  if (!p) return '';
+  if (!p) return stuckHtml(c.chat?.session_id, 'The chat', `<button class="btn pri" data-act="unstick">Close it</button><span class="help" style="flex:1;text-align:right">Closing is pressing Esc there.</span>`);
   if (p.plan) return planDock(p.plan, 'The chat', `data-act="chat-allow" data-id="${esc(p.id)}"`, `data-act="chat-deny" data-id="${esc(p.id)}"`);
   if (p.kind !== 'question') {
     return `<div class="dock" role="group" aria-label="The chat asks to go ahead"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>The chat asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-act="chat-allow" data-id="${esc(p.id)}">Allow once</button><button class="btn" data-act="chat-deny" data-id="${esc(p.id)}">Deny</button><span class="help" style="flex:1;text-align:right">Or say what to do instead below.</span></div></div>`;
@@ -1884,6 +1893,7 @@ const ACTS = {
   'task-move': async (el) => { const ref = el.dataset.ref; S.overlay = null; if (await post('task-move', { ref, channel: el.dataset.channel })) go({ channel: el.dataset.channel, pane: 'tasks', task: ref }, { replace: true }); },
   'task-stop': () => { if (S.route.task) post('task-stop', { ref: S.route.task }); },
   stop: () => { const c = current(); if (c) post('chat-stop', { channel: c.name }); },
+  unstick: () => { const c = current(); if (c) post('chat-unstick', { channel: c.name }); },
 };
 
 // A message box: what goes with the message above its words, and under them the buttons to attach, talk and send.
@@ -2136,13 +2146,20 @@ function start() {
     if (e.key === 'Escape' && S.route.art && !S.overlay && !S.menu && !S.layer && !S.lightbox && !e.target.matches?.('textarea, input')) { e.preventDefault(); go({ pane: S.route.pane, task: S.route.task, m: S.route.m }); return; }
     if (e.code === 'Space' && spaceDown(e)) return;
     // Up in an empty box brings back the last thing you said there, to change and send again.
-    if (e.key === 'ArrowUp' && e.target.matches?.('#say, #tsay') && !e.target.value) {
+    // ↑ in an empty box brings back the last message sent, and again the one before; ↓ comes forward.
+    const recalling = S.recall?.box === e.target.id && e.target.value === S.recall.text;
+    if ((e.key === 'ArrowUp' || (e.key === 'ArrowDown' && recalling)) && e.target.matches?.('#say, #tsay') && (!e.target.value || recalling)) {
       const inTask = e.target.id === 'tsay';
       const t = inTask ? taskByRef(S.route.task) : null;
       const th = inTask ? (t?.session_id ? S.threads.get(t.session_id) : null) : (current()?.chat?.session_id ? S.threads.get(current().chat.session_id) : null);
       const mine = (th?.items ?? []).filter((i, idx, all) => (i.t === 'me' && !(inTask && i.id === th.brief)) || (i.t === 'relay' && i.via === 'panel'));
-      const last = mine[mine.length - 1];
-      if (last?.text) { e.preventDefault(); editAgain(e.target.id, quoted(last.text).text); }
+      const words = mine.map((i) => quoted(i.text ?? '').text).filter(Boolean).reverse();
+      const n = (recalling ? S.recall.n : -1) + (e.key === 'ArrowUp' ? 1 : -1);
+      if (n >= words.length || (n < 0 && !recalling)) return;
+      e.preventDefault();
+      if (n < 0) { e.target.value = ''; grow(e.target); saveDraft(e.target.id); S.recall = null; return; }
+      editAgain(e.target.id, words[n]);
+      S.recall = { box: e.target.id, n, text: e.target.value };
       return;
     }
     // Typing with the keyboard nowhere goes to the message box.

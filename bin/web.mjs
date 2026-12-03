@@ -383,6 +383,7 @@ export function threadReader({ detail = false, side = false } = {}) {
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
     else if (r.type === 'system' && r.subtype === 'turn_duration' && (side || !r.isSidechain)) working = false;
     else if (r.type === 'system' && r.subtype === 'local_command' && (side || !r.isSidechain)) ran(r.content, r.uuid || `${items.length}`, r.timestamp ?? null, r);
+    else if (r.type === 'system' && r.subtype === 'away_summary' && typeof r.content === 'string' && (side || !r.isSidechain)) push({ t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: `Recap: ${oneLine(r.content, 700)}` });
     else if (r.type === 'system' && r.subtype === 'compact_boundary' && (side || !r.isSidechain)) { census = { ids: new Set([...jobs.values()].filter((j) => j.state === 'running' && !j.fg).map((j) => j.id)), listed: false, at: r.timestamp ?? null }; compacted = { t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: 'Conversation compacted' }; push(compacted); }
     else if (r.type === 'system' && r.subtype === 'informational' && r.level === 'warning' && typeof r.content === 'string' && (side || !r.isSidechain) && /^(Unknown (command|skill)|Args from unknown)/.test(r.content)) { if (/^Unknown/.test(r.content)) push({ t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: oneLine(r.content, 200) }); }
     else if (r.type === 'attachment' && r.attachment?.type === 'task_status' && (side || !r.isSidechain)) {
@@ -687,6 +688,26 @@ export const ACTIONS = {
 };
 function need(v, re, what) { if (typeof v !== 'string' || !re.test(v)) throw new Error(`That isn't ${what}.`); return v; }
 function words(v, max = 100_000) { const t = `${v ?? ''}`.trim(); if (!t) throw new Error('Nothing to send.'); return t.slice(0, max); }
+
+// Sessions waiting on something the page can't draw: Claude Code's own record says "waiting" (an MCP server's
+// question, a sign-in, a dialog opened in the terminal) and no prompt of theirs is held for the page to answer. `ids`
+// are the sessions the list names, `live` readLive's answer, `since` a map kept between looks: only one seen waiting
+// for `after` ms is told, so a prompt whose record is still being written isn't. Answers { session: waitingFor }.
+export const STUCK_MS = 4000;
+export function stuckOf(ids, live, held, since, { now = Date.now(), after = STUCK_MS } = {}) {
+  const asked = new Set(held.map((p) => p.session_id));
+  const out = {};
+  const still = new Set();
+  for (const id of ids) {
+    const rec = live.get(id);
+    if (rec?.status !== 'waiting' || asked.has(id)) continue;
+    still.add(id);
+    if (!since.has(id)) since.set(id, now);
+    if (now - since.get(id) >= after) out[id] = `${rec.waitingFor ?? 'something'}`.slice(0, 80);
+  }
+  for (const id of since.keys()) if (!still.has(id)) since.delete(id);
+  return out;
+}
 
 // The server. `run(args, { input })` runs the store's `channels` command and answers { code, out, err };
 // `hc(args)` runs herdr-core, which holds the chats' terminals.
@@ -1000,8 +1021,10 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     if (!dir) return text;
     let held = [];
     try { held = promptDir ? P.pendingPrompts(promptDir) : []; } catch { /* none readable: the list alone */ }
-    if (!held.length && !features) return text;
     const data = JSON.parse(text);
+    const stuck = stuckNow(data, held);
+    if (!held.length && !features && !Object.keys(stuck).length) return text;
+    if (Object.keys(stuck).length) data.stuck = stuck;
     if (held.length) {
       const chats = new Set((data.channels ?? []).map((c) => c.chat?.session_id).filter(Boolean));
       data.chat_prompts = Object.fromEntries(held.filter((p) => chats.has(p.session_id)).map((p) => [p.session_id, promptView(p)]));
@@ -1009,6 +1032,12 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     // A store with a command of its own: what that command can do, and whether tasks on its other machines read here.
     if (features) { data.web = { features, far: Boolean(far?.reads) }; index(data); }
     return JSON.stringify(data);
+  }
+  const waitingSince = new Map();
+  function stuckNow(data, held) {
+    if (!home || !existsSync(join(home, '.claude', 'sessions'))) return {};
+    const ids = (data.channels ?? []).flatMap((c) => [c.chat?.session_id, ...(c.tasks ?? []).filter((t) => !t.dismissed && (!data.machine || t.machine === data.machine)).map((t) => t.session_id)]).filter(Boolean);
+    try { return stuckOf([...new Set(ids)], readLive(home), held, waitingSince); } catch { return {}; }
   }
   // The list as it is now: read again, kept, and told to every open page when it changed (`all`: or not).
   // One reading at a time.
@@ -1301,7 +1330,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const r = await pickModel(hc, address, m.name);
       return r.ok ? send(res, 200, { ok: true }) : send(res, 422, { error: r.why });
     }
-    if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open') {
+    if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open' || path === 'chat-unstick') {
       const channel = need(data.channel, NAME, 'a channel');
       const text = path === 'chat-send' ? words(data.text) : null;
       // A slash command: checked against what the chat has, then typed and seen through.
@@ -1311,8 +1340,12 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (path === 'chat-open') return send(res, 200, { ok: true, started: Boolean(chat.started) });
       // Nothing was running, so there is nothing to stop (asking for the chat has started it, ready for next time).
       if (path === 'chat-stop' && chat.started) return send(res, 200, { ok: true, started: true });
+      // Words typed while a dialog is up would go into the dialog: they are held back and the person told.
+      const dialog = () => { if (!listText || !home || !existsSync(join(home, '.claude', 'sessions'))) return false; const sid = JSON.parse(listText).channels?.find((c) => c.name === channel)?.chat?.session_id; return Boolean(sid) && readLive(home).get(sid)?.waitingFor === 'dialog open'; };
+      if (path === 'chat-send' && dialog()) return send(res, 422, { error: 'The chat has a dialog open in its terminal. Close it first.' });
       let r;
       if (path === 'chat-stop') r = await hc(['interrupt', chat.address]);
+      else if (path === 'chat-unstick') r = await hc(['keys', chat.address, 'esc']);
       else {
         // One message at a time into a chat, each after the one before it, and the first only once a chat just
         // started shows its prompt. "--" keeps words that open with a dash from being read as an option.
