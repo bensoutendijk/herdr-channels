@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [2.16.0](https://github.com/bensoutendijk/herdr-channels/compare/v2.15.1...v2.16.0) (2026-12-03)
+
+### Features
+
+* The web app takes pictures and files, has a menu on every message, and listens when you hold Space ([#104](https://github.com/bensoutendijk/herdr-channels/issues/104)) ([bd2a336](https://github.com/bensoutendijk/herdr-channels/commit/bd2a336ee2f9798a7da8b25dbc7e0481689f4416))
+
 ## [2.15.1](https://github.com/bensoutendijk/herdr-channels/compare/v2.15.0...v2.15.1) (2026-12-03)
 
 ### Bug Fixes
