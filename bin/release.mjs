@@ -1,12 +1,12 @@
 // Versions and updates: herdr-channels is released on GitHub (semantic-release tags vX.Y.Z on every merge to main and
-// publishes a GitHub Release), and an installed Mac learns about a newer release from there.
+// publishes a GitHub Release), and an install learns about a newer release from there.
 //
 // - The version: install.mjs reads it from the clone (`git describe`): "1.2.0" on a release tag, "1.2.0+3.gabc1234"
 //   past one, with ".dirty" for changes not committed, and null in a clone without tags. It goes into build.json in
 //   the store, beside the build id.
 // - The check: GET https://github.com/<repo>/releases.atom (the releases' Atom feed), unauthenticated, with a
 //   generic User-Agent and the last answer's ETag (If-None-Match), and nothing else (no version, no machine, no
-//   account). The answer is cached in the store (release.json, with the ETag); the launchd tick asks again once it is
+//   account). The answer is cached in the store (release.json, with the ETag); the timer's tick asks again once it is
 //   CHECK_MS old, so every minute, and `channels update --check` asks at once. Unchanged, GitHub answers 304 with no
 //   body. The feed is github.com's, not the REST API's: an unauthenticated API request counts against 60 an hour
 //   for the whole IP even when it answers 304 (tested 2026-11-30), and the feed has no such limit.
@@ -28,6 +28,10 @@ export const RETRY_MS = 5 * 60_000; // after a failed check
 export const UPDATE_MS = 15 * 60_000; // an update still "running" after this is taken to have died
 const TAG = /^v(\d+\.\d+\.\d+)$/;
 const NOTES = new RegExp(`^https://github\\.com/${REPO_SLUG.replace('/', '\\/')}/releases/tag/v\\d+\\.\\d+\\.\\d+$`);
+
+// What the words call the computer channels runs on: it may be a Linux server.
+export const computerName = (platform = process.platform) => (platform === 'darwin' ? 'this Mac' : 'this computer');
+export const HERE_NAME = computerName();
 
 // This clone (bin/..).
 export const CLONE = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -203,7 +207,7 @@ export async function update({ dir, repo = CLONE, look = fetchLatest, ff = fastF
   const now = readUpdate(dir);
   if (now?.state === 'running' && now.pid !== process.pid && alive(now.pid) && Date.now() - Date.parse(now.at) < UPDATE_MS) throw new UpdateRefused('An update is running already.');
   const recorded = readInstall(dir);
-  if (!Array.isArray(recorded?.args)) throw new UpdateRefused('This Mac\'s install is from before updates: run `node install.mjs` once in the clone, then update.');
+  if (!Array.isArray(recorded?.args)) throw new UpdateRefused(`The install on ${HERE_NAME} is from before updates: run \`node install.mjs\` once in the clone, then update.`);
   writeUpdate(dir, { state: 'running', to: null, pid: process.pid });
   try {
     say('Looking up the latest release…');

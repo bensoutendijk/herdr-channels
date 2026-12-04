@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultCatchup, describeCron, due, lastDue, matches, nextDue, ON_TIME_MS, parseCron, parseSchedule, ScheduleError, scheduleWarnings, skippedTimes } from '../bin/schedule.mjs';
+import { HERE_NAME } from '../bin/release.mjs';
 
 const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
 const at = (y, mo, d, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
@@ -180,7 +181,7 @@ const nextNine = () => { const d = new Date(); d.setHours(9, 0, 0, 0); if (d.get
 test('routine add, list, edit, on, off and rm keep a routine in the channel\'s store', (t) => {
   const { ok, run, store } = setup(t);
   ok(['create', 'general']);
-  assert.match(ok(['routine', 'add', 'general', 'Morning-Plan', '--schedule', 'weekdays 9am', 'Ask me for my plan.']), /^Added a routine to #general:\n {2}Routine: {3}morning-plan in #general\n {2}When: {6}Weekdays at 09:00, this Mac's time\n {2}Status: {4}on\n {2}Next runs: (Mon|Tue|Wed|Thu|Fri) \w{3} \d+, 09:00 and (Mon|Tue|Wed|Thu|Fri) .*\n {2}Catch-up: {2}runs up to 1 hour late .*\n {2}Prompt: {4}"Ask me for my plan\."\n {2}To change: .*channels routine edit general morning-plan/);
+  assert.match(ok(['routine', 'add', 'general', 'Morning-Plan', '--schedule', 'weekdays 9am', 'Ask me for my plan.']), new RegExp(/^Added a routine to #general:\n {2}Routine: {3}morning-plan in #general\n {2}When: {6}Weekdays at 09:00, this Mac's time\n {2}Status: {4}on\n {2}Next runs: (Mon|Tue|Wed|Thu|Fri) \w{3} \d+, 09:00 and (Mon|Tue|Wed|Thu|Fri) .*\n {2}Catch-up: {2}runs up to 1 hour late .*\n {2}Prompt: {4}"Ask me for my plan\."\n {2}To change: .*channels routine edit general morning-plan/.source.replace('this Mac', HERE_NAME)));
   assert.match(run(['routine', 'add', 'general', 'morning-plan', '--schedule', 'daily 9:00', 'x']).stderr, /already has a routine/);
   assert.match(run(['routine', 'add', 'general', 'x', '--schedule', 'weekdays 25:00', 'x']).stderr, /isn't a time/);
   assert.match(run(['routine', 'add', 'general', 'x', '--schedule', 'daily 9:00']).stderr, /needs a prompt/);
@@ -361,7 +362,7 @@ test('the chat prompt tells the chat how to set up a routine when the user asks,
   const { chatPrompt } = await import('../bin/channels.mjs');
   const p = chatPrompt(mkdtempSync(join(tmpdir(), 'routines-p-')), 'general', { projects: '/p' });
   for (const s of ['channels routine add general <name> --schedule', '"weekdays 09:00"', 'cron 0 9 * * 1-5', '[routine <name> · scheduled <time> · run <id>]', 'channels routine help', 'local time']) assert.ok(p.includes(s), s);
-  assert.equal(ok(['routine', 'help']), `${R.routineUsage()}\n`);
+  assert.equal(ok(['routine', 'help']), `${R.routineUsage({ where: HERE_NAME })}\n`);
 });
 
 // ---------- the shared engine (bin/routines.mjs) and its fixes ----------
@@ -533,7 +534,7 @@ test('--dry-run on add and edit runs every check and prints "Would set up:" with
   const { ok, run, store } = setup(t);
   ok(['create', 'general']);
   const out = ok(['routine', 'add', 'general', 'standup', '--schedule', 'weekdays 9:30', '--dry-run', 'Ask me for my plan.']);
-  assert.match(out, /^Would set up:\n {2}Routine: {3}standup in #general\n {2}When: {6}Weekdays at 09:30, this Mac's time\n[^]*\(A dry run: nothing is saved\. Run the same command without --dry-run to set it up\.\)$/m);
+  assert.match(out, new RegExp(/^Would set up:\n {2}Routine: {3}standup in #general\n {2}When: {6}Weekdays at 09:30, this Mac's time\n[^]*\(A dry run: nothing is saved\. Run the same command without --dry-run to set it up\.\)$/m.source.replace('this Mac', HERE_NAME), 'm'));
   assert.deepEqual(store().channels[0].routines ?? [], [], 'nothing saved');
   // The checks still run: a bad schedule, a taken name or a missing routine fails the same way.
   assert.match(run(['routine', 'add', 'general', 'x', '--schedule', 'weekdays 25:00', '--dry-run', 'x']).stderr, /isn't a time/);
@@ -722,7 +723,10 @@ test('each tick writes its heartbeat, which list --json shows as the timer\'s la
   assert.deepEqual(Object.keys(beat).sort(), ['at', 'claimed', 'errors', 'sent', 'version']);
   const timer = JSON.parse(ok(['list', '--json'])).timer;
   assert.deepEqual([timer.last_tick_at, timer.stale], [beat.at, false]);
-  assert.match(timer.hint, /^launchctl kickstart -k gui\/\$\(id -u\)\/dev\.herdr-channels\.tick$/);
+  assert.match(timer.hint, process.platform === 'darwin' ? /^launchctl kickstart -k gui\/\$\(id -u\)\/dev\.herdr-channels\.tick$/ : /^systemctl --user restart dev\.herdr-channels\.tick\.timer$/);
+  const { timerInfo } = await import('../bin/channels.mjs');
+  assert.equal(timerInfo(dir, Date.now(), 'linux').hint, 'systemctl --user restart dev.herdr-channels.tick.timer');
+  assert.equal(timerInfo(dir, Date.now(), 'darwin').hint, 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick');
   assert.equal(JSON.parse(ok(['routine', 'list', '--json'])).timer.last_tick_at, beat.at);
   const R = await import('../bin/routines.mjs');
   assert.equal(R.timerStatus(beat, Date.parse(beat.at) + 6 * MIN).stale, true);

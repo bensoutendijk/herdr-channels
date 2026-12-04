@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The session host as a service: `node bin/host/main.mjs --dir <store> [--sidekick <command>]`. A LaunchAgent keeps it
-// running (install.mjs) and starts it again whenever it ends, so it is apart from the web server and from updates:
+// The session host as a service: `node bin/host/main.mjs --dir <store> [--sidekick <command>]`. A LaunchAgent (on Linux, a
+// systemd user service) keeps it running (install.mjs) and starts it again whenever it ends, so it is apart from the web server and from updates:
 // those restart nothing that runs here.
 //
 // - Updates wait: when the host's own code on disk changes, it ends once every session is idle with nothing under way,
@@ -39,7 +39,7 @@ export function hostCode(repo = CODE) {
 // settings as a terminal would have them. Answers the process's own when the shell won't say.
 export function shellEnv(base = process.env) {
   return new Promise((done) => {
-    const shell = base.SHELL || '/bin/zsh';
+    const shell = base.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
     execFile(shell, ['-ilc', `printf '${MARK}\\0'; env -0`], { env: base, timeout: 15_000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
       const text = `${out ?? ''}`;
       const at = text.indexOf(`${MARK}\0`);
