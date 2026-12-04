@@ -13,6 +13,9 @@
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { byFile, countHtml, diffHtml, hunksOf } from './diff.js';
 import * as C from './controls.js';
+import { createFiles, dialogHtml, rawSrc } from './files.js';
+import { createFind } from './find.js';
+import { highlight } from './highlight.js';
 import { ic, st } from './icons.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
 import { answerOf, answersOf, askHtml, askState, formValues } from './ask.js';
@@ -632,7 +635,8 @@ function stepHtml(s) {
   if (!d) return head;
   const body = [];
   if (d.file) body.push(`<span class="sfile">${esc(d.file)}</span>`);
-  if (d.command) body.push(`<pre class="scode">${esc(d.command)}</pre>`);
+  const copyable = (pre) => `<div class="cpw"><button type="button" class="code-cp" data-act="pre-copy">Copy</button>${pre}</div>`;
+  if (d.command) body.push(copyable(`<pre class="scode">${highlight(d.command, s.kind === 'command' ? 'sh' : '')}</pre>`));
   // The change as it was made, numbered; one not made (waiting, or refused) as it was asked for, unnumbered.
   const asked = d.edits ?? (d.before != null || d.after != null ? [d] : []);
   const hunks = d.hunks ?? asked.flatMap((e) => hunksOf(e.before, e.after));
@@ -643,7 +647,7 @@ function stepHtml(s) {
   const quiet = ((s.kind === 'edit' || s.kind === 'write') && !s.failed) || /^\(Bash completed with no output\)$/.test(d.out ?? '');
   if (d.did?.length) body.push(`<div class="did">${d.did.map((l) => `<span>${esc(l)}</span>`).join('')}</div>`);
   if (d.links?.length) body.push(`<div class="did">${d.links.map((l) => `<a class="tl ext" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.title)}</a>`).join('')}</div>`);
-  if (d.out && !quiet && !d.links?.length) body.push(`<pre class="scode out">${esc(d.out)}</pre>`);
+  if (d.out && !quiet && !d.links?.length) body.push(copyable(`<pre class="scode out">${esc(d.out)}</pre>`));
   // Never opens onto nothing.
   if (!body.length && !s.running) body.push('<span class="mut">It answered with nothing to show here.</span>');
   return `<div class="stepd">${head}${body.join('')}</div>`;
@@ -707,7 +711,9 @@ function factsHtml(th) {
 const picsHtml = (session, pics) => `<div class="thumbs left">${pics.map((p) => { const url = `/api/picture?session=${session}&use=${encodeURIComponent(p.use)}&n=${p.n}`; return `<button class="thumb" data-act="zoom" data-url="${esc(url)}" data-name="${esc(p.name)}" aria-label="Open ${esc(p.name)}" title="${esc(p.name)}"><img src="${esc(url)}" alt="${esc(p.name)}" loading="lazy"></button>`; }).join('')}</div>`;
 
 // A message's own buttons, shown while the pointer is on it. Its menu has the rest.
-const ACTBAR = `<div class="acts"><button class="ib sm" data-act="msg-reply" aria-label="Reply" title="Reply">${ic('reply', 15)}</button><button class="ib sm" data-act="msg-copy" aria-label="Copy" title="Copy">${ic('copy', 14)}</button><button class="ib sm" data-act="msg-more" aria-label="More" title="More">${ic('more', 15)}</button></div>`;
+// When a message was said: with its buttons, so it shows while the pointer is on it.
+const whenHtml = (at) => (Number.isFinite(Date.parse(at ?? '')) ? `<time class="when" datetime="${esc(at)}" title="${esc(new Date(at).toLocaleString())}">${esc(dayLine(at))}</time>` : '');
+const actbar = (at) => `<div class="acts">${whenHtml(at)}<button class="ib sm" data-act="msg-reply" aria-label="Reply" title="Reply">${ic('reply', 15)}</button><button class="ib sm" data-act="msg-copy" aria-label="Copy" title="Copy">${ic('copy', 14)}</button><button class="ib sm" data-act="msg-more" aria-label="More" title="More">${ic('more', 15)}</button></div>`;
 // The files that went with a message: pictures as thumbnails that open large, the rest as files to open.
 function filesHtml(files = []) {
   const shown = files.filter((f) => f.kind === 'image' && fileUrl(f));
@@ -718,8 +724,8 @@ function filesHtml(files = []) {
 function mineHtml(it, { cls = '', attrs = '', cap = '', bar = true } = {}) {
   const { quote, text } = quoted(it.text);
   // A slash command reads as one: its name as it was typed, then its arguments.
-  if (it.cmd) return `<div class="msg me${cls}" ${attrs} data-kind="me"><div class="bub"><p><span class="sl">/${esc(it.cmd.name)}</span>${it.cmd.args ? ` ${esc(it.cmd.args)}` : ''}</p></div>${cap}${bar ? ACTBAR : ''}</div>`;
-  return `<div class="msg me${cls}" ${attrs} data-kind="me">${quote ? `<div class="quote"><span class="bar"></span>${ic('reply', 12)}<span class="qt">${esc(quote)}</span></div>` : ''}${filesHtml(it.files)}${text ? `<div class="bub">${bubbles(text, (s) => s).map((b) => b.html).join('')}</div>` : ''}${cap}${bar ? ACTBAR : ''}</div>`;
+  if (it.cmd) return `<div class="msg me${cls}" ${attrs} data-kind="me"><div class="bub"><p><span class="sl">/${esc(it.cmd.name)}</span>${it.cmd.args ? ` ${esc(it.cmd.args)}` : ''}</p></div>${cap}${bar ? actbar(it.at) : ''}</div>`;
+  return `<div class="msg me${cls}" ${attrs} data-kind="me">${quote ? `<div class="quote"><span class="bar"></span>${ic('reply', 12)}<span class="qt">${esc(quote)}</span></div>` : ''}${filesHtml(it.files)}${text ? `<div class="bub">${bubbles(text, (s) => s).map((b) => b.html).join('')}</div>` : ''}${cap}${bar ? actbar(it.at) : ''}</div>`;
 }
 
 // What to do about an error that ends a turn, where there is something to do.
@@ -762,7 +768,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       out.push(mineHtml(it, { cls: `${it.via === 'panel' ? '' : ' relay'}${hl}`, attrs: `${mark} data-mid="${esc(it.id)}"`, cap: it.via === 'panel' ? '' : `<span class="cap">${ic('chat', 12)}You, passed on by ${it.channel ? `the #${esc(it.channel)} chat` : 'the chat'}</span>` }));
     } else if (it.t === 'ai') {
       seen.clear();
-      for (const b of bubbles(it.text, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="ai"><div class="bub">${b.html}</div>${ACTBAR}</div>`);
+      for (const b of bubbles(it.text, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="ai"><div class="bub">${b.html}</div>${actbar(it.at)}</div>`);
       lastSeen = [...seen];
     } else if (it.t === 'steps') {
       const open = S.open.has(it.id);
@@ -796,7 +802,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'shell') {
       // A command the person ran in the session's shell: the line, then what it printed.
       const running = it.out == null && idx === items.length - 1;
-      out.push(`<div class="msg me sh${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="me"><div class="bub"><span class="bang">!</span>${esc(it.command)}</div>${ACTBAR}</div>`);
+      out.push(`<div class="msg me sh${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="me"><div class="bub"><span class="bang">!</span>${esc(it.command)}</div>${actbar(it.at)}</div>`);
       out.push(`<div class="msg wide shout"><div class="code"><div class="code-hd"><span>${running ? 'Running' : it.stopped ? 'Shell · stopped' : it.failed ? 'Shell · failed' : 'Shell'}</span>${it.out ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}</div><pre data-end>${it.out ? esc(it.out) : `<span class="mut">${running ? 'Nothing printed yet.' : 'Printed nothing.'}</span>`}</pre></div></div>`);
     } else if (it.t === 'out') {
       // What a command printed: a line under it when it is one line, else its text (as markdown when it is).
@@ -840,7 +846,8 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     const opts = isPermission ? [{ label: 'Allow it' }, { label: 'Deny it' }] : qs.length === 1 ? qs[0].options : [];
     if (opts.length) out.push(`<div class="chips">${opts.slice(0, 4).map((o) => `<button class="sug" data-act="pill" data-text="${esc(o.label)}">${esc(o.label)}</button>`).join('')}</div>`);
   }
-  return out;
+  // A picture a reply names is read from the session's folder.
+  return th?.session ? out.map((h) => h.replace(/data-local-src="([^"]*)"/g, (m, path) => `src="${esc(rawSrc(th.session, path))}" loading="lazy"`)) : out;
 }
 // The turn under way: each call it waits on, how long for, and what a command has printed so far; or just how long
 // it has been working.
@@ -908,7 +915,7 @@ function headHtml() {
   const on = S.route.pane === 'tasks';
   return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${c.everything && !can('routines') ? '' : ic('down', 14)}</button>${c.archived_at ? `<span class="chip">Archived</span>${can('restore') ? '<button class="btn" data-act="restore" style="margin-left:8px">Restore</button>' : ''}` : ''}
 <span class="sp"></span>
-${S.arts.channel === c.name && S.arts.list.length ? `<button class="ib${S.overlay?.kind === 'pages' ? ' on' : ''}" data-act="pages" aria-haspopup="menu" aria-label="Pages in this channel, ${S.arts.list.length}">${ic('pages', 17)}</button>${S.overlay?.kind === 'pages' ? pagesPop() : ''}` : ''}
+<button class="ib" data-act="files" aria-label="Files in this chat’s folder" title="Files in this chat’s folder">${ic('repo', 17)}</button>${S.arts.channel === c.name && S.arts.list.length ? `<button class="ib${S.overlay?.kind === 'pages' ? ' on' : ''}" data-act="pages" aria-haspopup="menu" aria-label="Pages in this channel, ${S.arts.list.length}">${ic('pages', 17)}</button>${S.overlay?.kind === 'pages' ? pagesPop() : ''}` : ''}
 <a class="ib${on ? ' on' : ''}" href="${esc(href({ pane: on ? null : 'tasks' }))}" data-nav aria-label="Tasks${n ? `, ${n} need you` : ''}" style="position:relative;display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;color:inherit">${ic('panel', 17)}${n ? `<span class="badge" style="position:absolute;top:-2px;right:-4px">${n}</span>` : ''}</a>
 ${S.overlay?.kind === 'channel-menu' ? `<div class="pop" style="left:14px;top:46px;width:230px" role="menu">${c.everything ? '' : `<button class="mi" data-act="edit-channel">${ic('gear', 15)}<span>Channel settings</span></button>`}${can('routines') && !c.archived_at ? `<button class="mi" data-act="routines">${ic('refresh', 15)}<span>Routines</span></button>` : ''}<button class="mi" data-act="copy-link">${ic('link', 15)}<span>Copy link</span></button>${c.archived_at || c.everything ? '' : `<div class="sepr"></div><button class="mi" data-act="archive">${ic('archive', 15)}<span>Archive channel</span></button>`}</div>` : ''}`;
 }
@@ -1029,7 +1036,7 @@ function taskHtml() {
   const local = readable(t);
   return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('left', 17)}</a>
 <div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
-<span class="sp"></span><button class="ib" data-act="task-menu" aria-label="More">${ic('more', 17)}</button>${S.overlay?.kind === 'task-menu' ? taskMenuHtml(t) : ''}${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
+<span class="sp"></span><button class="ib" data-act="files" data-in="task" aria-label="Files in this task’s folder" title="Files in this task’s folder">${ic('repo', 17)}</button><button class="ib" data-act="task-menu" aria-label="More">${ic('more', 17)}</button>${S.overlay?.kind === 'task-menu' ? taskMenuHtml(t) : ''}${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
 ${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}${local ? factsHtml(th) : ''}`;
 }
 // A task's conversation, as the pieces its column holds.
@@ -1066,6 +1073,7 @@ function overlayHtml() {
 <div class="fld"><label for="ec-desc">Instructions</label><textarea id="ec-desc" name="description" style="min-height:140px" ${o.loading ? 'disabled placeholder="Opening…"' : 'placeholder="What this channel is for, and anything its chat should always know."'}>${esc(o.description ?? '')}</textarea><span class="help">The chat reads this every time it starts. A change reaches a running chat when it next restarts.</span></div>${can('notify') ? `<div class="fld"><label for="ec-notify">When tasks interrupt the chat</label><textarea id="ec-notify" name="notify" maxlength="1500" ${o.loading ? 'disabled' : ''} placeholder="One rule a line, e.g. Only when a task is blocked or fails. Quiet 22:00 to 07:00.">${esc(o.notify ?? '')}</textarea><span class="help">Empty: it is told when a task it started finishes, fails or asks.</span></div>` : ''}${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
 <div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.loading || o.busy ? 'disabled' : ''}>${o.busy ? 'Saving…' : 'Save'}</button></div></form></div>`;
   }
+  if (o?.kind === 'files') return dialogHtml();
   if (o?.kind === 'mcp' || o?.kind === 'usage') return formsHtml(o);
   if (o?.kind === 'claude') return claudeHtml(o);
   if (o?.kind === 'diff') return diffViewHtml(o);
@@ -1229,6 +1237,8 @@ function render() {
   // What a command printed is first shown at its end, as it was while it ran; scrolled from there, it stays put.
   for (const el of document.querySelectorAll('pre[data-end]:not([data-seen])')) { if (!el.clientHeight) continue; el.dataset.seen = ''; el.scrollTop = el.scrollHeight; }
   put('over', overlayHtml());
+  files.draw();
+  find.refresh();
   drawJump('feed', 'col', c?.id ?? null);
   drawJump('tfeed', 'tcol', S.route.task ?? null);
   if (S.layer?.kind === 'switch') drawLayer();
@@ -1508,6 +1518,17 @@ async function copy(text, said = 'Copied') {
 }
 const selectionIn = (el) => { const s = getSelection(); return s && !s.isCollapsed && s.anchorNode && el.contains(s.anchorNode) && el.contains(s.focusNode) ? s.toString().trim() : ''; };
 
+// A message's words as drawn, without the headings and buttons of its code blocks.
+function wordsOf(msg) {
+  const bub = msg.querySelector('.bub');
+  if (!bub) return '';
+  const heads = [...bub.querySelectorAll('.code-hd')];
+  for (const h of heads) h.style.display = 'none';
+  const text = bub.innerText.trim();
+  for (const h of heads) h.style.display = '';
+  return text;
+}
+
 // What can be done with one message: the same from a right-click, a long press, or its "more" button.
 function msgItems(msg, target) {
   const inTask = Boolean(msg.closest('#tfeed'));
@@ -1520,7 +1541,7 @@ function msgItems(msg, target) {
   const who = mine ? 'You' : inTask ? 'Task' : 'Chat';
   const sel = selectionIn(msg);
   const pre = target?.closest?.('pre');
-  const plain = (msg.querySelector('.bub')?.innerText ?? '').trim();
+  const plain = wordsOf(msg);
   const write = boxOpen(box);
   const own = mine && it?.text ? quoted(it.text).text : '';
   return [
@@ -2110,11 +2131,47 @@ function formsHtml(o) {
   return `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:560px;max-height:80vh" role="dialog" aria-label="Connectors and MCP servers"><div class="dlg-hd"><span style="flex:1">Connectors and MCP servers</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="srvs"><div class="srv-note">${o.loading ? 'Asking Claude Code, and waiting for each to connect…' : o.error ? esc(o.error) : !o.servers.length ? `This ${what} has no MCP servers.` : `What a session in this ${what}’s folder reaches right now.${act ? ` A change is typed into the ${what} as /mcp, and shows there.` : ''}`}</div>${o.servers.map(row).join('')}</div></div></div>`;
 }
 
+// ---------- a session's files, and finding in a conversation ----------
+const files = createFiles({ S, render, copy });
+// The files of the chat shown, or of the task beside it; where there is no folder to read, the dialog says why.
+function openFiles(inTask, path = null, line = null) {
+  const t = inTask && S.route.task ? taskByRef(S.route.task) : null;
+  const session = t ? t.session_id : current()?.chat?.session_id;
+  const why = t && !readable(t) ? `This task runs on ${t.machine}, so its files can’t be opened from here.` : !session ? `This ${t ? 'task' : 'chat'} hasn’t started yet, so it has no folder to show.` : null;
+  files.open({ session, why, path, line });
+}
+// The conversation ⌘F searches: the task beside the chat when it was last used (or is all that shows), else the chat.
+function findTarget(sid = null) {
+  const t = S.route.pane === 'tasks' && S.route.task ? taskByRef(S.route.task) : null;
+  const chat = !S.route.pages && !$('#main').hidden && current()?.chat?.session_id ? { sid: current().chat.session_id, feed: $('#feed'), cols: [$('#col'), $('#shells')], host: $('#main') } : null;
+  const task = t?.session_id && !$('#pan').hidden ? { sid: t.session_id, feed: $('#tfeed'), cols: [$('#tcol'), $('#tshells')], host: $('#pan') } : null;
+  if (sid) return [chat, task].find((x) => x?.sid === sid) ?? null;
+  return (S.inPan && task) || chat || task;
+}
+// Everything older than what the page holds of a conversation, asked for at once.
+async function loadAll(sid) {
+  for (let tries = 0; tries < 4; tries++) {
+    const th = S.threads.get(sid);
+    if (!th) return false;
+    if (!th.more || !th.items?.length) return true;
+    const first = th.items[0].id;
+    const d = await fetch(`/api/thread?session=${sid}&before=${encodeURIComponent(first)}&all=1`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const now = S.threads.get(sid);
+    if (!d?.items) return false;
+    if (!now || now.epoch !== d.epoch || now.items[0]?.id !== first) continue;
+    S.threads.set(sid, { ...now, items: [...d.items, ...now.items], more: false });
+    render();
+  }
+  return false;
+}
+const find = createFind({ target: findTarget, loadAll, busy: () => Boolean(S.overlay || S.layer || S.lightbox) });
+
 // ---------- going anywhere: the switcher, and the keys ----------
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = MAC ? '⌘' : 'Ctrl ';
 const KEYS = [
   ['Go to a channel, task or page', `${MOD}K`],
+  ['Find in the conversation', `${MOD}F`],
   ['In Pages: move, open, find', 'arrows, Enter, type'],
   ['Send', 'Enter'],
   ['A new line', 'Shift Enter'],
@@ -2424,6 +2481,9 @@ const ACTS = {
   'shell-dismiss': (el) => post('shell-dismiss', { id: el.dataset.id }),
   'shell-key': (el) => post('shell-input', { id: el.dataset.id, key: el.dataset.key }),
   'code-copy': (el) => copy(el.closest('.code').querySelector('pre').textContent),
+  'pre-copy': (el) => copy(el.parentElement.querySelector('pre').textContent),
+  files: (el) => openFiles(el.dataset.in === 'task'),
+  'open-file': (el) => openFiles(Boolean(el.closest('#pan')), el.dataset.path, Number(el.dataset.line) || null),
   // A message that ended on an error goes back in its box, to be sent again.
   retry: (el) => editAgain(el.dataset.box, quoted(el.dataset.text).text),
   'layer-close': (el, e) => { if (el.dataset.force != null || e.target === el) closeLayer(); },
@@ -2437,7 +2497,7 @@ const ACTS = {
   mic: (el) => { if (S.voice) S.voice.stop(); else startVoice(el.dataset.box); },
   mics: (el) => micMenu(el),
   'msg-reply': (el) => { const msg = el.closest('.msg'); msgItems(msg, msg).find((i) => i && i.label === 'Reply to this message')?.run(); },
-  'msg-copy': (el) => { const msg = el.closest('.msg'); copy((msg.querySelector('.bub')?.innerText ?? '').trim()); },
+  'msg-copy': (el) => { copy(wordsOf(el.closest('.msg'))); },
   'msg-more': (el) => { const msg = el.closest('.msg'); const r = el.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, msgItems(msg, msg)); },
   zoom: (el) => {
     const all = [...el.closest('.msg').querySelectorAll('.thumb')].map((b) => ({ url: b.dataset.url, name: b.dataset.name }));
@@ -2541,6 +2601,9 @@ function start() {
 <aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div><div class="col shells" id="tshells"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
 <div id="over"></div><div id="layer"></div><div id="lightbox"></div><div id="menu"></div><div id="tipl" class="tipl" role="status" hidden></div>`;
   const app = $('#app');
+  Object.assign(ACTS, files.acts);
+  // Which conversation was last used, for ⌘F.
+  for (const ev of ['pointerdown', 'focusin']) app.addEventListener(ev, (e) => { if (e.target.closest?.('.findbar')) return; S.inPan = Boolean(e.target.closest?.('#pan')); }, true);
   app.addEventListener('click', (e) => {
     if (Date.now() - (S.pressedLong ?? 0) < 700) { e.preventDefault(); return; } // the click that ends a long press
     const item = e.target.closest('[data-menu]');

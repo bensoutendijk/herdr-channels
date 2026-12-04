@@ -389,3 +389,67 @@ textarea.ask-in{resize:vertical}
 .ask-kbd{font:inherit;font-size:11px;opacity:.6;margin-left:7px}
 #above .dock,.pan .dock{max-height:70vh;overflow-y:auto}
 .dock>*{flex-shrink:0}
+
+/* Markdown: headings, rules, checklists, footnotes, pictures. */
+.bub h3{margin:0;font-size:16.5px;font-weight:600}
+.bub h5{margin:0;font-size:13.5px;font-weight:600;color:var(--mut)}
+.bub hr,.plan-bd hr{border:0;border-top:1px solid var(--line2);margin:2px 0;width:100%}
+.bub blockquote>*+*{margin-top:6px}
+li.check{list-style:none;position:relative}
+.cbx{position:absolute;left:-18px;top:.22em;width:13px;height:13px;border:1.5px solid var(--ico);border-radius:4px;box-sizing:border-box;font:700 9px/10px system-ui,sans-serif;text-align:center}
+li.check.done>.cbx{background:var(--acc);border-color:var(--acc);color:#fff}
+.me li.check>.cbx{border-color:#fff}
+.fnref{color:var(--acc-ink);font-size:10.5px}.fn{font-size:12.5px;color:var(--mut)}
+.mdimg{display:block;max-width:100%;max-height:360px;border-radius:8px}
+.tl.path{color:inherit;font-weight:400;text-decoration:underline;text-decoration-color:var(--acc-ink);text-underline-offset:3px;overflow-wrap:anywhere;user-select:text}
+.tl.path:hover{color:var(--acc-ink)}
+.me .tl.path{text-decoration-color:#fff}.me .tl.path:hover{color:#fff}
+/* Syntax colours. */
+.tk-c{color:#7f8490;font-style:italic}
+.tk-s{color:#98c8a0}
+.tk-n{color:#e2a978}
+.tk-k{color:#b9a1f0}
+.tk-f{color:#82b5f2}
+.tk-a{color:#e0c386}
+.tk-v{color:#e59aa8}
+.tk-add{color:var(--ok)}.tk-del{color:#f0868a}
+.me .code [class^="tk-"]{color:inherit}
+/* A code block's heading is not part of what is selected and copied. */
+.code-hd{user-select:none;-webkit-user-select:none}
+/* A step's command and output, each with its copy. */
+.cpw{position:relative;min-width:0}
+.cpw>.code-cp{position:absolute;top:4px;right:6px;background:var(--card);opacity:0}
+.cpw:hover>.code-cp,.cpw>.code-cp:focus-visible{opacity:1}
+@media (hover:none){.cpw>.code-cp{opacity:1}}
+.acts .when{font-size:11.5px;color:var(--mut);align-self:center;padding:0 6px;white-space:nowrap;user-select:none;-webkit-user-select:none}
+/* The files of a session. */
+.dlg.fv{width:min(1100px,94%);height:86%}
+.fv .dlg-hd{gap:10px;padding:10px 12px 10px 18px;border-bottom:1px solid var(--line)}
+.fv-root{font-weight:400;font-size:12px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.fv-bd{flex:1;min-height:0;display:flex}
+.fv-side{width:260px;flex:none;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:8px;padding:8px;min-height:0}
+.fv-side .in{height:32px;flex:none}
+.fv-list{overflow:auto;min-height:0;flex:1}
+.fv-row{display:flex;align-items:center;gap:4px;width:100%;border:0;background:none;color:var(--tx);font:inherit;font-size:13px;text-align:left;padding:3px 8px;border-radius:6px;white-space:nowrap;box-sizing:border-box;flex:none}
+.fv-row span:last-child{overflow:hidden;text-overflow:ellipsis}
+.fv-row:hover{background:var(--hover)}.fv-row.on{background:var(--sel)}
+.fv-ico{width:12px;flex:none;display:inline-flex;color:var(--ico)}
+.fv-note{font-size:12.5px;color:var(--mut);padding:6px 10px}
+.fv-main{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+.fv-hd{display:flex;align-items:center;gap:10px;padding:6px 10px 6px 14px;border-bottom:1px solid var(--line);flex:none}
+.fv-path{font:12.5px "JetBrains Mono",ui-monospace,Menlo,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.fv-hd .help{white-space:nowrap}
+.fv-none{margin:auto;display:flex;flex-direction:column;gap:6px;align-items:center;color:var(--mut);padding:20px;max-width:90%;overflow:auto}
+.fv-scroll{flex:1;min-height:0;overflow:auto;background:var(--code)}
+.fv-code{position:relative;display:flex;min-width:max-content;font:12.5px/20px "JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;padding:8px 0}
+.fv-code pre{margin:0;font:inherit;position:relative}
+.fv-nums{text-align:right;color:var(--ico);padding:0 12px 0 14px;user-select:none;-webkit-user-select:none}
+.fv-text{padding-right:16px;tab-size:4}
+.fv-at{position:absolute;left:0;right:0;height:20px;background:var(--acc-soft)}
+.fv-img{max-width:100%;display:block;margin:16px auto}
+/* Finding in a conversation. */
+.findbar{position:absolute;top:58px;right:16px;z-index:6;display:flex;align-items:center;gap:4px;background:var(--card);border:1px solid var(--line2);border-radius:10px;box-shadow:var(--shadow);padding:4px 6px;max-width:calc(100% - 32px)}
+.findbar input{border:0;outline:0;background:none;color:var(--tx);font:inherit;font-size:13px;width:180px;min-width:60px;padding:3px 6px}
+.find-n{font-size:12px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px}
+::highlight(find){background-color:rgba(240,160,97,.35)}
+::highlight(find-at){background-color:#f08a3c;color:#1c1206}

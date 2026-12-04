@@ -65,7 +65,7 @@ before the terminal parts were removed.
 | The ultracode keyword | partly | partly | Works as words; not highlighted. |
 | /server:prompt commands from MCP servers | partly | partly | Run in a chat if listed; not tried with a server that has prompts. |
 | **What you see while it works** | | | |
-| Replies in markdown: lists, tables, code, links | works | works | Copy button on replies and code. |
+| Replies in markdown: lists, tables, code, links | works | works | Also headings, quotes, rules, checklists, strikethrough, footnotes, pictures of the session’s own (one from the web is a link), file paths as links, syntax colours. Copy button on replies and code. |
 | A reply appearing as it is written | works | works | The reply grows as it is written. |
 | Reading back through a long conversation | works | works | Opens at its end; older messages load as you scroll up. |
 | Tool calls, folded | works | works | One line, opens to commands, output and edits. |
@@ -89,7 +89,7 @@ before the terminal parts were removed.
 | Custom status line | missing | missing | The terminal's own; not drawn. |
 | Notices in the footer (update ready, MCP failed, context low) | missing | missing | None are shown; the app updates itself. |
 | Terminal title, progress bar and bell | partly | partly | The tab title counts what needs you. |
-| Search the transcript (Ctrl+O view) | partly | partly | The browser's find, over what is loaded; no verbose view. |
+| Search the transcript (Ctrl+O view) | partly | partly | ⌘F over the whole conversation; no verbose view. |
 | Copy text and open links | works | works | The browser's. |
 | Task list view (Ctrl+T) | works | works | The tasks panel (⌘.). |
 | "You should know" notes and survey cards | missing | missing | Not drawn. |
@@ -215,11 +215,11 @@ they run is pull request 140, so it has no row.
 | 15 | Effort | Shown beside the model, in the same menu. | Shown beside the model and set in the same menu, on a session this computer’s host runs (not tried live). | closed |
 | 16 | A message sent while it works | Shown as queued, apart from steering now. | Looks sent; can't be taken back. | open |
 | 17 | @ in the message box | A list of files, folders and agents to pick from. | Nothing appears. | open |
-| 18 | A path in a reply (math.js:3) | A link that opens the file. | Plain text. | open |
-| 19 | Reading a file of the session | A file view and a file tree. | Missing. | open |
-| 20 | A checklist in a reply | Drawn as ticked boxes. | Shows "[x]" and "[ ]". | open |
-| 21 | Code in replies, diffs and commands | Syntax colours. | One colour. | open |
-| 22 | A wide table | Wraps to fit. | Cut at the edge; scroll sideways. | open |
+| 18 | A path in a reply (math.js:3) | A link that opens the file. | A link that opens the file at the line; a name several files share asks which. Not tried in a browser. | closed |
+| 19 | Reading a file of the session | A file view and a file tree. | A Files button on a chat and a task: tree, find by name, the file with line numbers, never outside the session’s folder; a task on another computer says it can’t. Not tried in a browser. | closed |
+| 20 | A checklist in a reply | Drawn as ticked boxes. | Drawn as boxes, ticked or not. Not tried in a browser. | closed |
+| 21 | Code in replies, diffs and commands | Syntax colours. | Colours in code blocks, step commands and the file view; diffs are still red and green only. Not tried in a browser. | partly |
+| 22 | A wide table | Wraps to fit. | Wraps to fit; one too wide even so scrolls. Not tried in a browser. | closed |
 | 23 | "Always allow" | Offered with the rule it would add, for this session. | "Always allow" beside Allow once, with the rule it adds, for this session only (until its Claude Code restarts). Only on a session this computer’s host runs. | closed |
 | 24 | Saying why when you deny | "Add note" on the prompt. | "Add note" on a permission or plan prompt; Deny sends it. | closed |
 | 25 | Answering a prompt from the keyboard | ⌘↵ allows or goes on; number keys pick. | ⌘↵ allows or goes on and 1 to 9 pick a question’s option, never while something is typed in a box. | closed |
@@ -227,10 +227,10 @@ they run is pull request 140, so it has no row.
 | 27 | Moving a running command to the background | One click, and the turn goes on. | Missing. | open |
 | 28 | Finished background work | Counted and listed ("2 finished"), with its output. | Leaves the strip; its output is gone from view. | open |
 | 29 | Thinking | Shown as it happens, folded. | Never shown. | open |
-| 30 | When a message was said | Each message shows its time. | Only a heading when time has passed. | open |
-| 31 | Copying a code block's command or a step's output | A copy button on each. | Code blocks only. | open |
+| 30 | When a message was said | Each message shows its time. | Each message shows its time while the pointer is on it. Not tried in a browser. | closed |
+| 31 | Copying a code block's command or a step's output | A copy button on each. | Code blocks, and a step’s command and output. Not tried in a browser. | closed |
 | 32 | Asking aside without disturbing the turn (side chat) | A side chat (⌘;). | Missing. | open |
-| 33 | Find in the conversation | ⌘F over the whole conversation. | The browser's, over what is loaded. | open |
+| 33 | Find in the conversation | ⌘F over the whole conversation. | ⌘F loads the older messages and finds in the whole conversation (not inside folded work). Not tried in a browser. | closed |
 | 34 | Notified when the page is closed | Phone and desktop push. | Only while a page is open. | open |
 | 35 | A suggested next prompt | Offered in grey. | Missing. | open |
 | 36 | Fork from a message | A button on each message. | Missing (a channel is one conversation; a task could start from here). | open |

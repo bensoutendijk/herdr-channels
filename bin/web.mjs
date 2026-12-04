@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
 import { findTranscript, readLive } from './harness/claude.mjs';
 import { liveOutputs, plainOutput, tailOf } from './live.mjs';
+import { BrowseError, findFiles, listDir, pictureAt, readFileAt } from './web-files.mjs';
 
 import * as P from './prompts.mjs';
 import { counted, gitChanges } from './changes.mjs';
@@ -1531,7 +1532,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
       const cv = await conv(session);
       const before = url.searchParams.get('before');
-      if (before && cv.th) { const v = cv.th.view({ limit: WEB.window, before }); return send(res, 200, { session, epoch: v.epoch, items: v.items, more: v.more }); }
+      // `all` with `before`: everything older at once, for finding something in the whole conversation.
+      if (before && cv.th) { const v = cv.th.view({ limit: url.searchParams.has('all') ? Number.MAX_SAFE_INTEGER : WEB.window, before }); return send(res, 200, { session, epoch: v.epoch, items: v.items, more: v.more }); }
       return send(res, 200, wire(cv, { from: url.searchParams.get('from') }));
     }
     if (req.method === 'GET' && path === 'picture') {
@@ -1543,6 +1545,32 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (!picture) return send(res, 404, { error: 'That picture is gone.' });
       res.writeHead(200, { 'content-type': picture.type, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' });
       return res.end(picture.data);
+    }
+    if (req.method === 'GET' && path.startsWith('files/')) {
+      // The session's folder (bin/web-files.mjs): list it, find a file in it, read one. Only on this computer.
+      const session = url.searchParams.get('session') ?? '';
+      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      const cv = await conv(session);
+      if (cv.away) return send(res, 422, { error: `This runs on ${cv.away.machine}, so its files can’t be opened from here.` });
+      const cwd = cv.th?.facts().cwd;
+      if (!cwd) return send(res, 422, { error: 'There’s no folder for this conversation on this computer yet.' });
+      const what = path.slice('files/'.length);
+      const want = url.searchParams.get('path') ?? '';
+      try {
+        if (what === 'list') return send(res, 200, { root: cwd, ...(await listDir(cwd, want, home)) });
+        if (what === 'find') return send(res, 200, { root: cwd, ...(await findFiles(cwd, url.searchParams.get('q') ?? '')) });
+        if (what === 'read') return send(res, 200, { root: cwd, ...(await readFileAt(cwd, want, home)) });
+        if (what === 'raw') {
+          const picture = pictureAt(cwd, want, home);
+          res.writeHead(200, { 'content-type': picture.type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' });
+          return res.end(picture.data);
+        }
+      } catch (err) {
+        if (err instanceof BrowseError) return send(res, 422, { error: err.message });
+        log(`files ${what}: ${err.message}`);
+        return send(res, 422, { error: 'That couldn’t be read.' });
+      }
+      return send(res, 404, { error: 'No such thing.' });
     }
     if (req.method === 'GET' && path === 'steps') {
       // One folded run of work, opened: its steps with what each did in full.
