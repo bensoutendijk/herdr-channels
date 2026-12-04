@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.3.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.2.0...v3.3.0) (2026-12-04)
+
+### Features
+
+* A ! command in the web app shows its output as it runs, and can be answered and stopped ([#140](https://github.com/bensoutendijk/herdr-channels/issues/140)) ([6ffdb67](https://github.com/bensoutendijk/herdr-channels/commit/6ffdb671eb6a219bd45ab1561cd03adf1ccae28a))
+
 ## [3.2.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.1.2...v3.2.0) (2026-12-04)
 
 ### Features

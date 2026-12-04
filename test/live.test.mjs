@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { liveOutputs, outputsFor, plainOutput } from '../bin/live.mjs';
-import { cutMiddle, parseThread } from '../bin/web.mjs';
+import { parseThread } from '../bin/web.mjs';
+import { middle } from '../bin/shell.mjs';
 
 const SID = '7d4c2627-3b99-4653-88ea-328553714c03';
 const line = (o) => JSON.stringify(o);
@@ -44,9 +45,9 @@ test('what a running command has printed is read from the file made for it, and 
 
 test('long output keeps its start and more of its end', () => {
   const long = `FIRST\n${'x'.repeat(100_000)}\nerror: LAST`;
-  const cut = cutMiddle(long, 1000);
+  const cut = middle(long, 1000);
   assert.ok(cut.startsWith('FIRST') && cut.endsWith('error: LAST') && cut.length < 1100);
   assert.match(cut, /characters left out/);
-  assert.equal(cutMiddle('short', 1000), 'short');
+  assert.equal(middle('short', 1000), 'short');
   assert.equal(plainOutput('a\u001b]0;title\u0007b'), 'ab');
 });

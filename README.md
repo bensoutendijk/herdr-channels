@@ -872,9 +872,14 @@ channels web --port 5000
   <img src="docs/web-switcher.png" width="720" alt="The web app with a box open over the #storefront chat, the word run typed in it. Under it: the task Runbook for a stuck queue, marked Ready for review in #ops, and two pages, Runbook: the queue is stuck and Which server is running out of disk, each marked Page in #ops. Its foot says arrows to move, Enter to open, Esc to close.">
 - **Shell commands.** A message that opens with `!` is a shell command, as in Claude Code: `!git status`
   runs at once, without asking, in the folder the chat or task works in. The box turns to a
-  monospace line and says so while you type. The command and what it printed show in the
-  conversation, and the chat or task sees them and answers. A task with no terminal of its own has
-  the command run for it in its folder (two minutes at most) and is handed the output.
+  monospace line and says so while you type. What it prints appears under it as it is printed, for
+  as long as it runs, with **Stop** beside it, so a login that shows a number to confirm shows it
+  while it waits. A command that asks something is answered in the line under its output (a
+  password stays hidden). When it ends, the chat or task is handed the command and what it printed,
+  and answers. Each command runs on its own, so a `cd` doesn't carry over, and a full-screen program
+  (an editor) can't be drawn.
+
+  <img src="docs/web-shell-running.png" width="720" alt="The #storefront chat with a command running: under the bubble !./deploy.sh, a card headed Running with a Stop button shows Signing in, Confirm 42 on your phone, a download bar at 100% and the question Deploy to staging? (y/n), then a line saying Waiting for your answer and a box to type it with a Send button.">
 
   <img src="docs/web-shell.png" width="720" alt="The #storefront chat with two shell commands in it, each a monospace bubble that opens with an exclamation mark: one whose block under it is headed Shell, failed and says No such file or directory, and one whose block headed Shell lists a commit and a file, each followed by the chat's answer. The message box holds !git -C shop status --short in monospace, under the line Shell command: runs in this chat's folder, and the chat sees what it prints.">
 - **What runs beside the turn.** Above the message box, in the chat and in a task, a strip shows
@@ -1145,13 +1150,15 @@ of JSON (`bin/far.mjs`):
 | `task-put` | `<command> task-put <task> <name>` | `{ path }`: the bytes on stdin, kept on the task's machine under `<name>` |
 | `task-shell` | `<command> task-shell <task> -` | `{ out, err }`: the shell command on stdin, run in the task's folder on its machine |
 | `task-output` | `<command> task-output <task> -` | `{ calls, jobs }`: what the task's running commands have printed so far (`bin/live.mjs` `outputsFor`, run on its machine) |
+| `task-shell-live` | `<command> task-shell-live <task> -` | one call about a command running there, as JSON on stdin and out: start it, ask for what it printed since, type to it, stop it ([bin/shell.mjs](bin/shell.mjs)'s `createShellHost` is the keeper) |
 
 With `transcript`, such a task opens beside the chat like any other: its conversation and steps, its
 questions and approvals, the box to message it. The server keeps a copy of the transcript and asks
 only for what is new, about every second and a half while the task is open. With `task-file`, the
 pages it published are drawn and listed under **Pages**. With `task-put`, a file attached to a
 message for it is put on its machine first (2 MB a file at most). With `task-shell`, a message
-that opens with `!` runs in its folder there. When a task's machine is off or asleep, the task
+that opens with `!` runs in its folder there, and with `task-shell-live` its output shows as it
+runs. When a task's machine is off or asleep, the task
 shows as it was last read, with a line saying its machine isn't answering.
 
 With `task-output`, what a command prints shows while it runs.

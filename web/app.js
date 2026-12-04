@@ -30,6 +30,7 @@ const S = {
   open: new Set(), // folded steps opened
   details: new Map(), // folded steps id → its steps in full (asked for when opened)
   pending: new Map(), // channel id, or a task's ref → [{ text, at }] sent and not yet in the transcript
+  shells: new Map(), // id → a `!` command the server is running, or has just run: what it printed, as lines
   partials: new Map(), // session id → the words a chat the host runs is writing now
   note: null, // { channel, text }: a line about the last message sent to a chat (it moved, or went to its terminal)
   cmds: new Map(), // a message box's key → what its session has: { at, loading, how, why, commands, models }
@@ -192,6 +193,9 @@ function connect() {
   });
   src.addEventListener('thread', (e) => { const d = JSON.parse(e.data); const was = S.threads.get(d.session)?.working; const t = takeThread(d); if (!t) return; tellDone(was, t); settlePending(); sawArts(t, true); render(); });
   src.addEventListener('partial', (e) => { const d = JSON.parse(e.data); if (d.text) S.partials.set(d.session, d.text); else S.partials.delete(d.session); render(); });
+  src.addEventListener('shells', (e) => { S.shells = new Map(); for (const d of JSON.parse(e.data)) takeShell(d); render(); });
+  src.addEventListener('shell', (e) => { takeShell(JSON.parse(e.data)); drawShells(); });
+  src.addEventListener('shell-gone', (e) => { S.shells.delete(JSON.parse(e.data).id); render(); });
   src.addEventListener('trouble', (e) => trouble(JSON.parse(e.data).text));
   src.addEventListener('hello', (e) => { S.ver = JSON.parse(e.data); freshen(); render(); });
   // The server is starting again on a new version: it answers again in a moment, which isn't "not answering".
@@ -199,7 +203,13 @@ function connect() {
     S.grace = Date.now() + RESTART_MS;
     setTimeout(() => { if (S.source?.readyState !== EventSource.OPEN && !S.offline) { S.offline = true; render(); } }, RESTART_MS + 100);
   });
-  src.onopen = () => { if (S.source === src && S.offline) { S.offline = false; render(); } };
+  src.onopen = () => {
+    if (S.source !== src) return;
+    // Cards stay as they are until what is told has arrived, so a card being typed into is left alone.
+    if (S.shells.size) setTimeout(render, 500);
+    S.shells.clear();
+    if (S.offline) { S.offline = false; render(); }
+  };
   src.onerror = () => {
     if (S.source !== src) return;
     if (!S.offline && Date.now() > S.grace) { S.offline = true; render(); }
@@ -726,7 +736,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       // A command the person ran in the session's shell: the line, then what it printed.
       const running = it.out == null && idx === items.length - 1;
       out.push(`<div class="msg me sh${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="me"><div class="bub"><span class="bang">!</span>${esc(it.command)}</div>${ACTBAR}</div>`);
-      out.push(`<div class="msg wide shout"><div class="code"><div class="code-hd"><span>${running ? 'Running' : it.failed ? 'Shell · failed' : 'Shell'}</span>${it.out ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}</div><pre>${it.out ? esc(it.out) : `<span class="mut">${running ? 'Nothing printed yet.' : 'Printed nothing.'}</span>`}</pre></div></div>`);
+      out.push(`<div class="msg wide shout"><div class="code"><div class="code-hd"><span>${running ? 'Running' : it.stopped ? 'Shell · stopped' : it.failed ? 'Shell · failed' : 'Shell'}</span>${it.out ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}</div><pre data-end>${it.out ? esc(it.out) : `<span class="mut">${running ? 'Nothing printed yet.' : 'Printed nothing.'}</span>`}</pre></div></div>`);
     } else if (it.t === 'out') {
       // What a command printed: a line under it when it is one line, else its text (as markdown when it is).
       if (it.md) for (const b of bubbles(it.text, (s) => s)) out.push(`<div class="msg wide" data-kind="ai"><div class="bub">${b.html}</div></div>`);
@@ -848,6 +858,7 @@ function chatParts() {
   const th = c.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const pending = S.pending.get(c.id) ?? [];
   if (!th?.items?.length && !pending.length) {
+    if (shellsOf(`chat:${c.name}`, th).length) return [];
     return [`<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.archived_at ? 'This channel is archived. Restore it to carry on here.' : c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p></div>`];
   }
   return feedHtml(th, { chat: c, pending });
@@ -967,6 +978,7 @@ function taskParts(t) {
   if (th?.away && th.unreached && !th.items.length) return [`<div class="notice">This task runs on ${esc(th.away)}, which isn’t answering right now. Its conversation shows when it is back.</div>`];
   const pending = S.pending.get(refOf(t)) ?? [];
   if (!th) return [`<div class="notice">${t.session_id ? 'Opening…' : 'Starting…'}</div>`];
+  if (!th.items.length && !pending.length && shellsOf(`task:${refOf(t)}`, th).length) return [];
   if (!th.items.length && !pending.length) return [`<div class="notice">${t.standing === 'working' || !t.dismissed && Date.now() - Date.parse(t.added_at ?? 0) < 120_000 ? 'Nothing to show yet.' : `This task’s conversation is no longer on ${th.away ? esc(th.away) : 'this computer'}.`}</div>`];
   return [...(th.away && th.unreached ? [`<div class="notice">${esc(th.away)} isn’t answering right now. This is the conversation as it was last read.</div>`] : []), ...feedHtml(th, { task: t, pending }), ...(th.away && th.catching ? [`<div class="notice late">${st.w}<span>Asking ${esc(th.away)} for anything newer</span></div>`] : [])];
 }
@@ -1059,6 +1071,7 @@ function render() {
   put('conn', S.offline ? `<div class="conn" role="status">${st.w}<span>Channels on ${esc(where())} isn’t answering. Trying again…</span><span class="sp"></span>${HERE ? '<span class="q">If it was stopped, start it with <code class="c">channels web</code>.</span>' : ''}</div>` : '');
   patch($('#col'), chatParts());
   const c = current();
+  shellCards($('#shells'), c ? `chat:${c.name}` : null, c?.chat?.session_id);
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
   put('above', `${S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}` : ''}`);
@@ -1107,6 +1120,7 @@ function render() {
     if (put('pan-top', inTask ? taskHtml() : listHtml()) && !inTask && $('#pan-top .pan-body')) $('#pan-top .pan-body').scrollTop = at;
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
+    shellCards($('#tshells'), inTask && t ? `task:${refOf(t)}` : null, t?.session_id);
     put('pan-dock', inTask && t ? `${hostedHere(t) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${S.data?.chat_prompts?.[t.session_id]?.kind === 'elicitation' ? elicitationHtml(S.data.chat_prompts[t.session_id]) : promptHtml(t, S.reads.get(refOf(t))?.summary)}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
@@ -1137,6 +1151,8 @@ function render() {
   }
   for (const el of document.querySelectorAll('.work-open[data-tail]')) el.scrollTop = el.scrollHeight;
   for (const el of document.querySelectorAll('pre[data-keep]')) el.scrollTop = held.get(el.dataset.keep) ?? el.scrollHeight;
+  // What a command printed is first shown at its end, as it was while it ran; scrolled from there, it stays put.
+  for (const el of document.querySelectorAll('pre[data-end]:not([data-seen])')) { if (!el.clientHeight) continue; el.dataset.seen = ''; el.scrollTop = el.scrollHeight; }
   put('over', overlayHtml());
   drawJump('feed', 'col', c?.id ?? null);
   drawJump('tfeed', 'tcol', S.route.task ?? null);
@@ -1234,7 +1250,7 @@ async function say(text, files = []) {
   };
   const held = chatPrompt(c);
   // A tool server's request is answered by its own buttons: words typed meanwhile are a message like any other.
-  if (held && held.kind !== 'elicitation') { if (!(await post('chat-answer', held.kind === 'question' ? { id: held.id, said: words } : { id: held.id, decision: 'deny', said: words }))) back(); return; }
+  if (held && held.kind !== 'elicitation' && !isCommand(words)) { if (!(await post('chat-answer', held.kind === 'question' ? { id: held.id, said: words } : { id: held.id, decision: 'deny', said: words }))) back(); return; }
   const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
   S.pending.set(c.id, [...(S.pending.get(c.id) ?? []), mine]);
   if (S.route.m && current()?.id === c.id) go({ pane: S.route.pane, task: S.route.task, art: S.route.art }, { replace: true }); // back to following the chat
@@ -1244,6 +1260,8 @@ async function say(text, files = []) {
   S.note = null;
   const r = await post('chat-send', { channel: c.name, text: words, files: files.map((f) => f.id) });
   if (r?.note) { S.note = { channel: c.id, text: r.note }; render(); }
+  // A command the server runs shows in a card of its own from here on.
+  if (r?.shell) { S.pending.set(c.id, (S.pending.get(c.id) ?? []).filter((p) => p !== mine)); render(); }
   if (!r) { S.pending.set(c.id, (S.pending.get(c.id) ?? []).filter((p) => p !== mine)); back(); render(); }
 }
 async function tell(ref, text, files = []) {
@@ -1256,7 +1274,9 @@ async function tell(ref, text, files = []) {
   render();
   const f = $('#tfeed');
   if (f) f.scrollTop = f.scrollHeight;
-  if (!(await post('task-send', { ref, text: words, files: files.map((f) => f.id) }))) {
+  const r = await post('task-send', { ref, text: words, files: files.map((f) => f.id) });
+  if (r?.shell) { S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p !== mine)); render(); }
+  if (!r) {
     if (files.length) S.atts.set(`t:${ref}`, [...files.map((f) => ({ ...f, key: f.id, sub: 'Not sent yet' })), ...(S.atts.get(`t:${ref}`) ?? [])]);
     S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p !== mine));
     const ta = $('#tsay');
@@ -1576,6 +1596,99 @@ function startVoice(box, held = false) {
   if (!S.voice && h) S.voice = { box, held, ...h }; // unless it ended at once (not allowed)
   if (S.notes[box]) S.voice = null;
   render();
+}
+
+// ---------- `!` commands, while they run ----------
+const isCommand = (text) => /^!\s*\S/.test(text.trim());
+// What the server says of one: the facts, and the lines it printed from line `from` on.
+function takeShell(d) {
+  const had = S.shells.get(d.id) ?? { lines: [], first: d.first ?? 0, v: 0 };
+  const next = { ...had, ...d };
+  if (d.lines) {
+    next.lines = [...had.lines.slice(Math.max(0, d.first - had.first), Math.max(0, d.from - had.first)), ...d.lines];
+    next.first = d.first;
+    next.v = had.v + 1;
+  } else { next.lines = had.lines; next.first = had.first; }
+  S.shells.set(d.id, next);
+}
+// The ones to show under a conversation: all of them, less one the conversation itself now shows.
+const shellsOf = (key, th) => [...S.shells.values()].filter((r) => r.key === key && !(r.state === 'sent' && th?.items?.some((i) => i.t === 'shell' && i.command === r.command.trim() && Date.parse(i.at) >= Date.parse(r.at) - 5000)));
+const shellStatus = (r) => {
+  if (r.state === 'running') return r.stopping ? 'Stopping…' : `<span>Running</span> <span class="mut" data-since="${esc(r.at)}">${elapsed(r.at)}</span>`;
+  const how = r.code ? (r.code === 130 || r.code === 137 || r.code === 143 ? 'Stopped' : `Failed (exit ${Number(r.code)})`) : 'Done';
+  if (r.state === 'sending') return `${how} · giving it to the session`;
+  if (r.state === 'sent') return `${how} · the session takes it when it is free`;
+  return `${how} · the session didn’t get it: ${esc(r.why ?? '')}`;
+};
+// What the person needs to know about typing to it, if anything.
+const shellAsks = (r) => {
+  if (r.state !== 'running') return '';
+  if (r.full) return 'It opened a full-screen view, which this page can’t draw. Stop it, and run it in a terminal.';
+  if (r.live === false) return 'That computer only sends what the command printed once it ends. Until then nothing shows here, and it can’t be given input.';
+  if (!r.pty) return 'It can’t be given input here. If it is asking for something, stop it and run it in a terminal.';
+  if (!r.waiting) return '';
+  if (r.raw) return 'Waiting for a key: use the keys below, or type and press Send.';
+  if (!r.echo) return 'Waiting for something hidden, such as a password. What you type isn’t shown, or given to the session.';
+  return 'Waiting for your answer.';
+};
+// A card for each, made once and then changed in place, so what is being typed and where its output is scrolled to
+// stay as they are while it prints.
+function shellCards(box, key, sid) {
+  if (!box) return;
+  const runs = key ? shellsOf(key, sid ? S.threads.get(sid) : null) : [];
+  for (const el of [...box.children]) if (!runs.some((r) => r.id === el.dataset.run)) el.remove();
+  for (const r of runs) {
+    let el = [...box.children].find((x) => x.dataset.run === r.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'shrun';
+      el.dataset.run = r.id;
+      el.innerHTML = `<div class="msg me sh"><div class="bub"><span class="bang">!</span>${esc(r.command)}</div></div><div class="msg wide shout"><div class="code"><div class="code-hd"><span class="shst" role="status"></span><span class="shbtns"></span></div><pre tabindex="0" aria-label="What it printed"></pre><div class="shwait" role="status" hidden></div><form class="shin" data-form="shell-in" data-id="${esc(r.id)}" hidden><input name="text" aria-label="Type to the command" placeholder="Type to the command" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button class="btn">Send</button><span class="shkeys" hidden>${[['up', '↑', 'Up'], ['down', '↓', 'Down'], ['space', 'Space', 'Space'], ['enter', '⏎', 'Enter']].map(([k, label, name]) => `<button type="button" class="btn" data-act="shell-key" data-id="${esc(r.id)}" data-key="${k}" aria-label="${name}">${label}</button>`).join('')}</span></form></div></div>`;
+      box.append(el);
+    }
+    const status = shellStatus(r);
+    const buttons = `${r.lines.some(Boolean) ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}${r.state === 'running' && r.stoppable ? `<button class="code-cp shstop" data-act="shell-stop" data-id="${esc(r.id)}"><span class="sq"></span>Stop</button>` : ''}${r.state === 'unsent' ? `<button class="code-cp" data-act="shell-retry" data-id="${esc(r.id)}">Try again</button>` : ''}${r.state === 'sent' || r.state === 'unsent' ? `<button class="code-cp" data-act="shell-dismiss" data-id="${esc(r.id)}">Dismiss</button>` : ''}`;
+    const st = el.querySelector('.shst');
+    if (st.was !== status) { st.was = status; st.innerHTML = status; }
+    const bt = el.querySelector('.shbtns');
+    if (bt.was !== buttons) { bt.was = buttons; bt.innerHTML = buttons; }
+    const pre = el.querySelector('pre');
+    const sig = `${r.v}:${r.state}`;
+    if (pre.was !== sig) {
+      const tail = pre.was === undefined || pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
+      pre.was = sig;
+      const text = r.lines.join('\n').replace(/\n+$/, '');
+      pre.classList.toggle('none', !text);
+      pre.textContent = text ? `${r.first ? '… earlier lines aren’t shown here …\n' : ''}${text}` : r.state === 'running' ? 'Nothing printed yet.' : 'Printed nothing.';
+      if (tail) pre.scrollTop = pre.scrollHeight;
+    }
+    const asks = shellAsks(r);
+    const wait = el.querySelector('.shwait');
+    wait.hidden = !asks;
+    if (wait.textContent !== asks) wait.textContent = asks;
+    const form = el.querySelector('.shin');
+    form.hidden = !(r.state === 'running' && r.pty && !r.full);
+    form.classList.toggle('asking', Boolean(r.waiting));
+    const input = form.elements.text;
+    const type = r.echo ? 'text' : 'password';
+    if (input.type !== type) input.type = type;
+    form.querySelector('.shkeys').hidden = !r.raw;
+  }
+}
+// Drawn as it prints, without drawing the rest of the page again: a feed read at its end stays at its end.
+function drawShells() {
+  const c = current();
+  const t = S.route.task ? taskByRef(S.route.task) : null;
+  for (const [feed, box, key, sid] of [['feed', 'shells', c ? `chat:${c.name}` : null, c?.chat?.session_id], ['tfeed', 'tshells', t ? `task:${refOf(t)}` : null, t?.session_id]]) {
+    const el = $(`#${feed}`);
+    if (!el) continue;
+    const stick = nearBottom(el);
+    const had = $(`#${box}`).childElementCount;
+    shellCards($(`#${box}`), key, sid);
+    // The first card of an empty conversation takes the place of what was there to read: the whole of it is drawn.
+    if (!had && $(`#${box}`).childElementCount) return render();
+    if (stick && !S.route.m) el.scrollTop = el.scrollHeight;
+  }
 }
 
 // ---------- beside the turn: the session's to-do list, its helpers, commands left running, workflows ----------
@@ -2140,6 +2253,10 @@ const ACTS = {
   },
   'job-stop': (el) => { el.disabled = true; post('job-stop', { session: el.dataset.sid, job: el.dataset.job }).then((ok) => { if (!ok) el.disabled = false; setTimeout(() => pollWork({ now: true }), 400); }); },
   'work-toggle': (el) => { S.workOpen[el.dataset.key] = !S.workOpen[el.dataset.key]; if (S.workOpen[el.dataset.key] && !el.dataset.key.endsWith(':todos')) { const sid = el.dataset.key.split(':')[0]; for (const k of Object.keys(S.workOpen)) if (k !== el.dataset.key && k.startsWith(`${sid}:`) && !k.endsWith(':todos')) S.workOpen[k] = false; } render(); pollWork({ now: true }); },
+  'shell-stop': (el) => post('shell-stop', { id: el.dataset.id }),
+  'shell-retry': (el) => post('shell-retry', { id: el.dataset.id }),
+  'shell-dismiss': (el) => post('shell-dismiss', { id: el.dataset.id }),
+  'shell-key': (el) => post('shell-input', { id: el.dataset.id, key: el.dataset.key }),
   'code-copy': (el) => copy(el.closest('.code').querySelector('pre').textContent),
   // A message that ended on an error goes back in its box, to be sent again.
   retry: (el) => editAgain(el.dataset.box, quoted(el.dataset.text).text),
@@ -2243,11 +2360,11 @@ const boxHtml = (box, label, model, stop, stopAct) => `<form class="cmp" data-fo
 
 function start() {
   $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
-<main class="main" id="main"><header class="hd" id="hd"></header><div id="conn"></div><div class="feed" id="feed"><div class="col" id="col"></div></div><div class="jump-at"><button class="jump" id="feed-jump" data-act="jump" data-feed="feed" hidden></button></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
+<main class="main" id="main"><header class="hd" id="hd"></header><div id="conn"></div><div class="feed" id="feed"><div class="col" id="col"></div><div class="col shells" id="shells"></div></div><div class="jump-at"><button class="jump" id="feed-jump" data-act="jump" data-feed="feed" hidden></button></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
 <div class="cmp-wrap" id="cmp">${boxHtml('say', 'Message', 'model', 'stop', 'stop')}</div></main>
 <main class="pgs" id="pgs" aria-label="Pages" hidden><div class="pgs-hd"><span class="ttl">Pages</span><label class="find">${ic('search', 14)}<input id="pg-q" placeholder="Find a page" aria-label="Find a page" autocomplete="off" spellcheck="false"></label></div><div class="pchips" id="pg-chips"></div><div class="pgs-sc"><div class="pg-off" id="pg-off" role="status" hidden></div><div class="pgs-bd" id="pg-bd"></div><div id="pg-none" hidden></div></div></main>
 <section class="art" id="art" aria-label="Page" hidden><div class="art-hd" id="art-hd"></div><div class="art-bd" id="art-bd"></div></section>
-<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
+<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div><div class="col shells" id="tshells"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
 <div id="over"></div><div id="layer"></div><div id="lightbox"></div><div id="menu"></div><div id="tipl" class="tipl" role="status" hidden></div>`;
   const app = $('#app');
   app.addEventListener('click', (e) => {
@@ -2291,6 +2408,12 @@ function start() {
     e.preventDefault();
     const form = e.target.dataset.form;
     if (form === 'say' || form === 'tsay') { askToTell(); submit(form); }
+    if (form === 'shell-in') {
+      const input = e.target.elements.text;
+      const text = input.value;
+      input.value = ''; // an answer, hidden or not, doesn't stay in the page
+      await post('shell-input', { id: e.target.dataset.id, text });
+    }
     if (form === 'add-task') {
       const c = current();
       const inp = e.target.elements.brief;

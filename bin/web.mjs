@@ -31,6 +31,8 @@ import { createCatalog } from './catalog.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
 import { hostClient } from './host/client.mjs';
+import { middle, startShell } from './shell.mjs';
+import { createShellRuns, SHELLS } from './web-shell.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
@@ -114,7 +116,6 @@ export function pictureOf(text, use, n) {
 // after, what was written or searched for. Each part is cut to a size a page can show.
 const cutTo = (s, n) => { const t = `${s ?? ''}`; return t.length > n ? `${t.slice(0, n)}\n… (${t.length - n} more characters)` : t; };
 // What a command printed, cut for a page: its start, and more of its end, where the errors and the answers are.
-export const cutMiddle = (s, n) => { const t = `${s ?? ''}`; if (t.length <= n) return t; const head = Math.floor(n / 4); return `${t.slice(0, head)}\n\n… (${t.length - n} characters left out) …\n\n${t.slice(head - n)}`; };
 export const OUT_MAX = 40_000;
 export function stepDetail(name, input = {}) {
   switch (name) {
@@ -318,13 +319,13 @@ export function threadReader({ detail = false, side = false } = {}) {
   };
   // What a person, or a channel on their behalf, said to the session.
   let shell = null; // a shell command whose output hasn't been read yet
-  const printed = (out, err) => cutMiddle(`${out}${out && err && !out.endsWith('\n') ? '\n' : ''}${err}`.replace(/\s+$/, ''), OUT_MAX);
+  const printed = (out, err) => middle(`${out}${out && err && !out.endsWith('\n') ? '\n' : ''}${err}`.replace(/\s+$/, ''), OUT_MAX);
   // A command run for the session and handed to it whole, with what it printed.
   const ranFor = (words, id, at) => {
     const m = SHELL_BOTH.exec(words.trim());
     if (!m) return false;
     working = true;
-    push({ t: 'shell', id, at, text: `!${m[1].trim()}`, command: m[1].trim(), out: printed(m[2], m[3]), ...(m[3].trim() && !m[2].trim() ? { failed: true } : {}) });
+    push({ t: 'shell', id, at, text: `!${m[1].trim()}`, command: m[1].trim(), out: printed(m[2], m[3]), ...(/^Stopped before it finished\.$/m.test(m[3].trim()) ? { stopped: true } : /^(Exit code [1-9]|Stopped )/m.test(m[3].trim()) || (m[3].trim() && !m[2].trim()) ? { failed: true } : {}) });
     return true;
   };
   // A slash command as Claude Code records it: the command, then what it printed (nothing, for a skill: its turn
@@ -354,11 +355,11 @@ export function threadReader({ detail = false, side = false } = {}) {
       const set = /^Set model to `?([^`\n]+?)`?(?: (?:for|and) |$)/.exec(words);
       if (set) model = set[1];
       lastOut = null;
-      if (words) { lastOut = { t: 'out', id, at, name: cmd, text: cutMiddle(words, OUT_MAX), ...(out[1] === 'stderr' ? { failed: true } : {}) }; push(lastOut); }
+      if (words) { lastOut = { t: 'out', id, at, name: cmd, text: middle(words, OUT_MAX), ...(out[1] === 'stderr' ? { failed: true } : {}) }; push(lastOut); }
       return true;
     }
     // The same output again for the session to read, as markdown: that is the one a page shows.
-    if (r.isMeta && r.rowSource === 'local' && !r.turnCompanion && lastOut && items[items.length - 1] === lastOut && text && !text.startsWith('<')) { lastOut.text = cutMiddle(text, OUT_MAX); lastOut.md = true; return true; }
+    if (r.isMeta && r.rowSource === 'local' && !r.turnCompanion && lastOut && items[items.length - 1] === lastOut && text && !text.startsWith('<')) { lastOut.text = middle(text, OUT_MAX); lastOut.md = true; return true; }
     // A skill's own words follow its command, for the session: its turn has begun.
     if (r.isMeta && r.turnCompanion && ranCmd) { working = true; return true; }
     return false;
@@ -468,7 +469,7 @@ export function threadReader({ detail = false, side = false } = {}) {
           const group = step ? groups.get(b.tool_use_id) : null;
           if (group) for (const [n] of imagesOf(b).entries()) group.pics = [...(group.pics ?? []), { use: b.tool_use_id, n, name: step.what || 'picture' }].slice(-PICS);
           if (step?.kind === 'command') seePrs(said);
-          if (step && detail) step.detail = { ...step.detail, out: cutMiddle(plainOutput(said.trim()), OUT_MAX) };
+          if (step && detail) step.detail = { ...step.detail, out: middle(plainOutput(said.trim()), OUT_MAX) };
         }
         continue;
       }
@@ -558,6 +559,7 @@ export function threadReader({ detail = false, side = false } = {}) {
 const HANDBACK = 'SubagentHandback';
 // A shell command run for a session that has no terminal to type it into: run here, in the session's folder, and
 // handed to the session in the words Claude Code itself uses for one.
+// (A person's own `!` commands run through bin/web-shell.mjs, seen as they go; this is for the app's own questions.)
 export const SHELL = { ms: 120_000, max: 30_000 };
 export function shellRun(command, cwd, { ms = SHELL.ms, max = SHELL.max } = {}) {
   return new Promise((done) => {
@@ -788,7 +790,7 @@ export function chatAnswer(record, data) {
 // `ask(cwd, wants)` asks a headless Claude Code started in `cwd` (bin/slash.mjs, askClaude); `chatCwd` is the folder
 // a chat runs in before it has said anything. `warm` keeps the list, and the open channels' chats, ready while no page
 // is open, so the first page to open waits for neither (what `channels web` runs with).
-export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null }) {
+export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null, startCommand = startShell }) {
   const can = (f) => !features || features.includes(f);
   // This command's own store moves a chat to the host when it is written to. A store with its own command says
   // itself which chats are hosted (runs_on): the page never moves one there.
@@ -913,6 +915,17 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const t = await run(['terminal', ref, '--json']);
     try { return t.code === 0 ? JSON.parse(t.out.trim().split('\n').pop()).address ?? null : null; } catch { return null; }
   }
+  // The `!` commands running now (bin/web-shell.mjs): the open pages are told of each as it prints.
+  const shells = createShellRuns({ emit: (name, data) => { for (const c of clients) event(c.res, name, data); }, words: shellWords, log });
+  // The command of a message that opens with "!", or null.
+  const commandOf = (text) => { const t = `${text ?? ''}`.trimStart(); return /^!\s*\S/.test(t) ? t.replace(/^!\s*/, '').trimEnd() : null; };
+  const runsIn = (cwd) => (command, on) => startCommand(command, cwd, on);
+  // Hands a task what its command printed, through the store.
+  const giveTask = (ref, flags = []) => async (text) => {
+    const r = await run(['send', ref, '--by', 'user', ...flags, '-'], { input: text });
+    lookList({ all: true });
+    if (r.code !== 0) throw new Error(oneLine(r.err || r.out || 'The task didn\'t take it.', 300));
+  };
   const clients = new Set(); // { res, threads: Map<session, { epoch, v, where }>: what each page holds of a conversation }
   const since = new Date().toISOString();
   let pageNow = running?.page ?? null; // the page's code on disk, as last looked
@@ -922,7 +935,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   // What every page is told when it connects, and again when the page's code changes: what is running.
   const hello = () => ({ version: running?.version ?? null, build: running?.server ?? null, page: pageNow, since });
   const leave = () => {
-    if (leaving || !restart || active > 0 || lines.size) return;
+    // A command still running would die with the server: the update waits for it.
+    if (leaving || !restart || active > 0 || lines.size || shells.busy()) return;
     leaving = true;
     log('The code under this server changed (an update): starting again on it.');
     for (const c of clients) event(c.res, 'restarting', {});
@@ -1330,17 +1344,22 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       await hostNow();
     }
     let text = words(data.text);
-    if (/^!\s*\S/.test(text.trimStart())) {
-      // A shell command: run in the chat's folder, and the chat is handed it with what it printed.
-      const command = text.trimStart().replace(/^!\s*/, '');
+    const note = moved ? { note: 'This chat runs without a terminal now.' } : {};
+    const give = async (what) => {
+      await host.send(session, { uuid: randomUUID(), text: what, from: 'person' });
+      hostChanged(session);
+      lookList();
+    };
+    const command = commandOf(text);
+    if (command) {
+      // A shell command: run in the chat's folder, seen as it goes; the chat is handed it when it ends.
       const { cwd } = await sessionOf({ channel });
       if (!cwd) return done({ error: 'The chat’s folder isn’t there, so the command wasn’t run.' }, 422);
-      text = shellWords(command, await sh(command, cwd));
-    } else if (sl) text = text.trim();
-    try { await host.send(session, { uuid: randomUUID(), text, from: 'person' }); } catch (err) { return done({ error: err.message }, 502); }
-    hostChanged(session);
-    lookList();
-    return done({ ok: true, hosted: true, ...(moved ? { note: 'This chat runs without a terminal now.' } : {}) });
+      return done({ ok: true, hosted: true, shell: shells.start({ key: `chat:${channel}`, command, start: runsIn(cwd), give }), ...note });
+    }
+    if (sl) text = text.trim();
+    try { await give(text); } catch (err) { return done({ error: err.message }, 502); }
+    return done({ ok: true, hosted: true, ...note });
   }
   // The page's answer to what a hosted chat asks, or null when no such request is the host's.
   async function answerHosted(data) {
@@ -1560,6 +1579,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (listText && c.state !== listHash) { c.state = listHash; event(res, 'state', JSON.parse(listText)); }
       // A page has just opened: the list is read now, not at the next round.
       if (!listText || Date.now() - listAt > 500) lookList();
+      { const mine = shells.all(); if (mine.length) event(res, 'shells', mine); }
       lookThreads();
       return undefined;
     }
@@ -1586,6 +1606,17 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       return send(res, 200, { id, name, size, kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file' });
     }
     const data = await body(req);
+    // A running command: typed to, stopped, handed over again, or put away.
+    if (path === 'shell-input' || path === 'shell-stop' || path === 'shell-retry' || path === 'shell-dismiss') {
+      const id = `${data.id ?? ''}`;
+      try {
+        if (path === 'shell-input') shells.input(id, data);
+        else if (path === 'shell-stop') shells.stop(id);
+        else if (path === 'shell-retry') shells.retry(id);
+        else shells.dismiss(id);
+      } catch (err) { return send(res, 422, { error: err.message }); }
+      return send(res, 200, { ok: true });
+    }
     // Before anything else is done with it: words that would swap or end the session are answered, never typed.
     const never = path === 'chat-send' || path === 'task-send' ? refusal(data.text) : path === 'task-start' ? refusal(data.brief) : null;
     if (never) return send(res, 422, { error: never });
@@ -1646,6 +1677,24 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       // Words typed while a dialog is up would go into the dialog: they are held back and the person told.
       const dialog = () => { if (!listText || !home || !existsSync(join(home, '.claude', 'sessions'))) return false; const sid = JSON.parse(listText).channels?.find((c) => c.name === channel)?.chat?.session_id; return Boolean(sid) && readLive(home).get(sid)?.waitingFor === 'dialog open'; };
       if (path === 'chat-send' && dialog()) return send(res, 422, { error: 'The chat has a dialog open in its terminal. Close it first.' });
+      // A shell command for a chat in a terminal: run here, seen as it goes, and typed to the chat when it ends.
+      const command = path === 'chat-send' ? commandOf(text) : null;
+      const its = command ? await sessionOf({ channel }) : null;
+      if (its?.how === 'terminal' && its.cwd) {
+        const give = async (what) => {
+          const before = lines.get(chat.address) ?? Promise.resolve();
+          const mine = before.catch(() => {}).then(async () => {
+            if (chat.started) await ready(chat.address);
+            if (dialog()) throw new Error('The chat has a dialog open in its terminal. Close it, then try again.');
+            const sent = await hc(['send', chat.address, '--', what]);
+            if (sent.code !== 0) throw new Error(oneLine(sent.err || sent.out || 'The chat didn\'t take it.', 300));
+          });
+          lines.set(chat.address, mine);
+          try { await mine; } finally { if (lines.get(chat.address) === mine) lines.delete(chat.address); }
+          lookList();
+        };
+        return send(res, 200, { ok: true, started: Boolean(chat.started), shell: shells.start({ key: `chat:${channel}`, command, start: runsIn(its.cwd), give, max: SHELLS.typedMax }), ...note });
+      }
       let r;
       if (path === 'chat-stop') r = await hc(['interrupt', chat.address]);
       else if (path === 'chat-unstick') r = await hc(['keys', chat.address, 'esc']);
@@ -1677,44 +1726,45 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
           return send(res, 200, { ok: true });
         }
         const typed = `${data.text ?? ''}`.trim();
-        const shell = /^!\s*\S/.test(typed);
-        const sl = !shell && !data.files?.length ? slashOf(typed) : null;
-        if (shell || sl) {
-          // A command goes as it was typed; a shell command is run here and the task handed what it printed.
-          let text = typed;
-          if (sl) { const ok = await slashCheck(s, sl); if (ok.error) return send(res, 422, { error: ok.error }); }
-          else {
-            if (!s.cwd) return send(res, 422, { error: 'The task’s folder isn’t there, so the command wasn’t run.' });
-            const command = typed.replace(/^!\s*/, '');
-            text = shellWords(command, await sh(command, s.cwd));
-          }
-          const r = await run(['send', s.ref, '--by', 'user', '--as-typed', '-'], { input: text });
-          lookList({ all: true });
-          return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
+        const command = commandOf(typed);
+        const give = giveTask(s.ref, ['--as-typed']);
+        // A shell command is run here, seen as it goes, and the task handed what it printed when it ends.
+        if (command) {
+          if (!s.cwd) return send(res, 422, { error: 'The task’s folder isn’t there, so the command wasn’t run.' });
+          return send(res, 200, { ok: true, shell: shells.start({ key: `task:${data.ref}`, command, start: runsIn(s.cwd), give }) });
+        }
+        // A slash command goes as it was typed.
+        const sl = data.files?.length ? null : slashOf(typed);
+        if (sl) {
+          const ok = await slashCheck(s, sl);
+          if (ok.error) return send(res, 422, { error: ok.error });
+          try { await give(typed); } catch (err) { return send(res, 422, { error: err.message }); }
+          return send(res, 200, { ok: true });
         }
       }
     }
-    if (path === 'task-send' && !hostedTaskRef(data.ref) && /^!\s*\S/.test(`${data.text ?? ''}`.trimStart())) {
-      // A shell command is typed into the task's own terminal, where Claude Code runs it: a channel can't carry one.
-      const t = await run(['terminal', need(data.ref, REF, 'a task'), '--json']);
+    if (path === 'task-send' && !hostedTaskRef(data.ref) && commandOf(data.text)) {
+      // Run in the folder the task works in, on the computer it works on, seen as it goes; the task is handed the
+      // command and what it printed when it ends.
+      const ref = need(data.ref, REF, 'a task');
+      const command = commandOf(words(data.text));
+      const away = await awayOf(ref.split('/').pop());
+      let start = null;
+      if (away) {
+        if (!far.can('task-shell') && !far.can('task-shell-live')) return send(res, 422, { error: 'A shell command can\'t run for a task on another computer here.' });
+        start = (c, on) => far.startShell(away.ref, c, on);
+      } else {
+        const cwd = (await conv(ref.split('/').pop())).th?.facts().cwd ?? null;
+        if (cwd && existsSync(cwd)) start = runsIn(cwd);
+      }
+      if (start) return send(res, 200, { ok: true, shell: shells.start({ key: `task:${ref}`, command, start, give: giveTask(ref) }) });
+      // No folder known for it here (another kind of session, say): typed into its terminal, when it has one.
+      const t = await run(['terminal', ref, '--json']);
       let address = null;
       try { address = JSON.parse(t.out.trim().split('\n').pop()).address; } catch { /* below */ }
-      if (t.code === 0 && address) {
-        const r = await hc(['send', address, '--', words(data.text)]);
-        return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 502, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
-      }
-      // No terminal: run it here, in the folder the task works in, and hand the task the command and what it printed.
-      const command = words(data.text).replace(/^!\s*/, '');
-      const away = await awayOf(data.ref.split('/').pop());
-      let printed;
-      if (away) printed = await far.shell(away.ref, command);
-      else {
-        const cwd = (await conv(data.ref.split('/').pop())).th?.facts().cwd ?? null;
-        if (!cwd || !existsSync(cwd)) return send(res, 422, { error: 'A shell command can only run in a task that works on this computer.' });
-        printed = await sh(command, cwd);
-      }
-      const r = await run(['send', data.ref, '--by', 'user', '-'], { input: shellWords(command, printed) });
-      return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
+      if (t.code !== 0 || !address) return send(res, 422, { error: 'A shell command can only run in a task that works on this computer.' });
+      const r = await hc(['send', address, '--', words(data.text)]);
+      return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 502, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
     }
     if (path === 'task-send' && !hostedTaskRef(data.ref) && !data.files?.length && slashOf(`${data.text ?? ''}`)) {
       // A slash command for a task: typed into the task's own terminal, where Claude Code runs it.
@@ -1879,7 +1929,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     }
   });
   app.on('listening', () => { if (warm) { timers(); warmUp(); } });
-  app.once('close', () => { closed = true; stopWatch?.(); clearTimeout(listSoon); clearInterval(codeTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); });
+  app.once('close', () => { closed = true; shells.close(); stopWatch?.(); clearTimeout(listSoon); clearInterval(codeTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); });
   app.lookCode = lookCode; // one look, as the timer takes (tests)
   return app;
 }

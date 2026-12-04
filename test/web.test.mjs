@@ -726,6 +726,26 @@ test('a message that opens with "!" is a shell command: it is drawn as one, and 
   assert.match((await r.json()).error, /works on this computer/);
 });
 
+test('a chat in a terminal: its command is run here, seen as it goes, and typed to it when it ends', async (t) => {
+  const typed = [];
+  const { at, post } = await serving(t, {
+    run: async (args) => (args[0] === 'chat' ? { code: 0, out: '{"address":"t3"}\n', err: '' }
+      : { code: 0, out: `${JSON.stringify({ machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat: { session_id: SID }, tasks: [] }] })}\n`, err: '' }),
+    hc: async (args) => { typed.push(args); return { code: 0, out: '❯ \n', err: '' }; },
+  });
+  const events = await fetch(`${at}/api/events`);
+  const reader = events.body.getReader();
+  t.after(() => reader.cancel().catch(() => {}));
+  const r = await (await post('chat-send', { channel: 'storefront', text: '! echo from here' })).json();
+  assert.ok(r.shell);
+  let seen = '';
+  while (!/"state":"sent"/.test(seen)) seen += new TextDecoder().decode((await reader.read()).value);
+  assert.match(seen, /event: shell\n/);
+  assert.match(seen, /from here/);
+  assert.deepEqual(typed.filter((a) => a[0] === 'send'), [['send', 't3', '--', '<bash-input>echo from here</bash-input>\n<bash-stdout>from here\n</bash-stdout><bash-stderr></bash-stderr>']]);
+  assert.equal((await post('shell-input', { id: r.shell, text: 'late' })).status, 422);
+});
+
 test('an error that ends a turn is drawn as one, and the turn is over', () => {
   const failed = line({ type: 'assistant', uuid: 'e1', isApiErrorMessage: true, error: 'server_error', timestamp: '2026-01-05T10:00:05.000Z', message: { model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 529 Overloaded.' }] } });
   const th = parseThread([user('say hi'), failed].join('\n'));

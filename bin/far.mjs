@@ -13,7 +13,13 @@
 //   task-put     <command> task-put <task> <name>         → { path }
 //                Keeps the bytes on stdin as a file on the task's machine, under <name>, and says where.
 //   task-shell   <command> task-shell <task> -            → { out, err }
-//                Runs the shell command on stdin in the folder the task works in, on its machine.
+//                Runs the shell command on stdin in the folder the task works in, on its machine, and answers when it
+//                has ended.
+//   task-shell-live <command> task-shell-live <task> -   → as bin/shell.mjs `createShellHost` answers
+//                One call about a command that is running there: the JSON on stdin starts one ({"command"}), asks
+//                for what it printed since ({"run","from","wait"}), types to it ({"run","input"}) or stops it
+//                ({"run","stop"}). The computer the task runs on keeps it: createShellHost is that keeper. A machine
+//                that can't may run {"command"} to its end and answer { out, err }, as task-shell does.
 //   task-output  <command> task-output <task> -           → { calls, jobs }
 //                What the task's running commands have printed so far. The JSON on stdin names them: { calls:
 //                [{ use, at }] those it waits on, jobs: [{ id, path }] those left running, taken: [ids] output files
@@ -26,9 +32,10 @@ import { appendFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync 
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { StringDecoder } from 'node:string_decoder';
 
-export const FAR = { syncMs: 1500, restMs: 20_000, rounds: 400, putMax: 2 * 1024 * 1024, fileMax: 16 * 1024 * 1024 };
-export const FAR_FEATURES = ['transcript', 'task-file', 'task-put', 'task-shell', 'task-output'];
+export const FAR = { syncMs: 1500, restMs: 20_000, rounds: 400, putMax: 2 * 1024 * 1024, fileMax: 16 * 1024 * 1024, waitMs: 10_000, retryMs: 2000, retries: 8 };
+export const FAR_FEATURES = ['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live', 'task-output'];
 const REF = /^(\w[\w.-]*)\/([0-9a-f][0-9a-f-]{7,63})$/i;
 const oneLine = (s, n = 200) => { const t = `${s ?? ''}`.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const lastJson = (out) => { try { return JSON.parse(`${out ?? ''}`.trim().split('\n').pop()); } catch { return null; } };
@@ -142,6 +149,62 @@ export function createFar({ dir, run, features = [], log = () => {}, now = Date.
       const d = r.code === 0 ? lastJson(r.out) : null;
       if (!d) throw new Error(oneLine(r.err || r.out || 'The command didn\'t run.', 300));
       return { out: `${d.out ?? ''}`, err: `${d.err ?? ''}` };
+    },
+    // The same, seen as it runs: as bin/shell.mjs `startShell`, on the task's machine. A store that can only answer
+    // at the end is said so through `onMode({ live: false })`.
+    startShell(ref, command, { onData, onMode = () => {}, onExit }) {
+      const machine = REF.exec(ref)?.[1] ?? 'its computer';
+      const text = new StringDecoder('utf8');
+      let over = false;
+      let stopped = false;
+      const finish = (code, note = null) => { if (over) return; over = true; const rest = text.end(); if (rest) onData(rest); onExit({ code, note }); };
+      const ask = async (what) => {
+        const r = await run(['task-shell-live', ref, '-'], { input: JSON.stringify(what) });
+        const d = r.code === 0 ? lastJson(r.out) : null;
+        if (!d) throw new Error(oneLine(r.err || r.out || 'no answer', 300));
+        return d;
+      };
+      const onlyAtEnd = () => onMode({ pty: false, echo: true, raw: false, live: false });
+      const atEnd = (d) => { const all = `${d.out ?? ''}${d.err ?? ''}`; if (all) onData(all); finish(null); };
+      if (!can('task-shell-live')) {
+        onlyAtEnd();
+        this.shell(ref, command).then(atEnd, (err) => finish(127, err.message));
+        return { write: () => {}, stop: () => {}, kill: () => {}, cantStop: true };
+      }
+      const id = ask({ command });
+      const order = async (what) => { try { const d = await id; if (d.run && !over) await ask({ run: d.run, ...what }); } catch (err) { log(`far ${ref}: ${err.message}`); } };
+      (async () => {
+        let started;
+        try { started = await id; } catch (err) { return finish(127, err.message); }
+        if (!started.run) { onlyAtEnd(); return atEnd(started); }
+        let from = 0;
+        let mode = '';
+        let failures = 0;
+        while (!over) {
+          let d;
+          try {
+            d = await ask({ run: started.run, from, wait: FAR.waitMs, ...(mode ? { mode } : {}) });
+            failures = 0;
+          } catch (err) {
+            if (++failures > FAR.retries) return finish(null, `${machine} stopped answering, so what the command did after this isn’t known.`);
+            log(`far ${ref}: ${err.message}`);
+            await new Promise((done) => setTimeout(done, FAR.retryMs));
+            continue;
+          }
+          if (d.gone) return finish(null, `${machine} no longer has this command: its client restarted, and the command ended with it.`);
+          const now = `${d.pty}${d.echo}${d.raw}`;
+          if (now !== mode) { mode = now; onMode({ pty: d.pty, echo: d.echo, raw: d.raw }); }
+          if (d.from > from && from > 0) onData('\n… some output was left out …\n');
+          const bytes = Buffer.from(d.data ?? '', 'base64');
+          from = d.to ?? from;
+          const s = bytes.length ? text.write(bytes) : '';
+          if (s) onData(s);
+          if (d.done) return finish(d.code, d.note ?? null);
+        }
+        return undefined;
+      })();
+      const stop = () => { if (stopped) return; stopped = true; order({ stop: true }); };
+      return { write: (s) => order({ input: `${s}` }), stop, kill: stop };
     },
     // What the task's running commands have printed so far: { calls: { use: { out } }, jobs: { id: out } }.
     async output(ref, what) {
