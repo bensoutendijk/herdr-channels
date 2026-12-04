@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.5.3](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.2...v3.5.3) (2026-12-04)
+
+### Bug Fixes
+
+* Sending to a channel's chat is refused instead of starting a second copy of it ([#148](https://github.com/bensoutendijk/herdr-channels/issues/148)) ([33e0af6](https://github.com/bensoutendijk/herdr-channels/commit/33e0af662208408b6b791e3237904985811271d6))
+
 ## [3.5.2](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.1...v3.5.2) (2026-12-04)
 
 ### Bug Fixes
