@@ -231,10 +231,12 @@ export function trusted(home, folder) {
 export const takesTasks = async (client) => { try { return (await client.status()).protocol >= 2; } catch { return false; } };
 
 // A new task, run by the host from the start.
-export async function startTask({ dir, deps, channel, folder, brief, name, launch, client = hostClient(dir) }) {
+export async function startTask({ dir, deps, channel, folder, brief, name, launch, effort = null, client = hostClient(dir) }) {
   if (!trusted(deps.home, folder)) throw new claude.HarnessError(`Claude Code didn't start a session in ${folder}: Workspace not trusted. Run \`claude\` in ${folder} once and accept the trust prompt, then retry.`);
   const task = { session_id: randomUUID(), folder, launch, name };
   await registerTask(client, { dir, deps, channel, task });
+  // Set before the brief goes, so the first turn is made at it.
+  if (effort) await client.effort(task.session_id, effort);
   // The brief is the user's side's first message to it.
   await client.send(task.session_id, { text: brief, from: 'person' });
   return task.session_id;

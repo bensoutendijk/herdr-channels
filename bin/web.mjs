@@ -34,6 +34,8 @@ import { createLimitWaits, resetOf, WAIT } from './limit-wait.mjs';
 import { commandList, modelList, refusal, serverList, slashOf, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
 import { createCatalog } from './catalog.mjs';
+import { createMarks } from './web-marks.mjs';
+import { createSearch } from './web-search.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
 import { hostClient } from './host/client.mjs';
@@ -842,6 +844,12 @@ export function allowed(req, port, { framed = false, origins = [] } = {}) {
 const SESSION = /^[0-9a-f-]{8,64}$/i;
 const REF = /^\w[\w.-]*\/(job:)?[0-9a-f][0-9a-f-]{7,63}$/i;
 const NAME = /^\w[\w.-]{0,63}$/;
+const FOLDER = /^(?!\.\.?$)[A-Za-z0-9._][A-Za-z0-9._-]{0,99}$/;
+const MODEL = /^[a-z0-9][a-z0-9.\[\]-]{0,60}$/i;
+const MODE = /^[A-Za-z]{1,32}$/;
+const EFFORT = /^(low|medium|high|xhigh|max)$/;
+// Commands about a session already under way: not offered as a new task's brief.
+const ABOUT_A_RUNNING_SESSION = new Set(['compact', 'context', 'model', 'effort', 'fast', 'config', 'autocompact', 'advisor', 'output-style', 'list-agents', 'reload-plugins', 'reload-skills', 'usage', 'recap']);
 // Words that stand alone on the command line can't open with a dash: they would be read as an option.
 const plain = (s) => `${s}`.replace(/^-+/, '');
 
@@ -854,7 +862,14 @@ export const ACTIONS = {
   'task-seen': ({ ref }) => ({ args: ['seen', need(ref, REF, 'a task')] }),
   'task-rename': ({ ref, name }) => ({ args: ['rename-task', need(ref, REF, 'a task'), plain(words(name, 120))] }),
   'task-move': ({ ref, channel }) => ({ args: ['move-task', need(ref, REF, 'a task'), need(channel, NAME, 'a channel')] }),
-  'task-start': ({ channel, name, brief }) => ({ args: ['start', need(channel, NAME, 'a channel'), ...(name ? ['--name', plain(words(name, 120))] : []), '-'], input: words(brief) }),
+  // What the New task dialog picked goes as `start`'s own options; `--json` says which task it made.
+  'task-start': ({ channel, name, brief, repo, machine, model, mode, effort }) => ({
+    args: ['start', need(channel, NAME, 'a channel'), ...(name ? ['--name', plain(words(name, 120))] : []),
+      ...(machine ? ['--machine', need(machine, NAME, 'a computer')] : []), ...(repo ? ['--repo', need(repo, FOLDER, 'a folder')] : []),
+      ...(model ? ['--model', need(model, MODEL, 'a model')] : []), ...(mode ? ['--permission-mode', need(mode, MODE, 'a permission mode')] : []),
+      ...(effort ? ['--effort', need(effort, EFFORT, 'an effort level')] : []), '--json', '-'],
+    input: words(brief),
+  }),
   'channel-create': ({ name, icon, description }) => ({ args: ['create', need(name, NAME, 'a channel name'), ...(icon ? ['--icon', plain(`${icon}`.slice(0, 16))] : []), ...(description ? ['--description', `${description}`.slice(0, 4000)] : [])] }),
   'channel-archive': ({ channel }) => ({ args: ['archive', need(channel, NAME, 'a channel')] }),
   'channel-rename': ({ channel, name }) => ({ args: ['rename', need(channel, NAME, 'a channel'), need(name, NAME, 'a channel name')] }),
@@ -1104,6 +1119,41 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (cmd.form && !sl.args) return { error: `/${cmd.name} has a view of its own here: pick it from the / menu.` };
     return { cmd };
   }
+  // What the New task dialog offers: the command's own word on folders and computers, and what Claude Code has in the
+  // folder picked (its models, and the skills a brief can call). A store whose command can't say gets the words alone.
+  async function startOptions(params, { ask: wanted = true } = {}) {
+    if (!can('start-options')) return { basic: true };
+    const channel = params.get('channel') ?? '';
+    const r = await run(['start-options', ...(NAME.test(channel) ? [channel] : []), '--json']);
+    let said;
+    try { said = JSON.parse(r.out.trim().split('\n').pop()); } catch { return { basic: true, error: oneLine(r.err || r.out || 'The choices couldn’t be read.', 300) }; }
+    const { root: base, ...o } = said;
+    const folder = params.get('folder') ?? '';
+    const cwd = base && (folder === '' ? base : said.folders?.includes(folder) ? join(base, folder) : null);
+    if (!cwd || !existsSync(cwd)) return { ...o, cwd: null, models: [], commands: [] };
+    const a = wanted ? await Promise.resolve(whatIn(cwd)).catch(() => null) : null;
+    return { ...o, cwd, models: a ? modelList(a) : [], commands: a ? commandList(a).filter((c) => c.own || (!c.form && !ABOUT_A_RUNNING_SESSION.has(c.name))) : [] };
+  }
+  // Words looked for in every conversation this server can read. A task on another computer is searched once its
+  // conversation has been read here; the others are counted, so the page says they weren't looked in.
+  async function searchAll(q) {
+    const data = JSON.parse(await knowing(() => true));
+    const places = [];
+    let unread = 0;
+    for (const c of data.channels ?? []) {
+      const chat = c.chat?.session_id ? localFile(c.chat.session_id) : null;
+      if (chat) places.push({ file: chat, channel: c.name, ref: null });
+      for (const t of c.tasks ?? []) {
+        if (t.superseded_by || !t.session_id) continue;
+        const ref = t.id ?? `${t.machine}/${t.session_id}`;
+        const here = !data.machine || t.machine === data.machine;
+        const file = here ? localFile(t.session_id) : far?.reads ? far.have(ref) : null;
+        if (file) places.push({ file, channel: c.name, ref });
+        else if (!here) unread += 1;
+      }
+    }
+    return { hits: search.find(`${q ?? ''}`.slice(0, 200), places), unread };
+  }
   // The folder and session a chat's or task's settings views are about, or why there are none here.
   async function configFor({ channel, ref }) {
     if (!can('claude-config') || !home) return { error: 'These settings are changed on the computer the session runs on.' };
@@ -1177,6 +1227,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const threads = createThreads({ makeReader: () => threadReader() });
 
   const uploads = dir ? join(dir, 'uploads') : null;
+  const marks = createMarks(dir);
+  const search = createSearch({ parse: (text) => parseThread(text) });
   // "Continue when the limit resets" (bin/limit-wait.mjs): kept here, so no page has to stay open.
   const waits = createLimitWaits({ file: dir ? join(dir, 'limit-waits.json') : null, send: (w) => goOn(w), changed: () => lookList({ all: true }), log: (m) => log(m) });
   async function goOn({ channel, ref }) {
@@ -1365,7 +1417,9 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (hostedIds.size) await hostNow();
     const stuck = stuckNow(data, held);
     if (waits.size) data.limit_waits = waits.view();
-    if (!held.length && !features && !far?.reads && !Object.keys(stuck).length && !hostedIds.size && !waits.size) return text;
+    const marked = marks.read();
+    if (Object.keys(marked).length) data.marks = marked;
+    if (!held.length && !features && !far?.reads && !Object.keys(stuck).length && !hostedIds.size && !waits.size && !data.marks) return text;
     if (Object.keys(stuck).length) data.stuck = stuck;
     if (held.length) {
       const chats = new Set((data.channels ?? []).map((c) => c.chat?.session_id).filter(Boolean));
@@ -1793,6 +1847,15 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const git = cv.away ? { why: farTrouble ? `${farTrouble} Only the edits made in the conversation are listed.` : `The folder is on ${cv.away.machine}: only the edits made here are listed.` } : cwd && existsSync(cwd) ? await gitChanges(cwd) : { why: 'The folder it worked in is gone.' };
       return send(res, 200, { session, cwd, edits, git });
     }
+    if (req.method === 'GET' && path === 'search') return send(res, 200, await searchAll(url.searchParams.get('q')));
+    if (req.method === 'GET' && path === 'start-options') return send(res, 200, await startOptions(url.searchParams));
+    if (req.method === 'GET' && path === 'mention' && url.searchParams.has('folder')) {
+      // "@" in the New task dialog: the files of the folder the task would start in.
+      const o = await startOptions(url.searchParams, { ask: false });
+      if (!o.cwd) return send(res, 200, { items: [], error: 'The files there can’t be listed from here. Type the path.' });
+      const about = await Promise.race([Promise.resolve(whatIn(o.cwd)).catch(() => null), new Promise((done) => { setTimeout(() => done(null), 1500).unref?.(); })]);
+      try { return send(res, 200, await mentionList(o.cwd, url.searchParams.get('q'), { agents: about?.agents, home })); } catch { return send(res, 200, { items: [], error: 'The folder couldn’t be read.' }); }
+    }
     if (req.method === 'GET' && path === 'mention') {
       // What "@" offers in a message box.
       const s = await sessionOf(url.searchParams.has('ref') ? { ref: url.searchParams.get('ref') } : { channel: url.searchParams.get('channel') }).catch((err) => ({ how: 'none', why: err.message }));
@@ -1970,6 +2033,13 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       return send(res, 200, { id, name, size, kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file' });
     }
     const data = await body(req);
+    if (path === 'mark') {
+      try { marks.set(data.key, data); } catch (err) { return send(res, 422, { error: err.message }); }
+      await fresh({ all: true });
+      return send(res, 200, { ok: true });
+    }
+    // A new task's files go with its brief, which is read where it starts: on this computer.
+    if (path === 'task-start' && data.files?.length && data.machine) return send(res, 422, { error: 'Files can’t go with a task on another computer yet. Remove them, or start it here.' });
     if (QUEUE_ACTIONS.has(path)) {
       await hostNow();
       const r = await queueAction(path, data, { host, hosted, protocol: hostProtocol, parts: messageParts });
@@ -2028,7 +2098,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         if (!existsSync(at)) throw new Error('A file you attached is gone. Attach it again.');
         files.push({ kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file', path: away ? await far.put(away.ref, id, readFileSync(at)) : at });
       }
-      data.text = withFiles(data.text, files);
+      if (path === 'task-start') data.brief = withFiles(data.brief, files); else data.text = withFiles(data.text, files);
     }
     if (path === 'chat-model' || path === 'task-model') {
       // The model, for this session only.
@@ -2165,7 +2235,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const { args, input } = action(data);
     const r = await run(args, { input });
     lookList({ all: true });
-    return r.code === 0 ? send(res, 200, { ok: true, said: r.out.trim() }) : send(res, 422, { error: oneLine(r.err || r.out || 'That didn\'t work.', 400) });
+    // A start that worked and still had something to say (an older channels on another computer) is passed on.
+    return r.code === 0 ? send(res, 200, { ok: true, said: r.out.trim(), ...(path === 'task-start' && r.err?.trim() ? { note: oneLine(r.err, 300) } : {}) }) : send(res, 422, { error: oneLine(r.err || r.out || 'That didn\'t work.', 400) });
   }
 
   // The app's own files. Each is known by a mark of what it holds: the page names them by it, so a browser keeps

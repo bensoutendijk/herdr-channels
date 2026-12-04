@@ -182,6 +182,19 @@ test('a task starts on the host only in a folder the person has trusted', async 
   assert.equal(trusted(home, repo), false);
 });
 
+test('an effort picked for a new task is set on the host before the brief goes', async (t) => {
+  const { home, projects, dir, deps, channel } = setup(t);
+  mkdirSync(join(projects, 'plain'));
+  trust(home, projects);
+  const host = fakeHost();
+  const order = [];
+  host.effort = async (id, effort) => order.push(['effort', effort]);
+  const send = host.send;
+  host.send = async (...a) => { order.push(['send']); return send(...a); };
+  await startTask({ dir, deps, channel: channel(), folder: join(projects, 'plain'), brief: 'do it', name: 'n', launch: { mode: null, model: null }, effort: 'high', client: host });
+  assert.deepEqual(order, [['effort', 'high'], ['send']]);
+});
+
 test('what a task was started with goes into its spec', (t) => {
   const { dir, deps, channel } = setup(t);
   const spec = taskSpec({ dir, deps, channel: channel(), task: { session_id: TASK, name: 'n', launch: { mode: 'plan', env: { A: '1' }, settings: { model: 'x' }, args: ['--add-dir', '/a', '--verbose', '--agent=reviewer'] } } });

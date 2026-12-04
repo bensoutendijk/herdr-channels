@@ -535,3 +535,24 @@ button.live:hover{background:var(--hover);color:var(--tx)}
 .work-open .ft{color:var(--mut);font-size:12px}
 .work-open>*{flex:none}
 .work-open .code pre{padding:10px 12px;color:var(--tx)}
+
+/* New task, pins and finding (web/newtask.js, web/finding.js) */
+.dlg.ntdlg{width:640px;max-width:calc(100vw - 32px);overflow:visible}
+.ntdlg .cmp{margin:0;width:100%}
+.ntopts{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+.ntpick{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--mut)}
+.ntpick select{background:var(--bg);color:var(--tx);border:1px solid var(--line2);border-radius:8px;font:inherit;padding:4px 6px;max-width:210px}
+.ntnote{display:flex;flex-direction:column;gap:4px}
+.addbox .ib{flex:none;margin-right:4px}
+.pinned{display:inline-flex;color:var(--mut);flex:none}
+.row .busy{display:inline-flex}
+.noside .side{display:none}
+.hero-task{display:flex;align-items:center;gap:8px;max-width:100%;font-size:13.5px;color:var(--tx);text-decoration:none;padding:4px 10px;border-radius:8px}
+.hero-task:hover{background:var(--hover)}
+.hero-task .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.sw-list .pop-h{flex:none}
+.sw-row.hit .hit-bd{display:flex;flex-direction:column;min-width:0;line-height:1.35}
+.sw-row.hit .q{font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sw-row.hit .q b{color:var(--tx)}
+.ntdlg .pop.slash,.ntdlg .pop.mention{top:calc(100% + 4px);bottom:auto;max-height:260px}
+.ntdlg .pop.slash .rows{max-height:210px}
