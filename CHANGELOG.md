@@ -2,6 +2,16 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [4.0.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.4...v4.0.0) (2026-12-04)
+
+### ⚠ BREAKING CHANGES
+
+* Channels is the web app only; the Herdr sidebar and terminal code are gone (#151)
+
+### Features
+
+* Channels is the web app only; the Herdr sidebar and terminal code are gone ([#151](https://github.com/bensoutendijk/herdr-channels/issues/151)) ([37def2a](https://github.com/bensoutendijk/herdr-channels/commit/37def2a251a9b0bdd5264506c7ebc4ad5a5279c8))
+
 ## [3.5.4](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.3...v3.5.4) (2026-12-04)
 
 ### Bug Fixes
