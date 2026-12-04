@@ -1,10 +1,14 @@
 // What a session wrote, as the page draws it: its markdown as safe HTML, cut into the bubbles a chat shows, with
-// tasks, channels and web addresses made into links. Plain functions with no DOM, so the tests run them in Node.
+// tasks, channels, files and web addresses made into links. Plain functions with no DOM, so the tests run them in Node.
+import { highlight } from './highlight.js';
 
 export const esc = (s) => `${s ?? ''}`.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
-const FENCE = /^\s*```/;
+const FENCE = /^\s*(`{3,}|~{3,})/;
+// Whether `line` closes the fence `open` started: the same mark, at least as many, and nothing after.
+const closes = (open, line) => { const m = /^\s*(`{3,}|~{3,})\s*$/.exec(line); return Boolean(m) && m[1][0] === open[0] && m[1].length >= open.length; };
+const RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const indentOf = (line) => /^\s*/.exec(line)[0].replace(/\t/g, '    ').length;
 
 // The blocks a message is made of, each its own bubble: paragraphs, and a list, table or code block whole. A
@@ -13,14 +17,14 @@ const indentOf = (line) => /^\s*/.exec(line)[0].replace(/\t/g, '    ').length;
 export function blocksOf(text) {
   const out = [];
   let cur = [];
-  let fence = false;
+  let fence = null;
   const lines = `${text ?? ''}`.replace(/\r/g, '').split('\n');
   const inList = () => cur.length > 0 && ITEM.test(cur[0]);
   const flush = () => { while (cur.length && !cur[cur.length - 1].trim()) cur.pop(); if (cur.length) out.push(cur.join('\n')); cur = []; };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (FENCE.test(line)) { fence = !fence; cur.push(line); if (!fence && !inList()) flush(); continue; }
-    if (fence) { cur.push(line); continue; }
+    if (fence) { cur.push(line); if (closes(fence, line)) { fence = null; if (!inList()) flush(); } continue; }
+    if (FENCE.test(line)) { fence = FENCE.exec(line)[1]; cur.push(line); continue; }
     if (!line.trim()) {
       // A blank line ends the block, unless a list goes on after it (its next item, or more of this one).
       let j = i + 1;
@@ -37,7 +41,9 @@ export function blocksOf(text) {
   const joined = [];
   for (const b of out) {
     const prev = joined[joined.length - 1];
-    if (prev != null && /:\s*$/.test(prev) && !/\n/.test(prev) && /^(\s*([-*+]|\d+[.)])\s|\s*\||\s*```)/.test(b)) joined[joined.length - 1] = `${prev}\n${b}`;
+    // A rule on its own is drawn with what it sets apart, not as a bubble of its own.
+    if (prev != null && RULE.test(prev)) joined[joined.length - 1] = `${prev}\n${b}`;
+    else if (prev != null && /:\s*$/.test(prev) && !/\n/.test(prev) && /^(\s*([-*+]|\d+[.)])\s|\s*\||\s*```)/.test(b)) joined[joined.length - 1] = `${prev}\n${b}`;
     else joined.push(b);
   }
   return joined;
@@ -47,25 +53,70 @@ const SAFE_URL = /^(https?:\/\/|mailto:)/i;
 // An address: no spaces, and brackets only in pairs (one level), so "(see https://x.y/z)" ends before the bracket.
 const URL_BODY = '(?:[^\\s()<\\u0000]|\\([^\\s()<\\u0000]*\\))+';
 const MD_LINK = new RegExp(`\\[([^\\]\\n]+)\\]\\((${URL_BODY})\\)`, 'g');
+const MD_IMAGE = new RegExp(`!\\[([^\\]\\n]*)\\]\\((${URL_BODY})\\)`, 'g');
 const BARE_URL = new RegExp(`(^|[\\s(]|&quot;|&#39;)(https?:\\/\\/${URL_BODY})`, 'g');
 const TAIL = /^([\s\S]*?)((?:[.,;:!?]|&quot;|&#39;)*)$/;
 const ext = (url, label) => `<a class="tl ext" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+
+// A path a reply names ("src/cart.ts:12", "math.js#L3"): { path, line } when it is a file's, else null.
+const EXTS = '(?:m?jsx?|cjs|tsx?|jsonc?|mdx?|txt|py|rb|go|rs|java|kts?|swift|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|fish|toml|ya?ml|xml|html?|css|scss|sass|less|sql|graphql|proto|tf|hcl|ini|cfg|conf|env|lock|csv|tsv|log|svg|png|jpe?g|gif|webp|vue|svelte|lua|exs?|erl|hs|scala|clj|dart|gradle|plist|diff|patch)';
+const SEG = '[\\w@+.\\-\\[\\]]+';
+const NAMED = 'Makefile|Dockerfile|LICENSE|\\.gitignore|\\.env(?:\\.\\w+)?';
+const FILE = `(?:~\\/|\\.{1,2}\\/|\\/)?(?:${SEG}\\/)*(?:[\\w@+.\\-\\[\\]]*\\.${EXTS}|${NAMED})`;
+const AT = '(?::(\\d+)(?:[:-]\\d+)*|#L(\\d+)(?:C\\d+)?(?:-L?\\d+)?)?';
+const WHOLE_FILE = new RegExp(`^(${FILE})${AT}$`);
+const IN_TEXT = new RegExp(`(^|[\\s(\\[*]|&quot;|&#39;)(${FILE})${AT}(?![\\w/\\\\-]|\\.\\w)`, 'g');
+export function fileRef(text) {
+  const m = WHOLE_FILE.exec(`${text ?? ''}`);
+  return m ? { path: m[1], line: Number(m[2] ?? m[3]) || null } : null;
+}
+const fileLink = ({ path, line }, label) => `<button type="button" class="tl path" data-act="open-file" data-path="${path}"${line ? ` data-line="${line}"` : ''} title="Open ${path}">${label}</button>`;
+// In running words, only what can't be a name like "Node.js": it has a folder in it, or a line, and isn't a site.
+const inWords = (path, line) => (line != null || path.includes('/')) && !/^[\w-]+(\.[\w-]+)*\.(com|org|net|io|dev|ai|app)\//i.test(path);
 
 // Inline markdown to HTML. `links` turns plain words into links (tasks, channels): it gets escaped text and
 // answers HTML, and never sees what is inside code.
 export function inline(text, links = (s) => s) {
   const held = [];
+  const codes = new Map(); // a held piece of code → what it says
   const hold = (html) => { held.push(html); return `\u0000${held.length - 1}\u0000`; };
+  const back = (x) => x.replace(/\u0000(\d+)\u0000/g, (_, n) => back(held[Number(n)] ?? ''));
+  const code = (m, body) => { const mark = hold(`<code class="c">${body}</code>`); codes.set(held.length - 1, body); return mark; };
   let s = esc(`${text ?? ''}`.replace(/\u0000/g, ''));
-  s = s.replace(/`([^`\n]+)`/g, (m, code) => hold(`<code class="c">${code}</code>`));
-  s = s.replace(MD_LINK, (m, label, url) => (SAFE_URL.test(url) ? hold(ext(url, label)) : m));
+  s = s.replace(/``\s?([^\n]+?)\s?``/g, code).replace(/`([^`\n]+)`/g, code);
+  s = s.replace(/\\([\\`*_{}[\]()#+\-.!~|])/g, (m, ch) => hold(ch));
+  // A picture: one of the session's own is drawn (the page gives it its address); one from the web is a link, so
+  // nothing is fetched from elsewhere just by reading.
+  s = s.replace(MD_IMAGE, (m, alt, url) => {
+    if (SAFE_URL.test(url)) return hold(ext(url, back(alt) || 'picture'));
+    const f = fileRef(url);
+    return f && /\.(png|jpe?g|gif|webp)$/i.test(f.path) ? hold(fileLink(f, `<img class="mdimg" data-local-src="${f.path}" alt="${back(alt) || f.path}">`)) : m;
+  });
+  s = s.replace(MD_LINK, (m, label, url) => {
+    if (SAFE_URL.test(url)) return hold(ext(url, back(label)));
+    const f = fileRef(url);
+    return f ? hold(fileLink(f, back(label))) : m;
+  });
+  // Code that is a file's name opens it (not inside another link, which was dealt with above).
+  for (const [, n] of s.matchAll(/\u0000(\d+)\u0000/g)) {
+    const f = codes.has(Number(n)) ? fileRef(codes.get(Number(n))) : null;
+    if (f) held[Number(n)] = fileLink(f, held[Number(n)]);
+  }
+  s = s.replace(/\[\^([\w-]{1,24})\](?!:)/g, (m, id) => hold(`<sup class="fnref">${id}</sup>`));
   s = s.replace(/&lt;(https?:\/\/[^\s&\u0000]+)&gt;/g, (m, url) => hold(ext(url, url.replace(/^https?:\/\//, ''))));
   s = s.replace(BARE_URL, (m, pre, found) => { const [, url, tail] = TAIL.exec(found); return `${pre}${hold(ext(url, url.replace(/^https?:\/\//, '')))}${tail}`; });
+  s = s.replace(/(^|[\s(])(www\.[\w-]+\.[^\s()<\u0000]*[^\s()<.,;:!?\u0000])/g, (m, pre, host) => `${pre}${hold(ext(`https://${host}`, host))}`);
   s = links(s, hold);
-  s = s.replace(/\*\*(?=\S)([^*\n]*[^*\s]|[^*\s])\*\*/g, '<b>$1</b>')
+  s = s.replace(IN_TEXT, (m, pre, path, a, b) => {
+    const line = a ?? b ?? null;
+    return inWords(path, line) ? `${pre}${hold(fileLink({ path, line }, m.slice(pre.length)))}` : m;
+  });
+  s = s.replace(/\*\*\*(?=\S)([^*\n]*[^*\s]|[^*\s])\*\*\*/g, '<b><i>$1</i></b>')
+    .replace(/\*\*(?=\S)([^*\n]*[^*\s]|[^*\s])\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^\w_])__(?=[^\s_])([^_\n]*[^_\s]|[^_\s])__(?![\w_])/g, '$1<b>$2</b>')
+    .replace(/~~(?=\S)([^~\n]*[^~\s]|[^~\s])~~/g, '<s>$1</s>')
     .replace(/(^|[^\w*])\*(?=[^\s*])([^*\n]*[^*\s]|[^*\s])\*(?![\w*])/g, '$1<i>$2</i>')
     .replace(/(^|[^\w_])_(?=[^\s_])([^_\n]*[^_\s]|[^_\s])_(?![\w_])/g, '$1<i>$2</i>');
-  const back = (x) => x.replace(/\u0000(\d+)\u0000/g, (_, n) => back(held[Number(n)] ?? ''));
   return back(s);
 }
 
@@ -90,14 +141,23 @@ function cells(line) {
 
 // A fenced block that opens at lines[i]: its HTML and the line after it. Its own indent comes off every line.
 // A block of code: what it is written in when the fence says, a button to copy it, and the code.
-export const codeHtml = (code, lang = '') => `<div class="code"><div class="code-hd"><span>${esc(lang)}</span><button type="button" class="code-cp" data-act="code-copy">Copy</button></div><pre>${esc(code)}</pre></div>`;
+export const codeHtml = (code, lang = '') => `<div class="code"><div class="code-hd"><span>${esc(lang)}</span><button type="button" class="code-cp" data-act="code-copy">Copy</button></div><pre>${highlight(code, lang)}</pre></div>`;
 function fenced(lines, i) {
   const pad = indentOf(lines[i]);
+  const open = FENCE.exec(lines[i])[1];
   const lang = (/^\s*(?:`{3,}|~{3,})\s*([\w+#.-]{1,24})/.exec(lines[i])?.[1] ?? '').toLowerCase();
   const body = [];
   i++;
-  while (i < lines.length && !FENCE.test(lines[i])) { const l = lines[i++]; body.push(indentOf(l) >= pad ? l.replace(/\t/g, '    ').slice(pad) : l.trimStart()); }
+  while (i < lines.length && !closes(open, lines[i])) { const l = lines[i++]; body.push(indentOf(l) >= pad ? l.replace(/\t/g, '    ').slice(pad) : l.trimStart()); }
   return { html: codeHtml(body.join('\n'), lang), next: i + 1 };
+}
+
+// One item of a list; one written "[ ]" or "[x]" is drawn as a box, ticked or not.
+function item(t, links) {
+  const m = /^\[([ xX])\](?:\s+(.*))?$/.exec(t.text);
+  if (!m) return `<li>${inline(t.text, links)}${t.more}</li>`;
+  const done = m[1] !== ' ';
+  return `<li class="check${done ? ' done' : ''}"><span class="cbx" role="checkbox" aria-checked="${done}" aria-disabled="true">${done ? '✓' : ''}</span>${inline(m[2] ?? '', links)}${t.more}</li>`;
 }
 
 // A list that opens at lines[i]: items at its indent, lists inside items, code inside items, and blank lines
@@ -121,13 +181,14 @@ function list(lines, i, links) {
     const m = ITEM.exec(line);
     if (FENCE.test(line) && items.length) { const f = fenced(lines, i); items[items.length - 1].more += f.html; wide = true; i = f.next; continue; }
     if (m && pad >= base + 2 && items.length) { const inner = list(lines, i, links); items[items.length - 1].more += inner.html; wide = wide || inner.wide; i = inner.next; continue; }
+    if (RULE.test(line)) break;
     if (m && pad < base) break;
     if (m) { items.push({ text: m[3], more: '' }); i++; continue; }
     if (pad > base && items.length) { items[items.length - 1].text += ` ${line.trim()}`; i++; continue; }
     break;
   }
   const tag = ordered ? 'ol' : 'ul';
-  return { html: `<${tag}${ordered && from !== 1 && Number.isFinite(from) ? ` start="${from}"` : ''}>${items.map((t) => `<li>${inline(t.text, links)}${t.more}</li>`).join('')}</${tag}>`, next: i, wide };
+  return { html: `<${tag}${ordered && from !== 1 && Number.isFinite(from) ? ` start="${from}"` : ''}>${items.map((t) => item(t, links)).join('')}</${tag}>`, next: i, wide };
 }
 
 // One block to HTML, and whether it wants a wide bubble (a table or code).
@@ -151,13 +212,16 @@ export function blockHtml(block, links) {
     if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1] ?? '') && (lines[i + 1] ?? '').includes('-')) {
       flushPara();
       const head = cells(line);
+      const align = cells(lines[i + 1]).map((c) => (/^:-+:$/.test(c) ? ' class="al-c"' : /-:$/.test(c) ? ' class="al-r"' : ''));
       i += 2;
       const rows = [];
       while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
-      html.push(`<div class="tw"><table class="tbl"><thead><tr>${head.map((c) => `<th>${inline(c, links)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c, links)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      html.push(`<div class="tw"><table class="tbl"><thead><tr>${head.map((c, n) => `<th${align[n] ?? ''}>${inline(c, links)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c, n) => `<td${align[n] ?? ''}>${inline(c, links)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
       wide = true;
       continue;
     }
+    if (para.length && /^\s{0,3}(=+|-{3,})\s*$/.test(line)) { const title = para.pop(); flushPara(); const tag = line.trim()[0] === '=' ? 'h3' : 'h4'; html.push(`<${tag}>${inline(title, links)}</${tag}>`); i++; continue; }
+    if (RULE.test(line)) { flushPara(); html.push('<hr>'); i++; continue; }
     if (ITEM.test(line)) {
       flushPara();
       const l = list(lines, i, links);
@@ -166,16 +230,21 @@ export function blockHtml(block, links) {
       i = Math.max(l.next, i + 1);
       continue;
     }
-    const h = /^#{1,6}\s+(.*)$/.exec(line);
-    if (h) { flushPara(); html.push(`<h4>${inline(h[1], links)}</h4>`); i++; continue; }
-    if (/^>\s?/.test(line)) {
+    const h = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line);
+    if (h) { flushPara(); const tag = h[1].length === 1 ? 'h3' : h[1].length === 2 ? 'h4' : 'h5'; html.push(`<${tag}>${inline(h[2], links)}</${tag}>`); i++; continue; }
+    if (/^\s{0,3}>/.test(line)) {
       flushPara();
       const said = [];
-      while (i < lines.length && /^>\s?/.test(lines[i])) said.push(lines[i++].replace(/^>\s?/, ''));
-      html.push(`<blockquote>${said.map((l) => inline(l, links)).join('<br>')}</blockquote>`);
+      while (i < lines.length && /^\s{0,3}>/.test(lines[i])) said.push(lines[i++].replace(/^\s{0,3}> ?/, ''));
+      // What is quoted is markdown too: lists, code and quotes within it. A plain line or two stays bare.
+      const inner = blocksOf(said.join('\n')).map((x) => blockHtml(x, links));
+      const one = inner.length === 1 ? /^<p>((?:(?!<\/?p>)[\s\S])*)<\/p>$/.exec(inner[0].html) : null;
+      html.push(`<blockquote>${one ? one[1] : inner.map((x) => x.html).join('')}</blockquote>`);
+      wide = wide || inner.some((x) => x.wide);
       continue;
     }
-    if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { flushPara(); i++; continue; }
+    const foot = /^\[\^([\w-]{1,24})\]:\s*(.*)$/.exec(line);
+    if (foot) { flushPara(); html.push(`<p class="fn"><sup>${foot[1]}</sup> ${inline(foot[2], links)}</p>`); i++; continue; }
     if (line.trim()) para.push(line);
     i++;
   }
@@ -347,5 +416,20 @@ export function waitsOf(data, { chatPrompt, needs, refOf }) {
 }
 
 // A step still under way, in the words for it: "Ran" was done, "Running" is being done.
-const DOING = { Ran: 'Running', Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', 'Searched for': 'Searching for', 'Searched the web for': 'Searching the web for', 'Asked a helper to': 'A helper is on:', 'Ran the workflow': 'Running the workflow', Published: 'Publishing', Used: 'Using', Asked: 'Asking' };
+const DOING = { Ran: 'Running', Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', 'Searched for': 'Searching for', 'Searched the web for': 'Searching the web for', 'Asked a helper to': 'A helper is on:', 'Ran the workflow': 'Running the workflow', Published: 'Publishing', Used: 'Using', Asked: 'Asking', 'Looked for tools': 'Looking for tools', 'Checked on': 'Checking on', Stopped: 'Stopping', Watched: 'Watching', 'Sent a message to': 'Sending a message to' };
 export const doingWords = (verb) => DOING[verb] ?? verb;
+
+// A model's name as people say it: "claude-sonnet-5-5-20260101" is "Sonnet 5.5", and "opus" is "Opus".
+export function modelName(id) {
+  const s = `${id ?? ''}`.replace(/\[.*\]$/, '');
+  const m = /^(?:[a-z]+\.)?(?:anthropic\.)?claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/.exec(s);
+  const word = (w) => w.charAt(0).toUpperCase() + w.slice(1);
+  if (m) return `${word(m[1])} ${m[2]}${m[3] ? `.${m[3]}` : ''}`;
+  return /^[a-z]+$/.test(s) && s !== 'inherit' ? word(s) : s === 'inherit' ? '' : s;
+}
+// How long something took: "8s", "2m 3s", "1h 12m".
+export function took(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.max(1, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}

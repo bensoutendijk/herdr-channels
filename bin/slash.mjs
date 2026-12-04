@@ -31,7 +31,7 @@ export const WEB = {
   model: { form: 'model' },
   mcp: { form: 'mcp' },
   usage: { form: 'usage' },
-  status: { form: 'status' }, permissions: { form: 'permissions' }, 'allowed-tools': { form: 'permissions' }, memory: { form: 'memory' }, hooks: { form: 'hooks' }, plugin: { form: 'plugins' }, 'add-dir': { form: 'permissions' },
+  diff: { form: 'diff' }, status: { form: 'status' }, permissions: { form: 'permissions' }, 'allowed-tools': { form: 'permissions' }, memory: { form: 'memory' }, hooks: { form: 'hooks' }, plugin: { form: 'plugins' }, 'add-dir': { form: 'permissions' },
   effort: { arg: true }, advisor: { arg: true }, autocompact: { arg: true }, config: { arg: true }, fast: { arg: true },
   focus: { no: TERMINAL }, color: { no: TERMINAL }, heapdump: { no: TERMINAL }, 'skill-doctor': { no: TERMINAL },
   'usage-credits': { no: 'opens a browser on the computer the session runs on' }, 'extra-usage': { no: 'opens a browser on the computer the session runs on' },
@@ -89,6 +89,7 @@ export function commandList(answer) {
   return out;
 }
 const SCREENS = [
+  ['diff', 'diff', 'See every change: in the folder, and the edits made here', ''],
   ['status', 'status', 'Claude Code’s version, the model, folder, permission mode and account', ''],
   ['permissions', 'permissions', 'See and change what it may do without asking', ''],
   ['memory', 'memory', 'Read and edit the instruction files it reads', ''],
@@ -99,7 +100,12 @@ const SCREENS = [
 
 // The models a session can switch to, as the page's picker lists them (the ones Claude Code itself lists first).
 export function modelList(answer) {
-  return (answer?.models ?? []).filter((m) => m && typeof m.value === 'string' && !m.overflow).map((m) => ({ value: m.value, name: `${m.displayName ?? m.value}`, about: oneLine(m.description, 80) }));
+  return (answer?.models ?? []).filter((m) => m && typeof m.value === 'string' && !m.overflow).map((m) => ({
+    value: m.value, name: `${m.displayName ?? m.value}`, about: oneLine(m.description, 80),
+    ...(m.resolvedModel ? { id: m.resolvedModel } : {}),
+    // The effort levels it takes: none for one that has no effort setting, absent when Claude Code doesn't say.
+    ...(m.supportsEffort === false ? { efforts: [] } : Array.isArray(m.supportedEffortLevels) ? { efforts: m.supportedEffortLevels } : {}),
+  }));
 }
 
 // The MCP servers of a session, as the page lists them: { name, state, tools, where } with state one of connected,
@@ -111,8 +117,13 @@ export function serverList(answer) {
 
 // The plan's limits, as the page draws them: [{ label, percent, resets }].
 export function usageList(answer) {
-  const limits = answer?.rate_limits?.limits;
-  if (!Array.isArray(limits)) return [];
+  const all = answer?.rate_limits;
+  // The server's own rows where it sends them, else the named windows.
+  const limits = Array.isArray(all?.limits) ? all.limits : [
+    ['five_hour', all?.five_hour], ['weekly_all', all?.seven_day],
+    ...['opus', 'sonnet'].map((m) => ['weekly_scoped', all?.[`seven_day_${m}`], m[0].toUpperCase() + m.slice(1)]),
+    ...(all?.model_scoped ?? []).map((m) => ['weekly_scoped', m, m.display_name]),
+  ].map(([kind, w, model]) => ({ kind, percent: w?.utilization, resets_at: w?.resets_at, ...(model ? { scope: { model: { display_name: model } } } : {}) }));
   const label = (l) => (l.kind === 'weekly_all' ? 'This week, all models' : l.kind === 'weekly_scoped' ? `This week, ${l.scope?.model?.display_name ?? 'one model'}` : /five|session/.test(`${l.kind}`) ? 'This session window' : oneLine(`${l.kind ?? ''}`.replace(/_/g, ' '), 40));
   return limits.filter((l) => l && Number.isFinite(l.percent)).map((l) => ({ label: label(l), percent: Math.max(0, Math.min(100, Math.round(l.percent))), resets: typeof l.resets_at === 'string' ? l.resets_at : null }));
 }

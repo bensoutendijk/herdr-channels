@@ -22,8 +22,11 @@ import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
 import { findTranscript, readLive } from './harness/claude.mjs';
 import { liveOutputs, plainOutput, tailOf } from './live.mjs';
+import { BrowseError, findFiles, listDir, pictureAt, readFileAt } from './web-files.mjs';
 
 import * as P from './prompts.mjs';
+import { counted, gitChanges } from './changes.mjs';
+import { askDetail, formContent, formFields, PLAN_MODES, ruleWords, sessionRules } from './asks.mjs';
 import { changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
 import { commandList, modelList, refusal, serverList, slashOf, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
@@ -38,7 +41,7 @@ import { createShellRuns } from './web-shell.mjs';
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
 // what isn't ready yet before it goes without; `window` how much of a conversation a page is first given.
-export const WEB = { commandsMs: 60_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
+export const WEB = { commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const CODE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(CODE, 'web');
 // What a server exits with to be started again on the code that is installed now (see `web` below).
@@ -79,11 +82,17 @@ export function stepOf(name, input = {}) {
   switch (name) {
     case 'Bash': return { kind: 'command', verb: 'Ran', what: oneLine(input.description || input.command, 90) };
     case 'Read': return { kind: 'read', verb: 'Read', what: file(input.file_path) };
-    case 'Edit': case 'NotebookEdit': return { kind: 'edit', verb: 'Edited', what: file(input.file_path ?? input.notebook_path) };
+    case 'Edit': case 'MultiEdit': case 'NotebookEdit': return { kind: 'edit', verb: 'Edited', what: file(input.file_path ?? input.notebook_path) };
     case 'Write': return { kind: 'write', verb: 'Wrote', what: file(input.file_path) };
     case 'Grep': case 'Glob': return { kind: 'search', verb: 'Searched for', what: oneLine(input.pattern, 60) };
     case 'WebSearch': return { kind: 'search', verb: 'Searched the web for', what: oneLine(input.query, 60) };
-    case 'WebFetch': return { kind: 'read', verb: 'Read', what: oneLine(input.url, 60) };
+    case 'WebFetch': return { kind: 'fetch', verb: 'Read', what: oneLine(input.url, 60) };
+    case 'Skill': return { kind: 'tool', verb: 'Used', what: `the ${oneLine(input.skill ?? input.command, 60) || 'a'} skill` };
+    case 'ToolSearch': return { kind: 'tool', verb: 'Looked for tools', what: oneLine(input.query, 60) };
+    case 'TaskOutput': case 'BashOutput': return { kind: 'tool', verb: 'Checked on', what: 'a background task' };
+    case 'TaskStop': case 'KillShell': case 'KillBash': return { kind: 'tool', verb: 'Stopped', what: 'a background task' };
+    case 'Monitor': return { kind: 'tool', verb: 'Watched', what: oneLine(input.description || input.command, 60) };
+    case 'SendMessage': return { kind: 'tool', verb: 'Sent a message to', what: oneLine(input.to ?? input.recipient, 60) || 'another session' };
     case 'Agent': case 'Task': return { kind: 'agent', verb: 'Asked a helper to', what: oneLine(input.description, 60) };
     case 'Workflow': return { kind: 'workflow', verb: 'Ran the workflow', what: oneLine(input.name || /name:\s*['"]([^'"]+)['"]/.exec(`${input.script ?? ''}`)?.[1] || 'workflow', 60) };
     case 'AskUserQuestion': return { kind: 'ask', verb: 'Asked', what: oneLine(input.questions?.map((q) => q.question).join(' '), 90) };
@@ -92,6 +101,13 @@ export function stepOf(name, input = {}) {
     default: if (publishOf(name, input)) return { kind: 'write', verb: 'Published', what: oneLine(input.title, 60) || 'an artifact' };
       return { kind: 'tool', verb: 'Used', what: name.replace(/^mcp__/, '').replace(/__/g, ' · ') };
   }
+}
+
+// The edits a transcript records, oldest first: { run, file, hunks, add, del } (`run`: the run of work it is in).
+export async function editsIn(file) {
+  const r = threadReader({ detail: true });
+  try { await readLines(file, 0, (line) => r.line(line)); } catch { return []; }
+  return r.result().items.filter((i) => i.t === 'steps').flatMap((g) => g.steps.filter((s) => s.path && s.detail?.hunks).map((s) => ({ run: g.id, file: s.path, hunks: s.detail.hunks, add: s.add, del: s.del })));
 }
 
 // The pictures in a tool's answer (a screenshot, a chart, an image file read), of the kinds a page shows.
@@ -123,14 +139,60 @@ export function stepDetail(name, input = {}) {
     case 'Bash': return { command: cutTo(input.command, 4000) };
     case 'Read': return { file: `${input.file_path ?? ''}` };
     case 'Edit': return { file: `${input.file_path ?? ''}`, before: cutTo(input.old_string, 6000), after: cutTo(input.new_string, 6000) };
+    case 'MultiEdit': return { file: `${input.file_path ?? ''}`, edits: (Array.isArray(input.edits) ? input.edits : []).slice(0, 40).map((e) => ({ before: cutTo(e?.old_string, 3000), after: cutTo(e?.new_string, 3000) })) };
+    case 'NotebookEdit': return { file: `${input.notebook_path ?? ''}`, ...(input.edit_mode === 'delete' ? { command: `delete cell ${input.cell_id ?? ''}`.trim() } : { after: cutTo(input.new_source, 6000) }) };
     case 'Write': return { file: `${input.file_path ?? ''}`, after: cutTo(input.content, 8000) };
-    case 'Grep': case 'Glob': return { command: `${name === 'Grep' ? 'search' : 'find'} ${input.pattern ?? ''}${input.path ? ` in ${input.path}` : ''}` };
-    case 'WebFetch': return { command: `${input.url ?? ''}` };
+    case 'Grep': case 'Glob': return { command: `${name === 'Grep' ? 'search' : 'find'} ${input.pattern ?? ''}${input.path ? ` in ${input.path}` : ''}${input.glob ? ` (${input.glob})` : ''}${input.type ? ` (${input.type} files)` : ''}` };
+    case 'WebFetch': return { command: `${input.url ?? ''}${input.prompt ? `\n${cutTo(input.prompt, 1000)}` : ''}` };
     case 'WebSearch': return { command: `${input.query ?? ''}` };
     case 'Agent': case 'Task': return { command: cutTo(input.prompt, 4000) };
+    case 'Skill': return { command: `/${input.skill ?? input.command ?? ''}${input.args ? ` ${cutTo(input.args, 2000)}` : ''}` };
     default: return { command: cutTo(JSON.stringify(input, null, 1), 3000) };
   }
 }
+
+// What a tool's answer says of its step, beyond its words: the lines an edit added and took out (and, opened, the
+// numbered change itself), how much was read or found, which model a helper ran and for how long.
+const patchOf = (tr, input) => {
+  if (Array.isArray(tr.structuredPatch) && tr.structuredPatch.length) return tr.structuredPatch.filter((h) => Array.isArray(h?.lines));
+  // A new file has no patch: every line of it is new.
+  if (tr.type === 'create' && typeof tr.content === 'string') return [{ oldStart: 0, newStart: 1, lines: tr.content ? tr.content.replace(/\n$/, '').split('\n').map((l) => `+${l}`) : [] }];
+  if (Array.isArray(tr.structuredPatch)) return [];
+  // A notebook's answer carries no patch: the cell as it was written.
+  if (typeof input?.new_source === 'string' && input.edit_mode !== 'delete') return [{ oldStart: null, newStart: null, lines: input.new_source.replace(/\n$/, '').split('\n').map((l) => `+${l}`) }];
+  return null;
+};
+const some = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export function stepResult(step, name, input, tr, { detail = false } = {}) {
+  if (step.kind === 'edit' || step.kind === 'write') {
+    const patch = step.path ? patchOf(tr, input) : null;
+    if (!patch) return;
+    const { hunks, add, del, cut } = counted({ hunks: patch });
+    step.add = add;
+    step.del = del;
+    if (detail && step.detail) { const { before, after, edits, ...rest } = step.detail; step.detail = { ...rest, hunks, ...(cut ? { cut } : {}) }; }
+  } else if (name === 'Read') {
+    const f = tr.file;
+    if (Number.isFinite(f?.numLines)) step.note = f.startLine > 1 || f.numLines < f.totalLines ? `lines ${f.startLine}–${f.startLine + Math.max(0, f.numLines - 1)} of ${f.totalLines}` : some(f.numLines, 'line');
+  } else if (name === 'Grep' || name === 'Glob') {
+    if (tr.mode === 'content' && Number.isFinite(tr.numLines)) step.note = some(tr.numLines, 'line');
+    else if (tr.mode === 'count' && Number.isFinite(tr.numMatches)) step.note = some(tr.numMatches, 'match', 'matches');
+    else if (Number.isFinite(tr.numFiles)) step.note = some(tr.numFiles, 'file');
+  } else if (name === 'WebFetch') {
+    if (Number.isFinite(tr.code)) step.note = `${tr.code}${Number.isFinite(tr.bytes) ? ` · ${Math.max(1, Math.round(tr.bytes / 1024))} KB` : ''}`;
+  } else if (name === 'WebSearch') {
+    const links = (Array.isArray(tr.results) ? tr.results : []).flatMap((r) => (Array.isArray(r?.content) ? r.content : [])).filter((l) => /^https?:\/\//.test(l?.url ?? ''));
+    if (links.length) { step.note = some(links.length, 'result'); if (detail && step.detail) step.detail.links = links.slice(0, 20).map((l) => ({ title: oneLine(l.title || l.url, 120), url: l.url })); }
+  } else if (name === 'ToolSearch') {
+    if (detail && step.detail && Array.isArray(tr.matches)) step.detail.did = tr.matches.filter((m) => typeof m === 'string').slice(0, 40);
+  } else if (name === 'Agent' || name === 'Task') {
+    if (typeof tr.resolvedModel === 'string') step.model = tr.resolvedModel;
+    if (typeof tr.agentType === 'string') step.agent = tr.agentType;
+    if (Number.isFinite(tr.totalDurationMs)) step.ms = tr.totalDurationMs;
+  }
+}
+// A tool's answer as a person reads it, without the tags Claude Code wraps some in for the model.
+const answerText = (s) => clean(s).replace(/<\/?(tool_use_error|persisted-output)>/g, '').trim();
 
 // A message that reached a task from its channel carries a line saying how: "#storefront panel — words" or
 // "#storefront chat — words" (the feed's line), or "From the user via #storefront's tasks panel: words". Answers
@@ -174,18 +236,27 @@ const PR = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g;
 
 // "Ran 2 commands, edited a file": what a run of steps was, in the words Claude Code's own page uses.
 export function stepsLine(steps) {
-  const n = (k) => steps.filter((s) => s.kind === k).length;
+  const of = (k) => steps.filter((s) => s.kind === k);
+  const n = (k) => of(k).length;
   const say = (c, one, many) => (c === 1 ? one : `${many.replace('#', c)}`);
   const parts = [];
+  // One file is named; several are counted, each once.
+  const files = (list, did) => {
+    const each = [...new Set(list.map((s) => s.what))];
+    if (each.length) parts.push(each.length === 1 ? `${did} ${each[0].split('/').pop() || 'a file'}` : `${did} ${each.length} files`);
+  };
   if (n('command')) parts.push(say(n('command'), 'ran a command', 'ran # commands'));
-  if (n('read')) parts.push(say(n('read'), 'read a file', 'read # files'));
+  files(of('read'), 'read');
+  if (n('fetch')) parts.push(say(n('fetch'), 'read a web page', 'read # web pages'));
   if (n('search')) parts.push(say(n('search'), 'searched once', 'searched # times'));
-  if (n('edit')) parts.push(say(n('edit'), 'edited a file', 'edited # files'));
-  if (n('write')) parts.push(say(n('write'), 'wrote a file', 'wrote # files'));
+  files(of('edit'), 'edited');
+  files(of('write').filter((s) => s.verb !== 'Published'), 'wrote');
+  const published = of('write').filter((s) => s.verb === 'Published').length;
+  if (published) parts.push(say(published, 'published a page', 'published # pages'));
   if (n('agent')) parts.push(say(n('agent'), 'asked a helper', 'asked # helpers'));
   if (n('ask')) parts.push('asked you');
-  const rest = steps.length - ['command', 'read', 'search', 'edit', 'write', 'agent', 'ask'].reduce((a, k) => a + n(k), 0);
-  if (rest) parts.push(say(rest, 'used a tool', 'used # tools'));
+  const rest = steps.filter((s) => !['command', 'read', 'fetch', 'search', 'edit', 'write', 'agent', 'ask'].includes(s.kind));
+  if (rest.length) parts.push(rest.length === 1 && rest[0].verb === 'Used' ? `used ${rest[0].what}` : say(rest.length, 'used a tool', 'used # tools'));
   const line = parts.join(', ');
   return line ? line[0].toUpperCase() + line.slice(1) : '';
 }
@@ -250,6 +321,8 @@ export function threadReader({ detail = false, side = false } = {}) {
     const job = jobs.get(tagOf(m[1], 'task-id')) ?? byUse.get(tagOf(m[1], 'tool-use-id'));
     const status = tagOf(m[1], 'status');
     if (job) { job.state = status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped'; job.ended = at ?? null; }
+    // A helper that reports later: how long it took is from its start to this notice.
+    if (job?.kind === 'agent') { const s = calls.get(job.use); const ms = Date.parse(at ?? '') - Date.parse(job.at ?? ''); if (s && s.ms == null && ms >= 0) s.ms = ms; }
     // The session's process was replaced since: whatever an earlier one left running went with it, noted or not.
     if (EARLIER_RUN.test(tagOf(m[1], 'summary') ?? '')) for (const j of jobs.values()) if (!at || !j.at || j.at < at) over(j, 'stopped', at);
     return true;
@@ -287,6 +360,7 @@ export function threadReader({ detail = false, side = false } = {}) {
       // A helper: one sent off to report later carries on; one waited for has just finished.
       job = byUse.get(use.id);
       rekey(job, tr.agentId ? `${tr.agentId}` : null);
+      if (typeof tr.resolvedModel === 'string') job.model = tr.resolvedModel;
       if (tr.isAsync) job.fg = false; else { job.state = b.is_error ? 'failed' : 'done'; job.ended = at; }
     }
     if (!job) return;
@@ -306,6 +380,7 @@ export function threadReader({ detail = false, side = false } = {}) {
   let working = false;
   let turnAt = null;
   let model = null;
+  let effort = null; // the effort its last reply was made with
   let steps = null;
   let cwd = null;
   let branch = null;
@@ -404,6 +479,7 @@ export function threadReader({ detail = false, side = false } = {}) {
     if (line.startsWith('{"type":"api-request') || line.startsWith('{"type":"data-flow') || line.startsWith('{"type":"file-history')) continue;
     let r;
     try { r = JSON.parse(line); } catch { continue; } // a line being written
+    if (r.type === 'assistant' && typeof r.effort === 'string' && (side || !r.isSidechain)) effort = r.effort;
     if (r.type === 'custom-title' && r.customTitle) title = r.customTitle;
     else if (r.type === 'agent-name' && r.agentName) title = r.agentName;
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
@@ -470,7 +546,10 @@ export function threadReader({ detail = false, side = false } = {}) {
           const group = step ? groups.get(b.tool_use_id) : null;
           if (group) for (const [n] of imagesOf(b).entries()) group.pics = [...(group.pics ?? []), { use: b.tool_use_id, n, name: step.what || 'picture' }].slice(-PICS);
           if (step?.kind === 'command') seePrs(said);
-          if (step && detail) step.detail = { ...step.detail, out: middle(plainOutput(said.trim()), OUT_MAX) };
+          if (step && detail) step.detail = { ...step.detail, out: middle(plainOutput(answerText(said)), OUT_MAX) };
+          const call = inputs.get(b.tool_use_id);
+          // A line that carries several answers has one `toolUseResult`: it can't be told whose it is.
+          if (step && call && !b.is_error && results.length === 1 && r.toolUseResult && typeof r.toolUseResult === 'object') stepResult(step, call.name, call.input ?? {}, r.toolUseResult, { detail });
         }
         continue;
       }
@@ -513,6 +592,8 @@ export function threadReader({ detail = false, side = false } = {}) {
         }
         if (TODO_TOOLS.has(b.name)) { todoUse(b); continue; }
         const step = stepOf(b.name, b.input ?? {});
+        if (step.kind === 'edit' || (step.kind === 'write' && step.verb === 'Wrote')) step.path = `${b.input?.file_path ?? b.input?.notebook_path ?? ''}`;
+        if (step.kind === 'agent') { if (typeof b.input?.subagent_type === 'string') step.agent = b.input.subagent_type; if (typeof b.input?.model === 'string') step.model = b.input.model; }
         if (detail) step.detail = stepDetail(b.name, b.input ?? {});
         calls.set(b.id, step);
         if (!side) {
@@ -542,7 +623,7 @@ export function threadReader({ detail = false, side = false } = {}) {
       if (out?.has(j.id)) return { ...j, state: 'stopped', ended: census.at ?? null };
       return !working && j.fg ? { ...j, state: 'stopped' } : { ...j };
     });
-    return { title, model, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
+    return { title, model, effort, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
   };
   // When the turn under way began: the time of the line that set it going.
   const line = (text) => {
@@ -622,7 +703,7 @@ function helperRead(h, full) {
       said = Object.values(input).filter((v) => typeof v === 'string').sort((a, b) => b.length - a.length)[0] ?? said;
     } catch { /* being written */ }
   }
-  return { doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1) } : {}) };
+  return { model: /"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1) } : {}) };
 }
 // The process a session runs in now, as Claude Code's own records have it: { alive, since } (when it started), or
 // null when this computer can't say (no records here at all: the session is another machine's).
@@ -655,7 +736,7 @@ export function jobsLive(file, thread, open = null) {
       const h = helpers.find((x) => x.id === job.id || x.meta.toolUseId === job.use);
       if (!h) { out[job.id] = {}; continue; }
       const f = helperFacts(h, full);
-      out[job.id] = { doing: f.doing, steps: f.steps, model: typeof h.meta.model === 'string' ? h.meta.model : null, ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said } : {}) };
+      out[job.id] = { doing: f.doing, steps: f.steps, model: f.model ?? (typeof h.meta.model === 'string' ? h.meta.model : null), ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said } : {}) };
     } else if (job.kind === 'command') {
       const ok = job.out && /\/tasks\/[\w-]+\.output$/.test(job.out);
       const tail = ok ? plainOutput(tailOf(job.out, full ? OUT_MAX : 2000)) : '';
@@ -772,9 +853,26 @@ export function stuckOf(ids, live, held, since, { now = Date.now(), after = STUC
 // The server. `run(args, { input })` runs the store's `channels` command and answers { code, out, err };
 // A chat's held prompt as the page draws it: a question's options, or what a permission is for.
 export function promptView(p) {
+  const option = (o) => ({ label: `${o.label ?? ''}`, description: `${o.description ?? ''}`, ...(o.preview ? { preview: `${o.preview}`.slice(0, 20_000) } : {}) });
+  const question = (q) => ({ question: `${q.question ?? ''}`, multi: Boolean(q.multiSelect), ...(q.header ? { header: `${q.header}` } : {}), options: (q.options ?? []).map(option) });
   return {
     id: p.id, kind: p.kind, tool: p.tool, at: p.asked_at, lines: P.promptLines(p), ...(P.planOf(p) === null ? {} : { plan: P.planOf(p) }),
-    questions: p.kind === 'question' ? p.input.questions.map((q) => ({ question: `${q.question ?? ''}`, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: `${o.label ?? ''}`, description: `${o.description ?? ''}` })) })) : [],
+    questions: p.kind === 'question' ? p.input.questions.map(question) : [],
+    ...(p.kind === 'question' || P.planOf(p) !== null ? {} : { ...askDetail(p.tool, p.input), ...(p.input?.description ? { description: `${p.input.description}` } : {}) }),
+  };
+}
+
+// A request the session host holds, as the page draws it: the same, with what only the host knows of it. `mode` is
+// the session's permission mode.
+export function requestView(r, mode = null) {
+  if (r.kind === 'elicitation') {
+    const url = /^https?:\/\//i.test(r.input.url ?? '') ? r.input.url : null;
+    return { id: r.id, kind: 'elicitation', tool: r.tool, at: r.asked_at, hosted: true, lines: [r.input.message || `${r.tool} asks for something.`], url, fields: url ? null : formFields(r.input.schema), questions: [] };
+  }
+  const always = r.kind === 'permission' ? ruleWords(sessionRules(r.suggestions, mode)) : [];
+  return {
+    ...promptView(r), hosted: true, ...(always.length ? { always } : {}), ...(r.reason ? { reason: `${r.reason}` } : {}),
+    ...(r.title ? { title: `${r.title}` } : {}), ...(r.agent ? { agent: true } : {}), ...(r.careful ? { careful: true } : {}),
   };
 }
 
@@ -790,7 +888,7 @@ export function chatAnswer(record, data) {
     if (!said) throw new Error('Nothing to answer with.');
     return { decision: 'answer', answers: P.answersFrom(record, said) };
   }
-  return data.decision === 'allow' ? { decision: 'allow' } : { decision: 'deny', said: said || null };
+  return data.decision === 'allow' || data.decision === 'always' ? { decision: 'allow' } : { decision: 'deny', said: said || null };
 }
 
 // `far` (bin/far.mjs) reads tasks on other machines, for a store whose command files them; `features` is what
@@ -840,13 +938,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     } catch { hosted.clear(); hostUp = false; }
   }
   const hostedView = (h) => (!h ? { down: true } : {
+    mode: h.mode ?? null, model: h.model ?? null, picked: h.picked ?? null, effort: h.effort ?? null, context: h.context ?? null, limit: h.limit ?? null,
     state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
     notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
   });
-  // A request of a hosted chat, as the page draws a chat's prompt.
-  const requestView = (r) => (r.kind === 'elicitation'
-    ? { id: r.id, kind: 'elicitation', tool: r.tool, at: r.asked_at, lines: [r.input.message || `${r.tool} asks for something.`], url: /^https?:\/\//i.test(r.input.url ?? '') ? r.input.url : null, questions: [] }
-    : promptView(r));
   const hostChanged = (session) => {
     if (session) look(session);
     listSoon ??= setTimeout(() => { listSoon = null; if (clients.size) lookList(); }, 60);
@@ -868,6 +963,25 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (h.gone) hosted.delete(h.id); else hosted.set(h.id, h);
       hostChanged(h.id);
     }
+  }
+
+  let usageHad = null; // { at, going }
+  const usageNow = (again) => {
+    if (!ask) return Promise.resolve({ limits: [], error: 'Claude Code isn’t here to ask.' });
+    if (again || !usageHad || Date.now() - usageHad.at > WEB.usageMs) {
+      usageHad = { at: Date.now(), going: ask(chatCwd ?? home, ['get_usage']).then((a) => ({ limits: usageList(a.get_usage), plan: a.get_usage?.subscription_type ?? null }), (err) => ({ limits: [], error: err.message })) };
+    }
+    return usageHad.going;
+  };
+
+  // A channel with no chat yet starts one on the host: its session id, or { error }.
+  async function hostChat(s) {
+    const r = await run(['host', 'move', s.channel.name, '--json']);
+    let how = null;
+    try { how = JSON.parse(r.out.trim().split('\n').pop()); } catch { /* below */ }
+    if (!how?.hosted) return { error: how?.why ?? oneLine(r.err || r.out || 'The chat couldn’t be started.', 300) };
+    listAt = 0;
+    return { id: how.session_id };
   }
 
   const hostedTaskRef = (ref) => hostedIds.has(`${ref ?? ''}`.split('/').pop());
@@ -1169,9 +1283,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (hostedIds.size) {
       data.hosted = Object.fromEntries([...hostedIds].map((id) => [id, hostedView(hosted.get(id))]));
       for (const id of hostedIds) {
-        const first = hosted.get(id)?.requests?.[0];
-        // A task's question or permission is read with the task; what a tool server asks of one has no other way in.
-        if (first && (hostedChats.has(id) || first.kind === 'elicitation')) data.chat_prompts = { ...data.chat_prompts, [id]: requestView(first) };
+        // A chat's or a task's, the oldest first: the next one shows once it is answered.
+        const h = hosted.get(id);
+        const first = h?.requests?.[0];
+        if (first) data.chat_prompts = { ...data.chat_prompts, [id]: { ...requestView(first, h.mode), ...(h.requests.length > 1 ? { more: h.requests.length - 1 } : {}) } };
       }
     }
     // A store with a command of its own: what that command can do, and whether tasks on its other machines read here.
@@ -1357,13 +1472,31 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const record = (h.requests ?? []).find((r) => r.id === data.id);
       if (!record) continue;
       let result;
-      if (record.kind === 'elicitation') result = { action: data.decision === 'allow' ? 'accept' : 'decline' };
-      else {
+      if (record.kind === 'elicitation') {
+        result = { action: data.decision === 'allow' ? 'accept' : 'decline' };
+        const fields = result.action === 'accept' && !record.input.url ? formFields(record.input.schema) : null;
+        if (fields) {
+          const filled = formContent(fields, data.content);
+          if (filled.error) return { code: 422, body: { error: filled.error } };
+          result.content = filled.content;
+        }
+      } else {
         result = P.decisionFor(record, chatAnswer(record, data));
         if (!result) return { code: 422, body: { error: 'Answer each of its questions.' } };
-        if (result.behavior === 'allow' && !result.updatedInput) result = { ...result, updatedInput: record.input };
+        if (result.behavior === 'allow') {
+          if (!result.updatedInput) result = { ...result, updatedInput: record.input };
+          // The rules come from the request the host holds, never from the page.
+          const updates = record.tool === P.PLAN_TOOL
+            ? (PLAN_MODES.includes(data.mode) ? [{ type: 'setMode', mode: data.mode, destination: 'session' }] : [])
+            : data.decision === 'always' ? sessionRules(record.suggestions, h.mode) : [];
+          if (data.decision === 'always' && !updates.length) return { code: 422, body: { error: 'There is no rule to add for this one. Allow it once.' } };
+          if (updates.length) result = { ...result, updatedPermissions: updates };
+        }
       }
       try { await host.answer(h.id, record.id, result); } catch (err) { return { code: 409, body: { error: err.message } }; }
+      // A task's question was news for its channel: the store takes that back.
+      const machine = listText ? JSON.parse(listText).machine : null;
+      if (!features && machine && !hostedChats.has(h.id)) await run(['answered', `${machine}/${h.id}`]).catch((err) => log(err.message));
       lookList({ all: true });
       return { code: 200, body: { ok: true } };
     }
@@ -1399,7 +1532,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
       const cv = await conv(session);
       const before = url.searchParams.get('before');
-      if (before && cv.th) { const v = cv.th.view({ limit: WEB.window, before }); return send(res, 200, { session, epoch: v.epoch, items: v.items, more: v.more }); }
+      // `all` with `before`: everything older at once, for finding something in the whole conversation.
+      if (before && cv.th) { const v = cv.th.view({ limit: url.searchParams.has('all') ? Number.MAX_SAFE_INTEGER : WEB.window, before }); return send(res, 200, { session, epoch: v.epoch, items: v.items, more: v.more }); }
       return send(res, 200, wire(cv, { from: url.searchParams.get('from') }));
     }
     if (req.method === 'GET' && path === 'picture') {
@@ -1411,6 +1545,32 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (!picture) return send(res, 404, { error: 'That picture is gone.' });
       res.writeHead(200, { 'content-type': picture.type, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' });
       return res.end(picture.data);
+    }
+    if (req.method === 'GET' && path.startsWith('files/')) {
+      // The session's folder (bin/web-files.mjs): list it, find a file in it, read one. Only on this computer.
+      const session = url.searchParams.get('session') ?? '';
+      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      const cv = await conv(session);
+      if (cv.away) return send(res, 422, { error: `This runs on ${cv.away.machine}, so its files can’t be opened from here.` });
+      const cwd = cv.th?.facts().cwd;
+      if (!cwd) return send(res, 422, { error: 'There’s no folder for this conversation on this computer yet.' });
+      const what = path.slice('files/'.length);
+      const want = url.searchParams.get('path') ?? '';
+      try {
+        if (what === 'list') return send(res, 200, { root: cwd, ...(await listDir(cwd, want, home)) });
+        if (what === 'find') return send(res, 200, { root: cwd, ...(await findFiles(cwd, url.searchParams.get('q') ?? '')) });
+        if (what === 'read') return send(res, 200, { root: cwd, ...(await readFileAt(cwd, want, home)) });
+        if (what === 'raw') {
+          const picture = pictureAt(cwd, want, home);
+          res.writeHead(200, { 'content-type': picture.type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' });
+          return res.end(picture.data);
+        }
+      } catch (err) {
+        if (err instanceof BrowseError) return send(res, 422, { error: err.message });
+        log(`files ${what}: ${err.message}`);
+        return send(res, 422, { error: 'That couldn’t be read.' });
+      }
+      return send(res, 404, { error: 'No such thing.' });
     }
     if (req.method === 'GET' && path === 'steps') {
       // One folded run of work, opened: its steps with what each did in full.
@@ -1439,6 +1599,17 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         s.detail = { ...s.detail, did: lines.filter((l) => l !== `Used ${HANDBACK}`).slice(-60), out: f.said ?? '' };
       }
       return group ? send(res, 200, { id: group.id, steps: group.steps }) : send(res, 404, { error: 'Those steps are gone.' });
+    }
+    if (req.method === 'GET' && path === 'changes') {
+      // Every change: the edits the conversation records, and, on this computer, what git has of its folder.
+      const session = url.searchParams.get('session') ?? '';
+      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      const cv = await conv(session);
+      if (!cv.file) return send(res, 200, { session, cwd: null, edits: [], git: { why: 'Nothing has been done here yet.' } });
+      const cwd = cv.th.facts().cwd;
+      const edits = await editsIn(cv.file);
+      const git = cv.away ? { why: `The folder is on ${cv.away.machine}: only the edits made here are listed.` } : cwd && existsSync(cwd) ? await gitChanges(cwd) : { why: 'The folder it worked in is gone.' };
+      return send(res, 200, { session, cwd, edits, git });
     }
     if (req.method === 'GET' && path === 'jobs') {
       // What runs beside a conversation, as it is now; `open` asks for one of them in full.
@@ -1526,7 +1697,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
           let account = null;
           try { const a = JSON.parse(auth.out); account = { signedIn: Boolean(a.loggedIn), how: a.subscriptionType ?? a.authMethod ?? null, email: a.email ?? null, org: a.orgName ?? null }; } catch { /* it couldn't say */ }
           const facts = s.session_id ? (await conv(s.session_id)).th?.facts() ?? {} : {};
-          const mode = permissions(s.cwd, home).find((f) => f.mode)?.mode ?? 'default';
+          const mode = (s.hosted ? hosted.get(s.session_id)?.mode : null) ?? permissions(s.cwd, home).find((f) => f.mode)?.mode ?? 'default';
           return send(res, 200, { cwd: s.cwd, version: version.out.trim().split(' ')[0] || null, account, session_id: s.session_id, model: facts.model ?? null, mode, hosted: s.hosted });
         }
         return send(res, 404, { error: 'No such view.' });
@@ -1536,9 +1707,19 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       }
     }
     if (req.method === 'GET' && path === 'usage') {
-      if (!ask) return send(res, 200, { limits: [], error: 'Claude Code isn’t here to ask.' });
-      const a = await ask(chatCwd ?? home, ['get_usage']).catch((err) => ({ error: err.message }));
-      return send(res, 200, a.error ? { limits: [], error: a.error } : { limits: usageList(a.get_usage), plan: a.get_usage?.subscription_type ?? null });
+      // The message box asks often, and each asking starts a Claude Code: the answer is kept a while. `now` asks again.
+      return send(res, 200, await usageNow(url.searchParams.has('now')));
+    }
+    if (req.method === 'GET' && path === 'context') {
+      // What fills a session's context, as the session itself counts it.
+      const s = await sessionOf({ channel: url.searchParams.get('channel'), ref: url.searchParams.get('ref') });
+      const sid = s.task ? s.task.session_id : s.channel.chat?.session_id;
+      if (!s.hosted || !sid) return send(res, 200, { error: 'Only a session this computer’s host runs says what fills its context. Type /context.' });
+      try {
+        const a = await host.ask(sid, 'context');
+        const rows = (a?.categories ?? []).filter((c) => c.kind !== 'deferred' && c.tokens > 0).map((c) => ({ name: `${c.name}`, tokens: c.tokens, kind: c.kind ?? 'used' }));
+        return send(res, 200, { percentage: Math.round(a?.percentage ?? 0), total: a?.totalTokens ?? 0, max: a?.maxTokens ?? 0, rows });
+      } catch (err) { return send(res, 200, { error: err.message }); }
     }
     if (req.method === 'GET' && path === 'describe') {
       const channel = url.searchParams.get('channel') ?? '';
@@ -1628,16 +1809,31 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const m = models.find((x) => x.name === data.model);
       if (!m) return send(res, 422, { error: 'That isn’t a model this session offers.' });
       let id = s.task ? s.task.session_id : s.channel.chat?.session_id ?? null;
-      // A chat the host doesn't run yet is started on it first.
+      // A chat the host doesn’t run yet is started on it first.
       if (!s.task && !s.hosted && host && ownHost) {
-        const r = await run(['host', 'move', s.channel.name, '--json']);
-        let how = null;
-        try { how = JSON.parse(r.out.trim().split('\n').pop()); } catch { /* below */ }
-        if (!how?.hosted) return send(res, 422, { error: how?.why ?? oneLine(r.err || r.out || 'The chat couldn’t be started.', 300) });
-        id = how.session_id;
-        listAt = 0;
+        const made = await hostChat(s);
+        if (made.error) return send(res, 422, { error: made.error });
+        id = made.id;
       } else if (!s.hosted) return send(res, 422, { error: 'The model can’t be switched from here.' });
       try { await host.model(id, m.value); } catch (err) { return send(res, 502, { error: err.message }); }
+      return send(res, 200, { ok: true });
+    }
+    if (path === 'session-set') {
+      // The permission mode or the effort of a session the host runs.
+      const s = await sessionOf(data.ref ? { ref: data.ref } : { channel: data.channel });
+      let id = s.task ? s.task.session_id : s.channel.chat?.session_id;
+      if (host && ownHost && !s.hosted && !s.task && !id) {
+        const made = await hostChat(s);
+        if (made.error) return send(res, 422, { error: made.error });
+        id = made.id;
+      } else if (!host || !s.hosted) return send(res, 422, { error: s.why ?? 'This one doesn’t run on this computer’s session host, so it can’t be changed from here.' });
+      try {
+        if (data.mode !== undefined) await host.mode(id, `${data.mode}`);
+        else await host.effort(id, data.effort ?? null);
+      } catch (err) {
+        return send(res, 422, { error: /no such call/.test(err.message) ? 'The session host is still the old version. It takes the new one once every session is idle: try again then.' : err.message });
+      }
+      lookList();
       return send(res, 200, { ok: true });
     }
     if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open') {
@@ -1709,6 +1905,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (!promptDir) return send(res, 404, { error: 'Not something this page can do.' });
       const record = P.pendingPrompts(promptDir).find((p) => p.id === data.id && SESSION.test(p.session_id));
       if (!record) return send(res, 409, { error: 'That was already answered.' });
+      if (data.decision === 'always' || data.mode) return send(res, 422, { error: 'This session’s terminal only takes yes or no from here.' });
       const answer = chatAnswer(record, data);
       let result;
       try { result = await P.deliverAnswer(promptDir, record, answer); } catch (err) { return send(res, 422, { error: oneLine(err.message, 300) }); }
