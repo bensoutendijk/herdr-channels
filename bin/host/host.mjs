@@ -118,7 +118,8 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
 
   const sessionEnv = (spec) => {
     const base = cleanEnv(env());
-    const out = { ...base, ...(spec.env ?? {}), CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1', CLAUDE_CODE_ARTIFACT: '1', CLAUDE_CODE_ATTACHMENTS_BY_PATH: '1' };
+    // Claude Code leaves the to-do tools off in a session with no terminal; the page draws the list, as the Claude app does.
+    const out = { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', ...base, ...(spec.env ?? {}), CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1', CLAUDE_CODE_ARTIFACT: '1', CLAUDE_CODE_ATTACHMENTS_BY_PATH: '1' };
     if (spec.pathPrefix?.length) out.PATH = [...spec.pathPrefix, out.PATH ?? ''].join(delimiter);
     return out;
   };
@@ -574,11 +575,23 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     // What the session itself says it has: its commands and models, its MCP servers, how full its context is.
     async ask(id, what) {
       record(id);
-      const calls = { init: (q) => q.initializationResult(), mcp: (q) => q.mcpServerStatus(), context: (q) => q.getContextUsage(), usage: (q) => q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET() };
+      const calls = { init: (q) => q.initializationResult(), mcp: (q) => q.mcpServerStatus(), context: (q) => q.getContextUsage(), usage: (q) => q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }) };
       if (!calls[what]) throw new HostError('The host can’t ask that.');
       const x = rt(id);
       if (!x.runner) await open(id);
       return calls[what](x.runner.q);
+    },
+
+    // A question beside the conversation. It starts the session if it isn't running, and changes nothing in it.
+    async side(id, { question, history = [] }) {
+      record(id);
+      if (typeof question !== 'string' || !question.trim()) throw new HostError('Nothing to ask.');
+      const x = rt(id);
+      if (!x.runner) await open(id);
+      let a = null;
+      try { a = await x.runner.side(question, history); } catch (err) { throw new HostError(plain(err.message)); }
+      if (!a) throw new HostError('There’s nothing in this conversation to ask about yet.');
+      return { answer: `${a.response ?? ''}` };
     },
 
     // Dismissed at `since`: no resume or retry is made for it until the person writes again. A turn that is running

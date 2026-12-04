@@ -111,7 +111,7 @@ test('what the page asks becomes channels words, and anything else is refused', 
   assert.deepEqual(ACTIONS['task-send']({ ref: REF, text: ' Skip it ' }), { args: ['send', REF, '--by', 'user', '-'], input: 'Skip it' });
   assert.deepEqual(ACTIONS['task-approve']({ ref: REF, decision: 'allow' }).args, ['approve', REF, 'allow']);
   assert.deepEqual(ACTIONS['task-approve']({ ref: REF, decision: 'whatever' }).args, ['approve', REF, 'deny']);
-  assert.deepEqual(ACTIONS['task-start']({ channel: 'storefront', brief: 'Fix it' }), { args: ['start', 'storefront', '-'], input: 'Fix it' });
+  assert.deepEqual(ACTIONS['task-start']({ channel: 'storefront', brief: 'Fix it' }), { args: ['start', 'storefront', '--json', '-'], input: 'Fix it' });
   assert.deepEqual(ACTIONS['channel-create']({ name: 'ops', description: 'Servers' }).args, ['create', 'ops', '--description', 'Servers']);
   assert.throws(() => ACTIONS['task-send']({ ref: '--all', text: 'x' }), /isn't a task/);
   assert.throws(() => ACTIONS['task-send']({ ref: REF, text: '   ' }), /Nothing to send/);

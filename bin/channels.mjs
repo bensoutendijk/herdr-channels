@@ -11,7 +11,8 @@
 //   channels chat <channel>                   puts the channel's chat on the session host; it is used in the web app
 //   channels worker serve|install    the far end of a backend that reaches other computers (bin/remote.mjs, docs/one-system.md);
 //                                    `start` takes --machine <name> then
-//   channels start <channel> [--machine <name>] [--harness claude|codex] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] <brief | ->
+//   channels start <channel> [--machine <name>] [--harness claude|codex] [--repo <project>] [--name <name>] [--model <model>] [--effort <level>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] <brief | ->
+//   channels start-options [<channel>] --json  what start can be told: folders, computers, the default mode
 //   channels harness <channel> --tasks claude|codex   what the channel's tasks start on when start doesn't say
 //   channels approve <session> allow|deny     answer the approval a Codex task waits on
 //   channels file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>]
@@ -88,6 +89,7 @@ import { timeZone } from './schedule.mjs';
 import * as G from './gate.mjs';
 import * as P from './prompts.mjs';
 import { checkRelease, CLONE, cloneVersion, HERE_NAME, readInstall, releaseStatus, update as updateClone, UpdateRefused, updateInBackground } from './release.mjs';
+import { EFFORTS } from './host/host.mjs';
 import { cloudId, cloudUrl, listCloudSessions, probeAttach, sendToCloudSession, startCloudSession } from './cloud.mjs';
 import * as claude from './harness/claude.mjs';
 import { askClaude } from './slash.mjs';
@@ -491,7 +493,7 @@ function taskRow(t, sessionId, name, remote = null) {
 
 // Channels in the user's order. A channel's position (1 is the top) counts the channels that aren't archived; an
 // archived channel has none. The herdr mod moves a channel with that number.
-export const FEATURES = ['seen', 'routines', 'rename-task', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'send-by', 'gate', 'move-task', 'everything'];
+export const FEATURES = ['seen', 'routines', 'rename-task', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'send-by', 'gate', 'move-task', 'everything', 'start-options'];
 
 // The harnesses this command can run tasks on, for the mod and the chat: each one's id, label, whether it is on here,
 // its version when installed, and what it offers (caps). Claude Code first.
@@ -746,10 +748,24 @@ export function launchWords(g) {
 
 // A background session for a task: `claude --bg` in the projects folder, or in one project under it. The brief is
 // its first message, and all it gets.
-export async function start({ dir, deps, name, repo, title, model, mode = null, brief, wake = null, cloud = false, harness = null, empty = false, extras = null, machine = null }) {
+// What `start` can be told, for whoever offers the choices (the web app's New task): the folders a task can start in,
+// the permission mode it takes when none is given, what the channel's tasks run on, whether an effort can be set (the
+// session host runs the task), and the other computers.
+export async function startOptions({ dir, deps, name = null }) {
+  const ch = name ? channelOf(readStore(dir), name) : null;
+  const harness = ch ? channelHarness(ch) : DEFAULT_HARNESS;
+  return {
+    machine: LOCAL, root: deps.projects, folders: projectNames(deps.projects), harness,
+    mode: process.env.CHANNELS_PERMISSION_MODE ?? 'auto',
+    effort: await hosted.takesTasks(hostClient(dir)),
+    machines: remote.readRemoteCache(dir).machines.map((m) => ({ name: m.name, connected: Boolean(m.connected) })),
+  };
+}
+
+export async function start({ dir, deps, name, repo, title, model, mode = null, brief, wake = null, cloud = false, harness = null, empty = false, extras = null, machine = null, effort = null }) {
   const ch = channelOf(readStore(dir), name);
   const where = `${machine ?? ''}`.trim().toLowerCase();
-  if (where && where !== LOCAL && where !== CLOUD_MACHINE) return startFar({ dir, deps, ch, machine: where, repo, title, model, mode, brief, wake, cloud, harness, empty, extras });
+  if (where && where !== LOCAL && where !== CLOUD_MACHINE) return startFar({ dir, deps, ch, machine: where, repo, title, model, mode, brief, wake, cloud, harness, empty, extras, effort });
   // --empty (a session you typed the first message into, in a terminal) is refused like no brief at all.
   if (empty || !brief.trim()) fail('A task needs a brief: say what it should do.');
   // The harness: the one asked for, else the channel's default for tasks, else Claude Code.
@@ -766,11 +782,13 @@ export async function start({ dir, deps, name, repo, title, model, mode = null, 
   }
   if (model != null && !/^[a-z0-9][a-z0-9.\[\]-]{0,60}$/i.test(model)) fail('--model is a model name such as "opus" or "sonnet".');
   h.checkStart?.({ mode, launch: extras });
+  if (effort != null && !EFFORTS.includes(effort)) fail(`--effort is one of ${EFFORTS.join(', ')}.`);
   const cwd = repo ? join(deps.projects, repo) : deps.projects;
   if (!existsSync(cwd)) fail(`The projects folder ${cwd} doesn't exist. Make it, or set CHANNELS_PROJECTS.`);
   const label = cut(oneLine(title || brief), 60);
   // With the session host running here, a Claude Code task is its to run (bin/hosted.mjs): no job and no terminal.
   const client = hostClient(dir);
+  if (effort != null && !onHost) fail('--effort is set through the session host, which isn’t running this task: leave it out.');
   if (claude.codeMode(extras)) fail(`Code Mode tasks ran in a terminal, which channels no longer has: start it without ${claude.CODE_MODE_ENV}.`);
   const onHost = h.id === DEFAULT_HARNESS && (await hosted.takesTasks(client));
   // A computer set up with a host that isn't running: say so. One that can't have a host runs background sessions.
@@ -778,8 +796,8 @@ export async function start({ dir, deps, name, repo, title, model, mode = null, 
   let made;
   if (onHost) {
     const given = extras ?? {};
-    const launch = { mode: mode ?? null, model: model ?? null, ...(given.env && Object.keys(given.env).length ? { env: given.env } : {}), ...(given.settings && Object.keys(given.settings).length ? { settings: given.settings } : {}), ...(given.args?.length ? { args: given.args.map(String) } : {}) };
-    const sessionId = await hosted.startTask({ dir, deps, channel: ch, folder: cwd, brief, name: label, launch, client });
+    const launch = { mode: mode ?? null, model: model ?? null, ...(effort ? { effort } : {}), ...(given.env && Object.keys(given.env).length ? { env: given.env } : {}), ...(given.settings && Object.keys(given.settings).length ? { settings: given.settings } : {}), ...(given.args?.length ? { args: given.args.map(String) } : {}) };
+    const sessionId = await hosted.startTask({ dir, deps, channel: ch, folder: cwd, brief, name: label, launch, effort, client });
     made = { session_id: sessionId, job: null, launch, runs_on: 'host' };
   } else made = await h.start({ deps, dir, cwd, brief, name: label, model, mode, launch: extras });
   const task = {
@@ -801,17 +819,19 @@ export async function start({ dir, deps, name, repo, title, model, mode = null, 
 }
 
 // A task on another computer: started there by that computer's channels, and filed here.
-async function startFar({ dir, deps, ch, machine, repo, title, model, mode, brief, wake, cloud, harness, empty, extras }) {
+async function startFar({ dir, deps, ch, machine, repo, title, model, mode, brief, wake, cloud, harness, empty, extras, effort = null }) {
   if (cloud || empty) fail('--cloud and --empty don\'t go with --machine.');
   if (!brief.trim()) fail('A task needs a brief: what the session should do.');
   const b = await backendOf(deps, dir);
   const names = [...(await otherMachines(b, LOCAL))];
   if (!names.includes(machine)) fail(`--machine is ${[LOCAL, ...names].join(', ')} (got "${machine}").`);
   const label = cut(oneLine(title || brief), 60);
-  const out = await remote.callFar({ dir, deps, machine, op: 'start', what: 'start a task', timeout: remote.REMOTE.startMs, args: { channel: { id: ch.id, name: ch.name }, repo: repo ?? null, title: label, model: model ?? null, mode, brief, harness, extras: hasExtras(extras) ? extras : null } });
+  const out = await remote.callFar({ dir, deps, machine, op: 'start', what: 'start a task', timeout: remote.REMOTE.startMs, args: { channel: { id: ch.id, name: ch.name }, repo: repo ?? null, title: label, model: model ?? null, mode, brief, harness, extras: hasExtras(extras) ? extras : null, ...(effort ? { effort } : {}) } });
   if (!out?.task?.session_id && !out?.task?.job) throw new BackendError(`${machine} didn't say which session it started.`);
   const task = { ...out.task, machine, told: null, asked: chatAsked('start', brief), ...(wake ? { wake: registration(wake, 'you started it with --wake-on') } : {}) };
   updateStore(dir, (store) => { store.channels.find((x) => x.id === ch.id)?.tasks.push(task); });
+  // A computer on an older channels takes no effort: said, not swallowed.
+  if (effort && task.launch?.effort !== effort) console.error(`${machine} runs an older channels: the task started at its own effort, not ${effort}.`);
   return task;
 }
 
@@ -2791,7 +2811,7 @@ function listenLine(e, judged = () => null) {
 }
 
 const REPEATED = new Set(['--env', '--claude-arg']);
-const VALUED = new Set(['--machine', '--from', '--label', '--port', '--listen', '--command', '--store', '--prompts', '--origin', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run']);
+const VALUED = new Set(['--machine', '--from', '--label', '--port', '--listen', '--command', '--store', '--prompts', '--origin', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run', '--effort']);
 export function parseArgs(args) {
   const opts = {};
   const pos = [];
@@ -2818,7 +2838,7 @@ export function parseArgs(args) {
 
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] | answered <session> | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start <channel> [--machine <name>] [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | listen <channel> --once | pending <channel> [--hook] | host [status|move <channel>] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] | answered <session> | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start-options [<channel>] --json | start <channel> [--machine <name>] [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--effort <level>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | listen <channel> --once | pending <channel> [--hook] | host [status|move <channel>] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
 
 async function routineCommand({ dir, deps, pos, opts }) {
@@ -3053,6 +3073,11 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       return r.hosted || opts.json ? 0 : 1;
     }
     if (sub === 'routine' || sub === 'routines') return await routineCommand({ dir, deps, pos, opts });
+    if (sub === 'start-options') {
+      if (pos.length > 1) fail('channels start-options [<channel>] --json');
+      console.log(JSON.stringify(await startOptions({ dir, deps, name: pos.length ? channelName(pos[0]) : null })));
+      return 0;
+    }
     if (sub === 'capabilities') {
       if (pos.length) fail('channels capabilities [--json]');
       // clock: the zone routine times are in, which the Routines dialog names.
@@ -3257,7 +3282,7 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       const wake = opts.wakeOn == null ? null : wakeOn(opts.wakeOn);
       // --run: the routine run this task is for. Checked before the session starts, tied to it once it has.
       if (opts.run != null) R.openRun(channelOf(readStore(dir), name), opts.run);
-      const t = await start({ dir, deps, name, repo: opts.repo, title: opts.name, model: opts.model, mode: opts.permissionMode ?? null, brief, wake: wake === 'none' ? null : wake, cloud: Boolean(opts.cloud), harness: opts.harness ?? null, empty, extras: launchExtras(opts), machine: opts.machine ?? null });
+      const t = await start({ dir, deps, name, repo: opts.repo, title: opts.name, model: opts.model, mode: opts.permissionMode ?? null, brief, wake: wake === 'none' ? null : wake, cloud: Boolean(opts.cloud), harness: opts.harness ?? null, empty, extras: launchExtras(opts), machine: opts.machine ?? null, effort: opts.effort ?? null });
       if (opts.run != null) {
         try { updateStore(dir, (store) => R.linkTask(channelOf(store, name), opts.run, t)); } catch (err) { console.error(`Started, but not tied to run ${opts.run}: ${err.message}`); }
       }

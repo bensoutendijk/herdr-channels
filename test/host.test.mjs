@@ -61,6 +61,7 @@ function fakeSdk() {
       interrupt: async () => { s.interrupted += 1; },
       setModel: async (m) => { s.model = m; },
       stopTask: async (id) => { s.stopped = id; },
+      askSideQuestion: async (question, o) => { s.aside = { question, options: o }; return question === 'nothing' ? null : { response: `about ${question}` }; },
       initializationResult: async () => ({ commands: [{ name: 'compact' }] }),
       close: () => { over = true; wake?.(); },
     });
@@ -86,6 +87,18 @@ function setup(t) {
   return { root, dir, sdk, make, spec, transcript, journal: () => readJournal(dir).sessions[ID] };
 }
 
+test('a question aside is answered by the session and adds nothing to what it is given', async (t) => {
+  const { sdk, make, spec, journal } = setup(t);
+  const host = make();
+  host.register(ID, { name: '#shop', tag: { kind: 'chat' }, spec: spec() });
+  const history = [{ question: 'a', response: 'b' }];
+  assert.deepEqual(await host.side(ID, { question: 'the folder?', history }), { answer: 'about the folder?' });
+  assert.deepEqual(sdk.last().aside, { question: 'the folder?', options: { history } });
+  assert.deepEqual([sdk.last().pushed, journal().queue], [[], []]);
+  await assert.rejects(host.side(ID, { question: 'nothing' }), /nothing in this conversation/);
+  await assert.rejects(host.side(ID, { question: ' ' }), /Nothing to ask/);
+});
+
 test('a message is journalled before the answer, then given to a new session labelled as the person’s', async (t) => {
   const { sdk, make, spec, journal } = setup(t);
   const host = make();
@@ -101,6 +114,7 @@ test('a message is journalled before the answer, then given to a new session lab
   assert.equal(s.options.env.PATH, '/opt/bin:/usr/bin:/bin');
   assert.equal(s.options.env.CHANNELS_DIR, '/s');
   assert.equal(s.options.env.CLAUDE_CODE_ARTIFACT, '1');
+  assert.equal(s.options.env.CLAUDE_CODE_ENABLE_TODO_TOOLS, '1', 'a session with no terminal keeps a to-do list too');
   assert.equal(s.options.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS, '1');
   s.take();
   await until(() => host.summary(ID).state === 'running');

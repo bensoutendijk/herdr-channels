@@ -70,3 +70,15 @@ export function highlight(code, lang) {
   out.push(escape(text.slice(at)));
   return out.join('');
 }
+
+// The same, a line at a time: what a colour covers over several lines (a long comment or string) is closed at the end
+// of each and opened again on the next. For a diff, whose lines are drawn one by one.
+export function highlightLines(code, lang) {
+  let open = '';
+  return highlight(code, lang).split('\n').map((line) => {
+    const whole = `${open}${line}`;
+    const tags = whole.match(/<span class="tk-\w+">|<\/span>/g) ?? [];
+    open = tags.length && tags[tags.length - 1] !== '</span>' ? tags[tags.length - 1] : '';
+    return open ? `${whole}</span>` : whole;
+  });
+}

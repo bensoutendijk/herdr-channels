@@ -535,3 +535,58 @@ button.live:hover{background:var(--hover);color:var(--tx)}
 .work-open .ft{color:var(--mut);font-size:12px}
 .work-open>*{flex:none}
 .work-open .code pre{padding:10px 12px;color:var(--tx)}
+
+/* New task, pins and finding (web/newtask.js, web/finding.js) */
+.dlg.ntdlg{width:640px;max-width:calc(100vw - 32px);overflow:visible}
+.ntdlg .cmp{margin:0;width:100%}
+.ntopts{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+.ntpick{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--mut)}
+.ntpick select{background:var(--bg);color:var(--tx);border:1px solid var(--line2);border-radius:8px;font:inherit;padding:4px 6px;max-width:210px}
+.ntnote{display:flex;flex-direction:column;gap:4px}
+.addbox .ib{flex:none;margin-right:4px}
+.pinned{display:inline-flex;color:var(--mut);flex:none}
+.row .busy{display:inline-flex}
+.noside .side{display:none}
+.hero-task{display:flex;align-items:center;gap:8px;max-width:100%;font-size:13.5px;color:var(--tx);text-decoration:none;padding:4px 10px;border-radius:8px}
+.hero-task:hover{background:var(--hover)}
+.hero-task .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.sw-list .pop-h{flex:none}
+.sw-row.hit .hit-bd{display:flex;flex-direction:column;min-width:0;line-height:1.35}
+.sw-row.hit .q{font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sw-row.hit .q b{color:var(--tx)}
+.ntdlg .pop.slash,.ntdlg .pop.mention{top:calc(100% + 4px);bottom:auto;max-height:260px}
+.ntdlg .pop.slash .rows{max-height:210px}
+/* A helper's own commands, under it. */
+.work-line.sub{padding-left:22px}
+.work-row.sub,.work-row.sub:hover{cursor:default;background:transparent}
+
+/* /status and /usage. */
+.inf-bd{overflow-y:auto;min-height:0}
+.inf-bd>*,.inf-sec{flex:none}
+.inf-bar{display:flex;justify-content:flex-end}
+.inf-sec{display:flex;flex-direction:column;gap:8px}
+.inf-v{display:flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere}
+.inf-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 14px;font-size:13px}
+.inf-grid i{font-style:normal;color:var(--mut)}
+.inf-tbl{border-collapse:collapse;font-size:13px;width:100%}
+.inf-tbl th,.inf-tbl td{border-top:1px solid var(--line);padding:5px 0;text-align:right;font-weight:400}
+.inf-tbl th{color:var(--mut)}
+.inf-tbl td:first-child{text-align:left;color:var(--mut)}
+
+/* The side chat. */
+.sidechat{position:absolute;top:0;right:0;bottom:0;width:420px;max-width:100%;z-index:8;display:flex;flex-direction:column;background:var(--panel);border-left:1px solid var(--line2);box-shadow:var(--shadow);box-sizing:border-box}
+.side-hd{display:flex;align-items:center;gap:8px;padding:12px 12px 12px 16px;border-bottom:1px solid var(--line)}
+.side-of{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mut);font-size:12.5px}
+.side-bd{flex:1;overflow-y:auto;padding:12px 16px;display:flex;flex-direction:column;gap:10px;min-height:0}
+.side-bd>*{flex:none}
+.side-q{align-self:flex-end;background:var(--bub);border-radius:12px;padding:7px 11px;max-width:90%;white-space:pre-wrap;overflow-wrap:anywhere}
+.side-a{overflow-wrap:anywhere}.side-a p{margin:0 0 8px}.side-a.err{color:var(--warn)}
+.side-note{margin:0 12px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;color:var(--mut);font-size:12.5px}
+.side-form{display:flex;align-items:flex-end;gap:8px;margin:8px 12px 12px;border:1px solid var(--line2);border-radius:12px;padding:6px 8px}
+.side-form textarea{flex:1;min-width:0;border:0;outline:0;background:none;color:var(--tx);font:inherit;resize:none}
+
+/* Pinned chapters. */
+.chapter{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:12.5px;font-weight:600;margin-top:8px}
+.pins-at{position:sticky;top:6px;z-index:3;align-self:flex-start;height:0;overflow:visible}
+.pins-at .btn{display:inline-flex;align-items:center;gap:6px;font-size:12px;background:var(--card)}
+.side-form textarea:focus-visible{outline:0;box-shadow:none}

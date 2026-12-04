@@ -3,6 +3,7 @@
 //   { oldStart, newStart, lines: [' kept', '-taken out', '+put in'] }
 // `oldStart` null means the place in the file isn't known (an edit not made yet), and no numbers are shown.
 // Plain functions with no DOM, so the tests run them in Node.
+import { highlightLines, langOfFile } from './highlight.js';
 import { esc } from './text.js';
 
 const CELLS = 4_000_000; // beyond this many pairs of lines, a change is shown as all out, all in
@@ -62,7 +63,21 @@ export function countOf(hunks) {
 export const countHtml = ({ add = 0, del = 0 } = {}) => `<span class="pm"><span class="add">+${add}</span> <span class="del">−${del}</span></span>`;
 
 // The hunks drawn: one row a line, with its number (a line taken out has its old one), its mark and its text.
-export function diffHtml(hunks, { max = 1500 } = {}) {
+// With the file's name, the code is in its language's colours: the old side and the new are each read as a whole, so a
+// comment or string over several lines keeps its colour.
+function colours(lines, lang) {
+  const side = (skip) => {
+    const own = lines.map((l, i) => [l, i]).filter(([l]) => l[0] !== skip && l[0] !== '\\');
+    const out = highlightLines(own.map(([l]) => l.slice(1)).join('\n'), lang);
+    return new Map(own.map(([, i], n) => [i, out[n]]));
+  };
+  const before = side('+');
+  const after = side('-');
+  return lines.map((l, i) => (l[0] === '-' ? before.get(i) : after.get(i)));
+}
+
+export function diffHtml(hunks, { max = 1500, file = '' } = {}) {
+  const lang = file ? langOfFile(file) : '';
   const rows = [];
   let left = max;
   let over = 0;
@@ -71,7 +86,8 @@ export function diffHtml(hunks, { max = 1500 } = {}) {
     let o = h.oldStart;
     let w = h.newStart;
     if (n && left > 0) rows.push('<span class="dl gap">⋯</span>');
-    for (const l of h.lines) {
+    const painted = lang && left > 0 ? colours(h.lines, lang) : null;
+    for (const [at, l] of h.lines.entries()) {
       const mark = l[0] === '+' || l[0] === '-' ? l[0] : l[0] === '\\' ? '\\' : ' ';
       if (mark === '\\') continue; // "No newline at end of file"
       const no = mark === '-' ? o : w;
@@ -79,7 +95,7 @@ export function diffHtml(hunks, { max = 1500 } = {}) {
       if (mark !== '-') w++;
       if (left <= 0) { over++; continue; }
       left--;
-      rows.push(`<span class="dl${mark === '+' ? ' add' : mark === '-' ? ' del' : ''}">${numbered ? `<i class="no">${no}</i>` : ''}<i class="mk">${mark === ' ' ? ' ' : mark === '-' ? '−' : '+'}</i><span class="tx">${esc(l.slice(1)) || ' '}</span></span>`);
+      rows.push(`<span class="dl${mark === '+' ? ' add' : mark === '-' ? ' del' : ''}">${numbered ? `<i class="no">${no}</i>` : ''}<i class="mk">${mark === ' ' ? ' ' : mark === '-' ? '−' : '+'}</i><span class="tx">${(painted ? painted[at] : esc(l.slice(1))) || ' '}</span></span>`);
     }
   });
   if (over) rows.push(`<span class="dl gap">… ${over} more line${over === 1 ? '' : 's'}</span>`);

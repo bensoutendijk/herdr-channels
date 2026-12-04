@@ -30,7 +30,7 @@ function textNodes(el) {
 
 // `target()` is the conversation to search ({ sid, feed, cols, host }), or null when none is shown; `loadAll(sid)`
 // brings in everything older, and answers whether it could.
-export function createFind({ target, loadAll, busy }) {
+export function createFind({ target, loadAll, busy, reveal = null, done = () => {} }) {
   let F = null; // { sid, q, i, ranges, loading, partial }
   let bar = null;
   const marks = () => globalThis.CSS?.highlights;
@@ -66,6 +66,9 @@ export function createFind({ target, loadAll, busy }) {
     if (!marks()) { const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
     const t = target(F.sid);
     r.startContainer.parentElement.scrollIntoView({ block: 'nearest' });
+    // A match far down a long command output or diff: that box is scrolled to it too.
+    const inner = r.startContainer.parentElement.closest('pre, .dif');
+    if (inner && inner.scrollHeight > inner.clientHeight) inner.scrollTop += r.getBoundingClientRect().top - inner.getBoundingClientRect().top - inner.clientHeight / 2;
     const box = r.getBoundingClientRect();
     const feed = t.feed.getBoundingClientRect();
     if (box.top < feed.top + 60 || box.bottom > feed.bottom - 20) t.feed.scrollTop += box.top - feed.top - feed.height / 3;
@@ -73,12 +76,24 @@ export function createFind({ target, loadAll, busy }) {
   // The newest match first: a conversation is read from its end.
   const again = () => { search(); F.i = F.ranges.length - 1; show({ scroll: true }); };
   const step = (by) => { const n = F.ranges.length; if (!n) return; F.i = (F.i + by + n) % n; show({ scroll: true }); };
+  let opening = null;
   function close() {
+    const was = F;
+    clearTimeout(opening);
     unmark();
     bar?.remove();
     bar = null;
     F = null;
+    if (was) done();
   }
+  // What the page holds is searched at once, and again once the folded work holding the words is open.
+  const typed = () => {
+    again();
+    clearTimeout(opening);
+    if (!reveal) return;
+    const mine = F;
+    opening = setTimeout(async () => { await reveal(mine.sid, mine.q); if (F === mine) again(); }, 250);
+  };
   async function open() {
     const t = target();
     if (!t) return false;
@@ -89,7 +104,7 @@ export function createFind({ target, loadAll, busy }) {
       bar.className = 'findbar';
       bar.setAttribute('role', 'search');
       bar.innerHTML = `<input type="text" placeholder="Find in the conversation" aria-label="Find in the conversation" autocomplete="off" spellcheck="false"><span class="find-n" role="status"></span><button type="button" class="ib sm" data-find="-1" aria-label="Earlier match" title="Earlier match (Enter)">${ic('up', 14)}</button><button type="button" class="ib sm" data-find="1" aria-label="Later match" title="Later match (Shift Enter)">${ic('down', 14)}</button><button type="button" class="ib sm" data-find="0" aria-label="Close" title="Close (Esc)">${ic('x', 14)}</button>`;
-      bar.addEventListener('input', (e) => { F.q = e.target.value; if (!F.loading) again(); });
+      bar.addEventListener('input', (e) => { F.q = e.target.value; if (!F.loading) typed(); });
       bar.addEventListener('click', (e) => { const b = e.target.closest('[data-find]'); if (!b) return; e.stopPropagation(); const by = Number(b.dataset.find); if (by) step(by); else close(); });
       t.host.append(bar);
       show();
@@ -98,7 +113,7 @@ export function createFind({ target, loadAll, busy }) {
       if (F !== mine) return true;
       F.loading = false;
       F.partial = !ok;
-      again();
+      typed();
     }
     const input = bar.querySelector('input');
     input.focus();

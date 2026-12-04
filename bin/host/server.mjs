@@ -49,6 +49,7 @@ export function serveHost({ host, socket, about = {}, partialMs = 80, log = () =
     effort: ({ id, effort }) => host.setEffort(id, effort ?? null),
     'stop-job': ({ id, job }) => host.stopJob(id, job),
     ask: ({ id, what }) => host.ask(id, what).then((answer) => ({ answer: answer ?? null })),
+    side: ({ id, question, history }) => host.side(id, { question, history }),
     forget: ({ id, force }) => host.forget(id, { force: Boolean(force) }),
     rest: ({ id, since }) => host.rest(id, { since }),
   };

@@ -236,7 +236,7 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
     states: async ({ tasks }) => states({ dir, deps, tasks, log, client, tried }),
     start: async ({ channel, ...spec }) => {
       mirrorChannel(dir, channel);
-      const t = await C.start({ dir, deps, name: channel.name, repo: spec.repo ?? null, title: spec.title, model: spec.model, mode: spec.mode ?? null, brief: spec.brief ?? '', harness: spec.harness ?? null, extras: spec.extras ?? null });
+      const t = await C.start({ dir, deps, name: channel.name, repo: spec.repo ?? null, title: spec.title, model: spec.model, mode: spec.mode ?? null, brief: spec.brief ?? '', harness: spec.harness ?? null, extras: spec.extras ?? null, effort: spec.effort ?? null });
       return { task: t };
     },
     read: async (a) => { seen(a); return C.read({ dir, deps, ref: ref(a), limit: a.limit }); },

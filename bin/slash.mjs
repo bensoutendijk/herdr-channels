@@ -31,6 +31,7 @@ export const WEB = {
   model: { form: 'model' },
   mcp: { form: 'mcp' },
   usage: { form: 'usage' },
+  btw: { form: 'btw' },
   diff: { form: 'diff' }, status: { form: 'status' }, permissions: { form: 'permissions' }, 'allowed-tools': { form: 'permissions' }, memory: { form: 'memory' }, hooks: { form: 'hooks' }, plugin: { form: 'plugins' }, 'add-dir': { form: 'permissions' },
   copy: { form: 'copy' }, export: { form: 'export' }, help: { form: 'help' }, skills: { form: 'skills' }, rename: { form: 'rename' }, tasks: { form: 'tasks' }, bashes: { form: 'tasks' }, cost: { form: 'usage' }, stats: { form: 'usage' },
   effort: { arg: true }, advisor: { arg: true }, autocompact: { arg: true }, config: { arg: true }, fast: { arg: true },
@@ -41,7 +42,7 @@ export const WEB = {
   'workflow-launch-exec': { no: TERMINAL },
 };
 
-const OWN_FIRST = new Set(['copy', 'export', 'help', 'skills', 'rename', 'tasks', 'bashes', 'cost', 'stats']);
+const OWN_FIRST = new Set(['btw', 'copy', 'export', 'help', 'skills', 'rename', 'tasks', 'bashes', 'cost', 'stats']);
 
 // What would swap or end the session under the app is never typed into it, whatever Claude Code says it has: a
 // channel's chat is one long conversation, and a task keeps its own. Each name (aliases too) with why.
@@ -92,6 +93,7 @@ export function commandList(answer) {
   return out;
 }
 const SCREENS = [
+  ['btw', 'btw', 'Ask something aside, without disturbing the turn', '[question]'],
   ['copy', 'copy', 'Copy Claude’s latest reply, or /copy 2 for the one before', '[N]'],
   ['export', 'export', 'Save the conversation as a Markdown file', ''],
   ['help', 'help', 'What the message box takes, and this session’s commands', ''],
