@@ -49,7 +49,7 @@ test('a chat transcript becomes what was said, the work between folded, and the 
   assert.deepEqual(th.items.map((i) => i.t), ['me', 'steps', 'started', 'steps', 'ai', 'notice', 'ai']);
   assert.equal(th.items[2].ref, REF);
   assert.equal(th.items[2].channel, 'storefront');
-  assert.equal(th.items[3].line, 'Ran a command, read a file');
+  assert.equal(th.items[3].line, 'Ran a command, read cart.ts');
   assert.equal(th.items[3].steps[1].failed, true);
   assert.equal(th.items[3].steps[0].what, 'src/cart.ts');
   assert.equal(th.items[5].task, REF);
@@ -89,7 +89,7 @@ test('only the newest items are kept, and the page is told there were more', () 
 
 test('a run of steps is named by the kind of work it was', () => {
   const steps = [stepOf('Bash', { command: 'ls' }), stepOf('Bash', { command: 'pwd' }), stepOf('Edit', { file_path: '/x/y/z.ts' }), stepOf('mcp__github__get_me', {})];
-  assert.equal(stepsLine(steps), 'Ran 2 commands, edited a file, used a tool');
+  assert.equal(stepsLine(steps), 'Ran 2 commands, edited z.ts, used github · get_me');
   assert.equal(stepOf('mcp__github__get_me').what, 'github · get_me');
 });
 

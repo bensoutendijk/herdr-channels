@@ -30,7 +30,7 @@ before the terminal parts were removed.
 | Retrying an API request, a stalled reply | partly | partly | A line says it is retrying (not tried). |
 | "Yes, and don't ask again" on a permission prompt | missing | missing | Allow once or Deny only, on purpose today: an answer from the page never makes a standing rule. |
 | A queued message | partly | partly | It reads it mid-turn. It can’t be taken back. |
-| Seeing all changes (/diff) | partly | partly | Each edit's before and after opens from its step; no one view of the whole diff. |
+| Seeing all changes (/diff) | works | works | A Changes view: the folder’s diff and the conversation’s edits (not tried). |
 | Syntax highlighting in code | missing | missing | Plain monospace. |
 | Mode indicator (auto, plan, accept edits) | missing | missing | Nothing says which mode the session is in. Switching is not needed: sessions run in auto mode. |
 | **Writing and sending** | | | |
@@ -146,7 +146,7 @@ before the terminal parts were removed.
 | `/hooks` | partly | partly | Lists the settings files’ hooks, read only. A plugin’s own hooks aren’t listed. |
 | `/skills` | missing | missing | Typed, it says it only works in a terminal. |
 | `/plugin` | partly | partly | Installed plugins, on or off, for sessions that start afterwards. No installing or marketplaces. |
-| `/diff` | missing | missing | Typed, it says it only works in a terminal. |
+| `/diff` | works | works | Opens the Changes view (not tried). |
 | `/export` | missing | missing | Typed, it says it only works in a terminal. |
 | `/copy` | missing | missing | Copy buttons do it. |
 | `/rename` | missing | missing | Tasks have Rename in their menu. |
@@ -206,11 +206,11 @@ they run is pull request 140, so it has no row.
 | 6 | How full the context is | A percentage, and what fills it. | Only by typing /context. | open |
 | 7 | How close to a usage limit | A ring by the message box; the weekly share and when it resets. A warning near it. | Only by typing /usage; nothing warns. | open |
 | 8 | An edit waiting for permission | The diff, highlighted, before you allow it. | A few lines of plain text. | open |
-| 9 | A change to a file | Line numbers, only the changed lines marked, a +N −N count. | No numbers or counts; a rewritten file shows every line as new. | open |
-| 10 | What a turn changed | A line per file with +N −N under the reply, opening its diff. | Nothing: open the folded work and look for it. | open |
-| 11 | All changes (/diff) | A Changes view. | Missing. | open |
-| 12 | The folded work line | Names the file ("read math.js") and counts lines changed. | "Ran a command, read a file". | open |
-| 13 | A helper (subagent) | Its name, model and how long it took. | "Asked a helper to …". | open |
+| 9 | A change to a file | Line numbers, only the changed lines marked, a +N −N count. | Line numbers, only the changed lines marked (a rewritten file too), +N −N on the step. Not tried in a browser. | closed |
+| 10 | What a turn changed | A line per file with +N −N under the reply, opening its diff. | A line per changed file with +N −N under the turn’s reply, opening its diff. A helper’s edits are not among them. Not tried in a browser. | closed |
+| 11 | All changes (/diff) | A Changes view. | /diff, a file line under a reply, or Changes beside a task’s folder opens a Changes view: what git has in the folder, and the edits made in the conversation. A task on another computer: the edits only. Not tried in a browser. | closed |
+| 12 | The folded work line | Names the file ("read math.js") and counts lines changed. | Names the one file read, edited or written (else counts files) and shows lines changed. Not tried in a browser. | closed |
+| 13 | A helper (subagent) | Its name, model and how long it took. | Its kind, model and time taken on its step; its model on its line while it runs. Not tried in a browser. | closed |
 | 14 | Permission mode | Shown by the message box, and switchable (Auto, Manual, Accept edits, Plan). | Not shown, not switchable. | open |
 | 15 | Effort | Shown beside the model, in the same menu. | Only /effort typed. | open |
 | 16 | A message sent while it works | Shown as queued, apart from steering now. | Looks sent; can't be taken back. | open |

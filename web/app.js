@@ -11,8 +11,9 @@
 //   /c/<channel>?pane=tasks&task=<task id>    …with one task open beside it
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
+import { byFile, countHtml, diffHtml, hunksOf } from './diff.js';
 import { ic, st } from './icons.js';
-import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, waitsOf } from './text.js';
+import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
 import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -28,7 +29,7 @@ const S = {
   arts: { channel: null, list: [] }, // the pages published in the channel shown
   artSeen: new Set(), // publishes already seen, so one that arrives while you watch can open by itself
   open: new Set(), // folded steps opened
-  details: new Map(), // folded steps id → its steps in full (asked for when opened)
+  details: new Map(), // folded steps id → { sig, steps }: its steps in full (asked for when opened)
   pending: new Map(), // channel id, or a task's ref → [{ text, at }] sent and not yet in the transcript
   shells: new Map(), // id → a `!` command the server is running, or has just run: what it printed, as lines
   partials: new Map(), // session id → the words a chat the host runs is writing now
@@ -615,39 +616,85 @@ function bubbles(text, links) {
   return blocksOf(text).map((b) => blockHtml(b, links));
 }
 
-// One step of work, opened: what it did in a line, then the command and what it printed, or an edit's lines taken
-// out and put in.
+// One step of work, opened: what it did in a line, then the command and what it printed, or the lines of a file it
+// changed.
 function stepHtml(s) {
   const d = s.detail;
-  const head = `<span class="s">${esc(s.running ? doingWords(s.verb) : s.verb)} <b>${esc(s.what)}</b>${s.failed ? ' <span class="warn-tx">· failed</span>' : ''}</span>`;
+  const changes = s.add != null ? ` ${countHtml(s)}` : '';
+  const about = [s.kind === 'agent' && s.agent && s.agent !== 'general-purpose' ? s.agent : '', s.kind === 'agent' ? modelName(s.model) : '', s.kind === 'agent' && s.ms != null ? took(s.ms) : '', s.note ?? ''].filter(Boolean).join(' · ');
+  const head = `<span class="s">${esc(s.running ? doingWords(s.verb) : s.verb)} <b>${esc(s.what)}</b>${changes}${about ? ` <span class="mut">· ${esc(about)}</span>` : ''}${s.failed ? ' <span class="warn-tx">· failed</span>' : ''}</span>`;
   if (!d) return head;
-  const lines = (text, cls, mark) => `${text ?? ''}`.split('\n').map((l) => `<span class="${cls}">${mark} ${esc(l)}</span>`).join('\n');
   const body = [];
   if (d.file) body.push(`<span class="sfile">${esc(d.file)}</span>`);
   if (d.command) body.push(`<pre class="scode">${esc(d.command)}</pre>`);
-  if (d.before != null || d.after != null) body.push(`<pre class="scode diff">${d.before ? `${lines(d.before, 'del', '-')}\n` : ''}${d.after ? lines(d.after, 'add', '+') : ''}</pre>`);
+  // The change as it was made, numbered; one not made (waiting, or refused) as it was asked for, unnumbered.
+  const asked = d.edits ?? (d.before != null || d.after != null ? [d] : []);
+  const hunks = d.hunks ?? asked.flatMap((e) => hunksOf(e.before, e.after));
+  if (hunks.length) body.push(diffHtml(hunks));
+  else if (d.hunks) body.push('<span class="mut">No lines changed.</span>');
+  if (d.cut) body.push(`<span class="mut">${d.cut} more lines not shown.</span>`);
   // A change that went through says nothing worth reading; one that failed says why.
   const quiet = ((s.kind === 'edit' || s.kind === 'write') && !s.failed) || /^\(Bash completed with no output\)$/.test(d.out ?? '');
   if (d.did?.length) body.push(`<div class="did">${d.did.map((l) => `<span>${esc(l)}</span>`).join('')}</div>`);
-  if (d.out && !quiet) body.push(`<pre class="scode out">${esc(d.out)}</pre>`);
+  if (d.links?.length) body.push(`<div class="did">${d.links.map((l) => `<a class="tl ext" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.title)}</a>`).join('')}</div>`);
+  if (d.out && !quiet && !d.links?.length) body.push(`<pre class="scode out">${esc(d.out)}</pre>`);
+  // Never opens onto nothing.
+  if (!body.length && !s.running) body.push('<span class="mut">It answered with nothing to show here.</span>');
   return `<div class="stepd">${head}${body.join('')}</div>`;
 }
-async function wantSteps(session, id) {
-  const key = `${session}:${id}`;
+// What an opened run of work is asked for again by: it changes when a step of it ends or changes.
+const stepsSig = (steps) => JSON.stringify(steps.map((s) => [s.what, s.running ?? false, s.failed ?? false, s.add, s.ms]));
+async function wantSteps(session, id, sig) {
+  const key = `${session}:${id}:${sig}`;
   if (wantSteps.busy.has(key)) return;
   wantSteps.busy.add(key);
   try {
     const d = await fetch(`/api/steps?session=${session}&id=${encodeURIComponent(id)}`).then((r) => (r.ok ? r.json() : null));
-    if (d?.steps) { S.details.set(id, d.steps); render(); }
+    if (d?.steps) { S.details.set(id, { sig, steps: d.steps }); render(); }
   } catch { /* the short list stays */ } finally { setTimeout(() => wantSteps.busy.delete(key), 1500); }
 }
 wantSteps.busy = new Set();
 
+// ---------- changes to files ----------
+// A file's name as the session would say it: from its folder, where it is inside it.
+const inFolder = (file, cwd) => (cwd && file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file);
+const sum = (list) => list.reduce((a, f) => ({ add: a.add + (f.add ?? 0), del: a.del + (f.del ?? 0) }), { add: 0, del: 0 });
+// Under a turn's reply: each file it changed, with how much, opening its diff.
+function changedHtml(th, steps) {
+  const files = byFile(steps.map((s) => ({ file: s.path, add: s.add, del: s.del })));
+  if (!files.length || !th.session) return '';
+  const runs = [...new Set(steps.map((s) => s.run))].join(',');
+  const row = (f) => `<button type="button" class="chg" data-act="diff-open" data-session="${esc(th.session)}" data-runs="${esc(runs)}" data-file="${esc(f.file)}" title="See what changed in ${esc(f.file)}">${ic('file', 14)}<span class="n">${esc(inFolder(f.file, th.cwd))}</span>${countHtml(f)}</button>`;
+  return `<div class="changed" role="group" aria-label="Files changed">${files.slice(0, 8).map(row).join('')}${files.length > 8 ? `<button type="button" class="chg" data-act="diff-open" data-session="${esc(th.session)}" data-runs="${esc(runs)}"><span class="n">${files.length - 8} more files</span></button>` : ''}</div>`;
+}
+// The Changes view: every change (`runs` null), or what one turn changed, a file at a time.
+function openDiff(session, { runs = null, file = null, cwd = null } = {}) {
+  const o = { kind: 'diff', session, runs, file, cwd, tab: null, loading: Boolean(session), d: null, error: session ? null : 'Nothing has been done here yet.' };
+  S.overlay = o;
+  render();
+  if (!session) return;
+  fetch(`/api/changes?session=${encodeURIComponent(session)}`).then((r) => r.json()).then((d) => { o.d = d.error ? null : d; o.error = d.error ?? null; }, () => { o.error = 'No answer.'; }).finally(() => { o.loading = false; if (S.overlay === o) render(); });
+}
+function diffViewHtml(o) {
+  const d = o.d;
+  const cwd = d?.cwd ?? o.cwd;
+  const edited = d ? byFile(d.edits.filter((e) => !o.runs || o.runs.includes(e.run))).map((f) => ({ ...f, file: inFolder(f.file, cwd), full: f.file })) : [];
+  const git = !o.runs && d?.git?.files ? d.git.files.map((f) => ({ ...f, full: f.file })) : null;
+  const tab = git ? o.tab ?? (git.length || !edited.length ? 'git' : 'edits') : 'edits';
+  const files = tab === 'git' ? git : edited;
+  const total = sum(files);
+  const section = (f) => `<details class="dfile"${files.length <= 5 || o.file === f.full ? ' open' : ''}><summary><span class="n">${esc(f.file)}</span>${f.made ? '<span class="tag">new</span>' : f.gone ? '<span class="tag">deleted</span>' : ''}${countHtml(f)}</summary>${f.binary ? '<span class="help">Not text, or too large to show.</span>' : diffHtml(f.hunks) || '<span class="help">No lines changed.</span>'}${f.cut ? `<span class="help">${f.cut} more lines not shown.</span>` : ''}</details>`;
+  const note = !d ? '' : tab === 'git' ? `What differs in the folder from ${esc(d.git.base)}.${d.git.more ? ` ${d.git.more} more files not shown.` : ''}` : o.runs ? 'What was edited in this turn.' : `The edits made in this conversation. Changes made by commands aren’t among them.${d.git?.why ? ` ${esc(d.git.why)}` : ''}`;
+  const tabs = git ? `<div class="dtabs" role="tablist">${[['git', 'In the folder'], ['edits', 'Edited here']].map(([k, label]) => `<button type="button" class="btn${tab === k ? ' on' : ''}" role="tab" aria-selected="${tab === k}" data-act="diff-tab" data-tab="${k}">${label}</button>`).join('')}</div>` : '';
+  return `<div class="scrim" data-act="close-overlay"><div class="dlg diff-dlg" role="dialog" aria-label="Changes"><div class="dlg-hd"><span style="flex:1">Changes ${files.length ? `<span class="mut">${files.length} file${files.length === 1 ? '' : 's'}</span> ${countHtml(total)}` : ''}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="dlg-bd">${tabs}${o.loading ? '<span class="help">Reading the changes…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : `<span class="help">${note}</span>${files.map(section).join('') || '<span class="help">No changes.</span>'}`}</div></div></div>`;
+}
+
 // Where a task works and what it has put up: its folder and branch, and the pull requests its conversation names.
 function factsHtml(th) {
-  if (!th?.cwd && !th?.prs?.length) return '';
+  const edited = th?.session && th.items?.some((i) => i.t === 'steps' && i.steps.some((s) => s.add != null));
+  if (!th?.cwd && !th?.prs?.length && !edited) return '';
   const folder = th.cwd ? th.cwd.split('/.claude/worktrees/')[0].split('/').filter(Boolean).slice(-1)[0] : '';
-  return `<div class="facts">${folder ? `<span class="fact" title="${esc(th.cwd)}">${ic('repo', 13)}${esc(folder)}</span>` : ''}${th.branch ? `<span class="fact">${ic('branch', 13)}${esc(th.branch)}</span>` : ''}${(th.prs ?? []).map((p) => `<a class="fact pr" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${ic('out', 12)}${esc(p.repo.split('/')[1])} #${p.number}</a>`).join('')}</div>`;
+  return `<div class="facts">${folder ? `<span class="fact" title="${esc(th.cwd)}">${ic('repo', 13)}${esc(folder)}</span>` : ''}${th.branch ? `<span class="fact">${ic('branch', 13)}${esc(th.branch)}</span>` : ''}${(th.prs ?? []).map((p) => `<a class="fact pr" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${ic('out', 12)}${esc(p.repo.split('/')[1])} #${p.number}</a>`).join('')}${edited ? `<button type="button" class="fact" data-act="diff-open" data-session="${esc(th.session)}" title="All changes (/diff)">${ic('file', 13)}Changes</button>` : ''}</div>`;
 }
 
 // The pictures a run of work made or read, shown whether or not the work is opened.
@@ -691,7 +738,11 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const items = th?.items ?? [];
   const first = task && th?.brief ? items.findIndex((i) => i.id === th.brief) : -1;
   if (th?.more) out.push(`<div class="older">${st.w}<span>Earlier messages</span></div>`);
+  // The edits of the turn being walked: listed under its reply, when the next message begins another.
+  let edits = [];
+  const changed = () => { const html = changedHtml(th, edits); if (html) out.push(html); edits = []; };
   items.forEach((it, idx) => {
+    if ((it.t === 'me' && !`${it.id}`.endsWith('-a')) || it.t === 'relay' || it.t === 'routine' || it.t === 'notice') changed();
     const at = Date.parse(it.at ?? '');
     if (Number.isFinite(at) && at - lastAt > 15 * 60_000) out.push(`<div class="day">${esc(dayLine(it.at))}</div>`);
     if (Number.isFinite(at)) lastAt = at;
@@ -712,12 +763,16 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       // A run of work that is all still under way is what the line below says, with its output.
       if (!open && th.working && idx === items.length - 1 && it.steps.every((s) => s.running)) return;
       const going = th.working ? it.steps.filter((s) => s.running).length : 0;
-      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}">${ic(open ? 'down' : 'right', 13)}<span>${esc(it.line || `${it.steps.length} steps`)}${going ? ` · ${going} still running` : ''}</span></button>`);
+      edits.push(...it.steps.filter((s) => s.path && s.add != null).map((s) => ({ ...s, run: it.id })));
+      const lines = it.steps.filter((s) => s.add != null);
+      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}">${ic(open ? 'down' : 'right', 13)}<span>${esc(it.line || `${it.steps.length} steps`)}${lines.length ? ` ${countHtml(sum(lines))}` : ''}${going ? ` · ${going} still running` : ''}</span></button>`);
       if (it.pics?.length && th.session) out.push(`<div class="msg pics">${picsHtml(th.session, it.pics)}</div>`);
       if (open) {
+        const sig = stepsSig(it.steps);
         const full = S.details.get(it.id);
-        if (th.session && (!full || full.length !== it.steps.length)) wantSteps(th.session, it.id);
-        out.push(`<div class="steps">${(full?.length === it.steps.length ? full : it.steps).map(stepHtml).join('')}</div>`);
+        if (th.session && full?.sig !== sig) wantSteps(th.session, it.id, sig);
+        // While it is asked for again, what is held stays, if it is of the same steps.
+        out.push(`<div class="steps">${(full?.steps.length === it.steps.length ? full.steps : it.steps).map(stepHtml).join('')}</div>`);
       }
     } else if (it.t === 'routine') {
       // A routine's run is a line, not a message of yours: what it asked opens under it.
@@ -759,6 +814,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       for (const q of it.questions) out.push(`<div class="msg" ${mark}><div class="bub"><p>${esc(q.question)}</p>${q.options.length ? `<ul>${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? `: ${esc(o.description)}` : ''}</li>`).join('')}</ul>` : ''}</div></div>`);
     }
   });
+  if (!th?.working) changed();
   for (const p of pending) out.push(mineHtml(p, { attrs: 'style="opacity:.6"', bar: false, cap: `<span class="cap">${th?.working ? 'Waiting its turn' : 'Sending'}</span>` }));
   const last = items[items.length - 1];
   // A task that waits on you isn't working, though its turn hasn't ended: its question is what shows.
@@ -1005,6 +1061,7 @@ function overlayHtml() {
   }
   if (o?.kind === 'mcp' || o?.kind === 'usage') return formsHtml(o);
   if (o?.kind === 'claude') return claudeHtml(o);
+  if (o?.kind === 'diff') return diffViewHtml(o);
   if (o?.kind === 'routines') return o.form ? routineFormHtml(o) : routinesHtml(o);
   if (o?.kind !== 'new-channel') return '';
   return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:440px" data-form="new-channel" role="dialog" aria-label="New channel"><div class="dlg-hd"><span style="flex:1">New channel</span></div>
@@ -1730,7 +1787,7 @@ function workHtml(sid, th) {
   for (const j of jobs) {
     const f = live[j.id] ?? {};
     const unseen = S.unseen.get(sid);
-    const line = row(j.id, st.w, j.name, jobLine(j, live[j.id], unseen), j.at, KINDS[j.kind] ?? 'Job');
+    const line = row(j.id, st.w, j.name, [j.kind === 'agent' ? modelName(live[j.id]?.model ?? j.model) : '', jobLine(j, live[j.id], unseen)].filter(Boolean).join(' · '), j.at, KINDS[j.kind] ?? 'Job');
     // The host that runs a session can end one of these; one running anywhere else is stopped there.
     const stoppable = S.data?.hosted?.[sid] && !S.data.hosted[sid].down && !j.fg;
     out.push(stoppable ? `<div class="work-line">${line}<button type="button" class="ib work-stop" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(j.id)}" aria-label="Stop ${esc(j.name)}" title="Stop this"><span class="sq"></span></button></div>` : line);
@@ -1894,6 +1951,7 @@ function pickSlash(box, c) {
 function openForm(box, form, arg = '') {
   const q = box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`;
   if (VIEWS.some(([v]) => v === form)) { openClaude(box === 'say' ? { channel: current()?.name } : { ref: S.route.task }, form, arg); return true; }
+  if (form === 'diff') { openDiff(box === 'say' ? current()?.chat?.session_id ?? null : taskByRef(S.route.task)?.session_id ?? null); return true; }
   if (form === 'model') { if (!canPick(box)) return false; S.mpick = { box, busy: false, error: null }; render(); return true; }
   if (form === 'mcp') {
     S.overlay = { kind: 'mcp', box, loading: true, servers: [] };
@@ -2050,7 +2108,7 @@ function drawModel(box, name) {
 
 // ---------- what only the terminal drew: /status, /permissions, /memory, /hooks, /plugin, /add-dir ----------
 const VIEWS = [['status', 'Status'], ['permissions', 'Permissions'], ['memory', 'Memory'], ['hooks', 'Hooks'], ['plugins', 'Plugins']];
-const SCREENS = { status: 'status', permissions: 'permissions', 'allowed-tools': 'permissions', memory: 'memory', hooks: 'hooks', plugin: 'plugins', 'add-dir': 'permissions' };
+const SCREENS = { diff: 'diff', status: 'status', permissions: 'permissions', 'allowed-tools': 'permissions', memory: 'memory', hooks: 'hooks', plugin: 'plugins', 'add-dir': 'permissions' };
 function screenOf(words) {
   const m = /^\/([a-z-]+)(?:\s+(.*))?$/.exec(words);
   const form = m && Object.hasOwn(SCREENS, m[1]) ? SCREENS[m[1]] : null;
@@ -2291,6 +2349,8 @@ const ACTS = {
   },
   'zoom-step': (el) => zoomStep(Number(el.dataset.d)),
   'zoom-close': (el, e) => { if (el.dataset.force != null || e.target === el || e.target.dataset?.ground != null) { const from = S.lightbox?.from; S.lightbox = null; drawLightbox(); from?.focus?.(); } },
+  'diff-open': (el) => openDiff(el.dataset.session, { runs: el.dataset.runs ? el.dataset.runs.split(',') : null, file: el.dataset.file ?? null, cwd: S.threads.get(el.dataset.session)?.cwd ?? null }),
+  'diff-tab': (el) => { if (S.overlay?.kind === 'diff') { S.overlay.tab = el.dataset.tab; render(); } },
   fold: (el) => { const id = el.dataset.id; if (S.open.has(id)) S.open.delete(id); else S.open.add(id); render(); },
   pill: (el) => say(el.dataset.text),
   archived: () => { S.archivedOpen = !S.archivedOpen; render(); },

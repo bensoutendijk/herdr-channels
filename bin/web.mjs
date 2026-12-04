@@ -24,6 +24,7 @@ import { findTranscript, readLive } from './harness/claude.mjs';
 import { liveOutputs, plainOutput, tailOf } from './live.mjs';
 
 import * as P from './prompts.mjs';
+import { counted, gitChanges } from './changes.mjs';
 import { changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
 import { commandList, modelList, refusal, serverList, slashOf, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
@@ -79,11 +80,17 @@ export function stepOf(name, input = {}) {
   switch (name) {
     case 'Bash': return { kind: 'command', verb: 'Ran', what: oneLine(input.description || input.command, 90) };
     case 'Read': return { kind: 'read', verb: 'Read', what: file(input.file_path) };
-    case 'Edit': case 'NotebookEdit': return { kind: 'edit', verb: 'Edited', what: file(input.file_path ?? input.notebook_path) };
+    case 'Edit': case 'MultiEdit': case 'NotebookEdit': return { kind: 'edit', verb: 'Edited', what: file(input.file_path ?? input.notebook_path) };
     case 'Write': return { kind: 'write', verb: 'Wrote', what: file(input.file_path) };
     case 'Grep': case 'Glob': return { kind: 'search', verb: 'Searched for', what: oneLine(input.pattern, 60) };
     case 'WebSearch': return { kind: 'search', verb: 'Searched the web for', what: oneLine(input.query, 60) };
-    case 'WebFetch': return { kind: 'read', verb: 'Read', what: oneLine(input.url, 60) };
+    case 'WebFetch': return { kind: 'fetch', verb: 'Read', what: oneLine(input.url, 60) };
+    case 'Skill': return { kind: 'tool', verb: 'Used', what: `the ${oneLine(input.skill ?? input.command, 60) || 'a'} skill` };
+    case 'ToolSearch': return { kind: 'tool', verb: 'Looked for tools', what: oneLine(input.query, 60) };
+    case 'TaskOutput': case 'BashOutput': return { kind: 'tool', verb: 'Checked on', what: 'a background task' };
+    case 'TaskStop': case 'KillShell': case 'KillBash': return { kind: 'tool', verb: 'Stopped', what: 'a background task' };
+    case 'Monitor': return { kind: 'tool', verb: 'Watched', what: oneLine(input.description || input.command, 60) };
+    case 'SendMessage': return { kind: 'tool', verb: 'Sent a message to', what: oneLine(input.to ?? input.recipient, 60) || 'another session' };
     case 'Agent': case 'Task': return { kind: 'agent', verb: 'Asked a helper to', what: oneLine(input.description, 60) };
     case 'Workflow': return { kind: 'workflow', verb: 'Ran the workflow', what: oneLine(input.name || /name:\s*['"]([^'"]+)['"]/.exec(`${input.script ?? ''}`)?.[1] || 'workflow', 60) };
     case 'AskUserQuestion': return { kind: 'ask', verb: 'Asked', what: oneLine(input.questions?.map((q) => q.question).join(' '), 90) };
@@ -92,6 +99,13 @@ export function stepOf(name, input = {}) {
     default: if (publishOf(name, input)) return { kind: 'write', verb: 'Published', what: oneLine(input.title, 60) || 'an artifact' };
       return { kind: 'tool', verb: 'Used', what: name.replace(/^mcp__/, '').replace(/__/g, ' · ') };
   }
+}
+
+// The edits a transcript records, oldest first: { run, file, hunks, add, del } (`run`: the run of work it is in).
+export async function editsIn(file) {
+  const r = threadReader({ detail: true });
+  try { await readLines(file, 0, (line) => r.line(line)); } catch { return []; }
+  return r.result().items.filter((i) => i.t === 'steps').flatMap((g) => g.steps.filter((s) => s.path && s.detail?.hunks).map((s) => ({ run: g.id, file: s.path, hunks: s.detail.hunks, add: s.add, del: s.del })));
 }
 
 // The pictures in a tool's answer (a screenshot, a chart, an image file read), of the kinds a page shows.
@@ -123,14 +137,60 @@ export function stepDetail(name, input = {}) {
     case 'Bash': return { command: cutTo(input.command, 4000) };
     case 'Read': return { file: `${input.file_path ?? ''}` };
     case 'Edit': return { file: `${input.file_path ?? ''}`, before: cutTo(input.old_string, 6000), after: cutTo(input.new_string, 6000) };
+    case 'MultiEdit': return { file: `${input.file_path ?? ''}`, edits: (Array.isArray(input.edits) ? input.edits : []).slice(0, 40).map((e) => ({ before: cutTo(e?.old_string, 3000), after: cutTo(e?.new_string, 3000) })) };
+    case 'NotebookEdit': return { file: `${input.notebook_path ?? ''}`, ...(input.edit_mode === 'delete' ? { command: `delete cell ${input.cell_id ?? ''}`.trim() } : { after: cutTo(input.new_source, 6000) }) };
     case 'Write': return { file: `${input.file_path ?? ''}`, after: cutTo(input.content, 8000) };
-    case 'Grep': case 'Glob': return { command: `${name === 'Grep' ? 'search' : 'find'} ${input.pattern ?? ''}${input.path ? ` in ${input.path}` : ''}` };
-    case 'WebFetch': return { command: `${input.url ?? ''}` };
+    case 'Grep': case 'Glob': return { command: `${name === 'Grep' ? 'search' : 'find'} ${input.pattern ?? ''}${input.path ? ` in ${input.path}` : ''}${input.glob ? ` (${input.glob})` : ''}${input.type ? ` (${input.type} files)` : ''}` };
+    case 'WebFetch': return { command: `${input.url ?? ''}${input.prompt ? `\n${cutTo(input.prompt, 1000)}` : ''}` };
     case 'WebSearch': return { command: `${input.query ?? ''}` };
     case 'Agent': case 'Task': return { command: cutTo(input.prompt, 4000) };
+    case 'Skill': return { command: `/${input.skill ?? input.command ?? ''}${input.args ? ` ${cutTo(input.args, 2000)}` : ''}` };
     default: return { command: cutTo(JSON.stringify(input, null, 1), 3000) };
   }
 }
+
+// What a tool's answer says of its step, beyond its words: the lines an edit added and took out (and, opened, the
+// numbered change itself), how much was read or found, which model a helper ran and for how long.
+const patchOf = (tr, input) => {
+  if (Array.isArray(tr.structuredPatch) && tr.structuredPatch.length) return tr.structuredPatch.filter((h) => Array.isArray(h?.lines));
+  // A new file has no patch: every line of it is new.
+  if (tr.type === 'create' && typeof tr.content === 'string') return [{ oldStart: 0, newStart: 1, lines: tr.content ? tr.content.replace(/\n$/, '').split('\n').map((l) => `+${l}`) : [] }];
+  if (Array.isArray(tr.structuredPatch)) return [];
+  // A notebook's answer carries no patch: the cell as it was written.
+  if (typeof input?.new_source === 'string' && input.edit_mode !== 'delete') return [{ oldStart: null, newStart: null, lines: input.new_source.replace(/\n$/, '').split('\n').map((l) => `+${l}`) }];
+  return null;
+};
+const some = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export function stepResult(step, name, input, tr, { detail = false } = {}) {
+  if (step.kind === 'edit' || step.kind === 'write') {
+    const patch = step.path ? patchOf(tr, input) : null;
+    if (!patch) return;
+    const { hunks, add, del, cut } = counted({ hunks: patch });
+    step.add = add;
+    step.del = del;
+    if (detail && step.detail) { const { before, after, edits, ...rest } = step.detail; step.detail = { ...rest, hunks, ...(cut ? { cut } : {}) }; }
+  } else if (name === 'Read') {
+    const f = tr.file;
+    if (Number.isFinite(f?.numLines)) step.note = f.startLine > 1 || f.numLines < f.totalLines ? `lines ${f.startLine}–${f.startLine + Math.max(0, f.numLines - 1)} of ${f.totalLines}` : some(f.numLines, 'line');
+  } else if (name === 'Grep' || name === 'Glob') {
+    if (tr.mode === 'content' && Number.isFinite(tr.numLines)) step.note = some(tr.numLines, 'line');
+    else if (tr.mode === 'count' && Number.isFinite(tr.numMatches)) step.note = some(tr.numMatches, 'match', 'matches');
+    else if (Number.isFinite(tr.numFiles)) step.note = some(tr.numFiles, 'file');
+  } else if (name === 'WebFetch') {
+    if (Number.isFinite(tr.code)) step.note = `${tr.code}${Number.isFinite(tr.bytes) ? ` · ${Math.max(1, Math.round(tr.bytes / 1024))} KB` : ''}`;
+  } else if (name === 'WebSearch') {
+    const links = (Array.isArray(tr.results) ? tr.results : []).flatMap((r) => (Array.isArray(r?.content) ? r.content : [])).filter((l) => /^https?:\/\//.test(l?.url ?? ''));
+    if (links.length) { step.note = some(links.length, 'result'); if (detail && step.detail) step.detail.links = links.slice(0, 20).map((l) => ({ title: oneLine(l.title || l.url, 120), url: l.url })); }
+  } else if (name === 'ToolSearch') {
+    if (detail && step.detail && Array.isArray(tr.matches)) step.detail.did = tr.matches.filter((m) => typeof m === 'string').slice(0, 40);
+  } else if (name === 'Agent' || name === 'Task') {
+    if (typeof tr.resolvedModel === 'string') step.model = tr.resolvedModel;
+    if (typeof tr.agentType === 'string') step.agent = tr.agentType;
+    if (Number.isFinite(tr.totalDurationMs)) step.ms = tr.totalDurationMs;
+  }
+}
+// A tool's answer as a person reads it, without the tags Claude Code wraps some in for the model.
+const answerText = (s) => clean(s).replace(/<\/?(tool_use_error|persisted-output)>/g, '').trim();
 
 // A message that reached a task from its channel carries a line saying how: "#storefront panel — words" or
 // "#storefront chat — words" (the feed's line), or "From the user via #storefront's tasks panel: words". Answers
@@ -174,18 +234,27 @@ const PR = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/g;
 
 // "Ran 2 commands, edited a file": what a run of steps was, in the words Claude Code's own page uses.
 export function stepsLine(steps) {
-  const n = (k) => steps.filter((s) => s.kind === k).length;
+  const of = (k) => steps.filter((s) => s.kind === k);
+  const n = (k) => of(k).length;
   const say = (c, one, many) => (c === 1 ? one : `${many.replace('#', c)}`);
   const parts = [];
+  // One file is named; several are counted, each once.
+  const files = (list, did) => {
+    const each = [...new Set(list.map((s) => s.what))];
+    if (each.length) parts.push(each.length === 1 ? `${did} ${each[0].split('/').pop() || 'a file'}` : `${did} ${each.length} files`);
+  };
   if (n('command')) parts.push(say(n('command'), 'ran a command', 'ran # commands'));
-  if (n('read')) parts.push(say(n('read'), 'read a file', 'read # files'));
+  files(of('read'), 'read');
+  if (n('fetch')) parts.push(say(n('fetch'), 'read a web page', 'read # web pages'));
   if (n('search')) parts.push(say(n('search'), 'searched once', 'searched # times'));
-  if (n('edit')) parts.push(say(n('edit'), 'edited a file', 'edited # files'));
-  if (n('write')) parts.push(say(n('write'), 'wrote a file', 'wrote # files'));
+  files(of('edit'), 'edited');
+  files(of('write').filter((s) => s.verb !== 'Published'), 'wrote');
+  const published = of('write').filter((s) => s.verb === 'Published').length;
+  if (published) parts.push(say(published, 'published a page', 'published # pages'));
   if (n('agent')) parts.push(say(n('agent'), 'asked a helper', 'asked # helpers'));
   if (n('ask')) parts.push('asked you');
-  const rest = steps.length - ['command', 'read', 'search', 'edit', 'write', 'agent', 'ask'].reduce((a, k) => a + n(k), 0);
-  if (rest) parts.push(say(rest, 'used a tool', 'used # tools'));
+  const rest = steps.filter((s) => !['command', 'read', 'fetch', 'search', 'edit', 'write', 'agent', 'ask'].includes(s.kind));
+  if (rest.length) parts.push(rest.length === 1 && rest[0].verb === 'Used' ? `used ${rest[0].what}` : say(rest.length, 'used a tool', 'used # tools'));
   const line = parts.join(', ');
   return line ? line[0].toUpperCase() + line.slice(1) : '';
 }
@@ -250,6 +319,8 @@ export function threadReader({ detail = false, side = false } = {}) {
     const job = jobs.get(tagOf(m[1], 'task-id')) ?? byUse.get(tagOf(m[1], 'tool-use-id'));
     const status = tagOf(m[1], 'status');
     if (job) { job.state = status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped'; job.ended = at ?? null; }
+    // A helper that reports later: how long it took is from its start to this notice.
+    if (job?.kind === 'agent') { const s = calls.get(job.use); const ms = Date.parse(at ?? '') - Date.parse(job.at ?? ''); if (s && s.ms == null && ms >= 0) s.ms = ms; }
     // The session's process was replaced since: whatever an earlier one left running went with it, noted or not.
     if (EARLIER_RUN.test(tagOf(m[1], 'summary') ?? '')) for (const j of jobs.values()) if (!at || !j.at || j.at < at) over(j, 'stopped', at);
     return true;
@@ -287,6 +358,7 @@ export function threadReader({ detail = false, side = false } = {}) {
       // A helper: one sent off to report later carries on; one waited for has just finished.
       job = byUse.get(use.id);
       rekey(job, tr.agentId ? `${tr.agentId}` : null);
+      if (typeof tr.resolvedModel === 'string') job.model = tr.resolvedModel;
       if (tr.isAsync) job.fg = false; else { job.state = b.is_error ? 'failed' : 'done'; job.ended = at; }
     }
     if (!job) return;
@@ -470,7 +542,10 @@ export function threadReader({ detail = false, side = false } = {}) {
           const group = step ? groups.get(b.tool_use_id) : null;
           if (group) for (const [n] of imagesOf(b).entries()) group.pics = [...(group.pics ?? []), { use: b.tool_use_id, n, name: step.what || 'picture' }].slice(-PICS);
           if (step?.kind === 'command') seePrs(said);
-          if (step && detail) step.detail = { ...step.detail, out: middle(plainOutput(said.trim()), OUT_MAX) };
+          if (step && detail) step.detail = { ...step.detail, out: middle(plainOutput(answerText(said)), OUT_MAX) };
+          const call = inputs.get(b.tool_use_id);
+          // A line that carries several answers has one `toolUseResult`: it can't be told whose it is.
+          if (step && call && !b.is_error && results.length === 1 && r.toolUseResult && typeof r.toolUseResult === 'object') stepResult(step, call.name, call.input ?? {}, r.toolUseResult, { detail });
         }
         continue;
       }
@@ -513,6 +588,8 @@ export function threadReader({ detail = false, side = false } = {}) {
         }
         if (TODO_TOOLS.has(b.name)) { todoUse(b); continue; }
         const step = stepOf(b.name, b.input ?? {});
+        if (step.kind === 'edit' || (step.kind === 'write' && step.verb === 'Wrote')) step.path = `${b.input?.file_path ?? b.input?.notebook_path ?? ''}`;
+        if (step.kind === 'agent') { if (typeof b.input?.subagent_type === 'string') step.agent = b.input.subagent_type; if (typeof b.input?.model === 'string') step.model = b.input.model; }
         if (detail) step.detail = stepDetail(b.name, b.input ?? {});
         calls.set(b.id, step);
         if (!side) {
@@ -622,7 +699,7 @@ function helperRead(h, full) {
       said = Object.values(input).filter((v) => typeof v === 'string').sort((a, b) => b.length - a.length)[0] ?? said;
     } catch { /* being written */ }
   }
-  return { doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1) } : {}) };
+  return { model: /"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1) } : {}) };
 }
 // The process a session runs in now, as Claude Code's own records have it: { alive, since } (when it started), or
 // null when this computer can't say (no records here at all: the session is another machine's).
@@ -655,7 +732,7 @@ export function jobsLive(file, thread, open = null) {
       const h = helpers.find((x) => x.id === job.id || x.meta.toolUseId === job.use);
       if (!h) { out[job.id] = {}; continue; }
       const f = helperFacts(h, full);
-      out[job.id] = { doing: f.doing, steps: f.steps, model: typeof h.meta.model === 'string' ? h.meta.model : null, ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said } : {}) };
+      out[job.id] = { doing: f.doing, steps: f.steps, model: f.model ?? (typeof h.meta.model === 'string' ? h.meta.model : null), ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said } : {}) };
     } else if (job.kind === 'command') {
       const ok = job.out && /\/tasks\/[\w-]+\.output$/.test(job.out);
       const tail = ok ? plainOutput(tailOf(job.out, full ? OUT_MAX : 2000)) : '';
@@ -1439,6 +1516,17 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         s.detail = { ...s.detail, did: lines.filter((l) => l !== `Used ${HANDBACK}`).slice(-60), out: f.said ?? '' };
       }
       return group ? send(res, 200, { id: group.id, steps: group.steps }) : send(res, 404, { error: 'Those steps are gone.' });
+    }
+    if (req.method === 'GET' && path === 'changes') {
+      // Every change: the edits the conversation records, and, on this computer, what git has of its folder.
+      const session = url.searchParams.get('session') ?? '';
+      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      const cv = await conv(session);
+      if (!cv.file) return send(res, 200, { session, cwd: null, edits: [], git: { why: 'Nothing has been done here yet.' } });
+      const cwd = cv.th.facts().cwd;
+      const edits = await editsIn(cv.file);
+      const git = cv.away ? { why: `The folder is on ${cv.away.machine}: only the edits made here are listed.` } : cwd && existsSync(cwd) ? await gitChanges(cwd) : { why: 'The folder it worked in is gone.' };
+      return send(res, 200, { session, cwd, edits, git });
     }
     if (req.method === 'GET' && path === 'jobs') {
       // What runs beside a conversation, as it is now; `open` asks for one of them in full.

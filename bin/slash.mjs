@@ -31,7 +31,7 @@ export const WEB = {
   model: { form: 'model' },
   mcp: { form: 'mcp' },
   usage: { form: 'usage' },
-  status: { form: 'status' }, permissions: { form: 'permissions' }, 'allowed-tools': { form: 'permissions' }, memory: { form: 'memory' }, hooks: { form: 'hooks' }, plugin: { form: 'plugins' }, 'add-dir': { form: 'permissions' },
+  diff: { form: 'diff' }, status: { form: 'status' }, permissions: { form: 'permissions' }, 'allowed-tools': { form: 'permissions' }, memory: { form: 'memory' }, hooks: { form: 'hooks' }, plugin: { form: 'plugins' }, 'add-dir': { form: 'permissions' },
   effort: { arg: true }, advisor: { arg: true }, autocompact: { arg: true }, config: { arg: true }, fast: { arg: true },
   focus: { no: TERMINAL }, color: { no: TERMINAL }, heapdump: { no: TERMINAL }, 'skill-doctor': { no: TERMINAL },
   'usage-credits': { no: 'opens a browser on the computer the session runs on' }, 'extra-usage': { no: 'opens a browser on the computer the session runs on' },
@@ -89,6 +89,7 @@ export function commandList(answer) {
   return out;
 }
 const SCREENS = [
+  ['diff', 'diff', 'See every change: in the folder, and the edits made here', ''],
   ['status', 'status', 'Claude Code’s version, the model, folder, permission mode and account', ''],
   ['permissions', 'permissions', 'See and change what it may do without asking', ''],
   ['memory', 'memory', 'Read and edit the instruction files it reads', ''],

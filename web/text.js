@@ -347,5 +347,20 @@ export function waitsOf(data, { chatPrompt, needs, refOf }) {
 }
 
 // A step still under way, in the words for it: "Ran" was done, "Running" is being done.
-const DOING = { Ran: 'Running', Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', 'Searched for': 'Searching for', 'Searched the web for': 'Searching the web for', 'Asked a helper to': 'A helper is on:', 'Ran the workflow': 'Running the workflow', Published: 'Publishing', Used: 'Using', Asked: 'Asking' };
+const DOING = { Ran: 'Running', Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', 'Searched for': 'Searching for', 'Searched the web for': 'Searching the web for', 'Asked a helper to': 'A helper is on:', 'Ran the workflow': 'Running the workflow', Published: 'Publishing', Used: 'Using', Asked: 'Asking', 'Looked for tools': 'Looking for tools', 'Checked on': 'Checking on', Stopped: 'Stopping', Watched: 'Watching', 'Sent a message to': 'Sending a message to' };
 export const doingWords = (verb) => DOING[verb] ?? verb;
+
+// A model's name as people say it: "claude-sonnet-5-5-20260101" is "Sonnet 5.5", and "opus" is "Opus".
+export function modelName(id) {
+  const s = `${id ?? ''}`.replace(/\[.*\]$/, '');
+  const m = /^(?:[a-z]+\.)?(?:anthropic\.)?claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/.exec(s);
+  const word = (w) => w.charAt(0).toUpperCase() + w.slice(1);
+  if (m) return `${word(m[1])} ${m[2]}${m[3] ? `.${m[3]}` : ''}`;
+  return /^[a-z]+$/.test(s) && s !== 'inherit' ? word(s) : s === 'inherit' ? '' : s;
+}
+// How long something took: "8s", "2m 3s", "1h 12m".
+export function took(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.max(1, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}

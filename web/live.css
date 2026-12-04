@@ -72,7 +72,6 @@ a.tl{text-decoration:underline}
 .sfile{font:12px/1.5 "JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mut);word-break:break-all}
 .scode{margin:0;background:var(--code);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:12px/1.6 "JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;color:var(--tx)}
 .scode.out{color:var(--mut)}
-.scode.diff .del{color:#f0868a}.scode.diff .add{color:var(--ok)}
 .facts{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px;border-bottom:1px solid var(--line)}
 .fact{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border:1px solid var(--line);border-radius:12px;font-size:12px;color:var(--mut);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 a.fact.pr{color:var(--acc-ink);border-color:var(--line2)}
@@ -342,3 +341,19 @@ a.fact.pr:hover{background:var(--hover)}
 .work-stop{flex:none;margin-right:6px}
 .work-stop .sq{width:9px;height:9px;border-radius:2px;background:currentColor;display:block}
 .steps .scode.out{max-height:320px}
+
+/* a change to a file (diff.js), the files a turn changed, and the Changes view */
+.pm{font-size:.92em;white-space:nowrap}.pm .add{color:var(--ok)}.pm .del{color:#f0868a}
+.dif{display:block;flex:none;background:var(--code);border:1px solid var(--line);border-radius:8px;padding:5px 0;font:12px/1.6 "JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;max-height:320px;overflow:auto;color:var(--tx)}
+.dif .dl{display:flex;min-width:0;padding:0 8px}.dif .dl.add{background:rgba(95,196,139,.13)}.dif .dl.del{background:rgba(240,134,138,.13)}
+.dif i{font-style:normal;flex:none;user-select:none;color:var(--mut)}.dif .no{width:4.2ch;text-align:right;padding-right:1ch}.dif .mk{width:2ch}
+.dif .add .mk{color:var(--ok)}.dif .del .mk{color:#f0868a}.dif .tx{white-space:pre-wrap;word-break:break-word;min-width:0}.dif .gap{color:var(--mut);user-select:none}
+.changed{display:flex;flex-direction:column;align-items:flex-start;gap:2px;max-width:100%}
+.chg{display:inline-flex;align-items:center;gap:8px;max-width:100%;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:4px 10px;color:var(--tx);font-size:12.5px}
+.chg:hover{background:var(--hover)}.chg .n,.dfile summary .n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button.fact{background:none;font-family:inherit;cursor:pointer}button.fact:hover{background:var(--hover)}
+.stepd .mut,.diff-dlg .mut{color:var(--mut);font-weight:400}.dfile summary .tag{flex:none;font-size:11px;color:var(--mut);border:1px solid var(--line);border-radius:6px;padding:0 6px}
+.dlg.diff-dlg{width:900px;max-width:calc(100vw - 32px);max-height:86vh}
+.diff-dlg .dlg-bd{overflow:auto;gap:10px;min-height:0}.diff-dlg .dif{max-height:none}
+.dtabs{display:flex;gap:6px;flex:none}.dtabs .btn.on{background:var(--sel)}
+.dfile{flex:none;display:block}.dfile summary{display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 0;font-size:13px}.dfile summary::before{content:"▸";color:var(--mut)}.dfile[open] summary::before{content:"▾"}
