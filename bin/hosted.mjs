@@ -22,6 +22,7 @@ import { checkoutOf } from './host/host.mjs';
 import { readJournal } from './host/store.mjs';
 
 export const ATTEND = { specMs: 60_000, stopMs: 30_000, moveMs: 30_000 };
+export const OLD_HOST = 'The session host is still the old version. It takes the new one once every session is idle: try again then.';
 export const isHosted = (c) => c?.chat?.runs_on === 'host';
 export const NO_HOST = 'The session host isn’t running on this computer. Installing channels again (node install.mjs) starts it.';
 
@@ -244,9 +245,12 @@ export async function renameTask({ dir, deps, channel, task, client = hostClient
 }
 
 // One message for a hosted task: the person's words, so they go at once, mid-turn too.
-export async function sendTask({ dir, deps, channel, task, text, client = hostClient(dir) }) {
+// `later`: it waits for the turn under way to end instead (a host from before queueing would send it at once, so it
+// is refused there).
+export async function sendTask({ dir, deps, channel, task, text, later = false, client = hostClient(dir) }) {
   await registerTask(client, { dir, deps, channel, task });
-  return client.send(task.session_id, { text, from: 'person' });
+  if (later && !((await client.status()).protocol >= 3)) throw new Error(OLD_HOST);
+  return client.send(task.session_id, { text, from: 'person', ...(later ? { later } : {}) });
 }
 
 // What a session the host runs asks, in the shape of a prompt hook's record (bin/prompts.mjs), or null.

@@ -14,6 +14,7 @@
 // The server answers only requests addressed to this computer (the Host and Origin headers are checked, which
 // stops another site's page from reaching it through the browser) and listens on 127.0.0.1.
 import { spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -22,19 +23,23 @@ import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
 import { findTranscript, readLive } from './harness/claude.mjs';
 import { liveOutputs, plainOutput, tailOf } from './live.mjs';
-import { BrowseError, findFiles, listDir, pictureAt, readFileAt } from './web-files.mjs';
+import { BrowseError, findFiles, fileAt, listDir, pictureAt, readFileAt } from './web-files.mjs';
+import { SEND_TOOL, sendFile, sentOf, sentPath } from './sent-files.mjs';
 
 import * as P from './prompts.mjs';
 import { counted, gitChanges } from './changes.mjs';
 import { askDetail, formContent, formFields, PLAN_MODES, ruleWords, sessionRules } from './asks.mjs';
 import { changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
+import { createLimitWaits, resetOf, WAIT } from './limit-wait.mjs';
 import { commandList, modelList, refusal, serverList, slashOf, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
 import { createCatalog } from './catalog.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
 import { hostClient } from './host/client.mjs';
-import { workingOf } from './hosted.mjs';
+import { OLD_HOST, workingOf } from './hosted.mjs';
+import { mentionList } from './web-mention.mjs';
+import { QUEUE_ACTIONS, QUEUE_PROTOCOL, queueAction, queuedView } from './web-queue.mjs';
 import { middle, startShell } from './shell.mjs';
 import { createShellRuns } from './web-shell.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
@@ -95,6 +100,7 @@ export function stepOf(name, input = {}) {
     case 'SendMessage': return { kind: 'tool', verb: 'Sent a message to', what: oneLine(input.to ?? input.recipient, 60) || 'another session' };
     case 'Agent': case 'Task': return { kind: 'agent', verb: 'Asked a helper to', what: oneLine(input.description, 60) };
     case 'Workflow': return { kind: 'workflow', verb: 'Ran the workflow', what: oneLine(input.name || /name:\s*['"]([^'"]+)['"]/.exec(`${input.script ?? ''}`)?.[1] || 'workflow', 60) };
+    case SEND_TOOL: return { kind: 'send', verb: 'Sent', what: oneLine([input.files].flat().map((f) => file(f).split('/').pop()).join(', '), 90) };
     case 'AskUserQuestion': return { kind: 'ask', verb: 'Asked', what: oneLine(input.questions?.map((q) => q.question).join(' '), 90) };
     case 'Artifact': if ((input.action ?? 'publish') === 'publish' && !input.asset) return { kind: 'write', verb: 'Published', what: file(input.file_path) || oneLine(input.title, 60) || 'an artifact' };
     // falls through
@@ -245,6 +251,7 @@ export function stepsLine(steps) {
     const each = [...new Set(list.map((s) => s.what))];
     if (each.length) parts.push(each.length === 1 ? `${did} ${each[0].split('/').pop() || 'a file'}` : `${did} ${each.length} files`);
   };
+  if (n('thought')) parts.push('thought');
   if (n('command')) parts.push(say(n('command'), 'ran a command', 'ran # commands'));
   files(of('read'), 'read');
   if (n('fetch')) parts.push(say(n('fetch'), 'read a web page', 'read # web pages'));
@@ -254,8 +261,9 @@ export function stepsLine(steps) {
   const published = of('write').filter((s) => s.verb === 'Published').length;
   if (published) parts.push(say(published, 'published a page', 'published # pages'));
   if (n('agent')) parts.push(say(n('agent'), 'asked a helper', 'asked # helpers'));
+  if (n('send')) parts.push(say(n('send'), 'sent you a file', 'sent you files # times'));
   if (n('ask')) parts.push('asked you');
-  const rest = steps.filter((s) => !['command', 'read', 'fetch', 'search', 'edit', 'write', 'agent', 'ask'].includes(s.kind));
+  const rest = steps.filter((s) => !['thought', 'command', 'read', 'fetch', 'search', 'edit', 'write', 'agent', 'send', 'ask'].includes(s.kind));
   if (rest.length) parts.push(rest.length === 1 && rest[0].verb === 'Used' ? `used ${rest[0].what}` : say(rest.length, 'used a tool', 'used # tools'));
   const line = parts.join(', ');
   return line ? line[0].toUpperCase() + line.slice(1) : '';
@@ -294,6 +302,7 @@ const FROM_CHANNELS = '[from channels, not the user]';
 const STOP_TOOLS = new Set(['TaskStop', 'KillShell', 'KillBash']);
 // What Claude Code says, on resuming, of a command its earlier process took down with it.
 const EARLIER_RUN = /previous session ended/i;
+const compactedWords = (tokens) => `Conversation compacted${Number(tokens) >= 1000 ? ` · from ${(tokens / 1000).toFixed(1)}K tokens` : ''}`;
 const tagOf = (s, n) => new RegExp(`<${n}>([\\s\\S]*?)</${n}>`).exec(s)?.[1]?.trim() ?? null;
 
 // `side` reads a helper's own transcript (every line of it is marked as a side conversation).
@@ -370,6 +379,9 @@ export function threadReader({ detail = false, side = false } = {}) {
     if (step) step.job = job.id;
   };
   const items = [];
+  // What the session handed the person: the files it sent and the pages it published, oldest first, each once.
+  const made = new Map();
+  const hand = (key, o) => { made.delete(key); made.set(key, o); if (made.size > 100) made.delete(made.keys().next().value); };
   const calls = new Map(); // tool_use id → its step, for the result that follows
   const open = new Map(); // tool_use id → a call of the session's own that hasn't answered yet
   const answered = (use) => { open.delete(use); const s = calls.get(use); if (s) delete s.running; };
@@ -379,6 +391,8 @@ export function threadReader({ detail = false, side = false } = {}) {
   let title = '';
   let working = false;
   let turnAt = null;
+  // The reply has ended (a session with no terminal records no end of a turn): the next thing said starts a new one.
+  let replied = false;
   let model = null;
   let effort = null; // the effort its last reply was made with
   let steps = null;
@@ -426,7 +440,7 @@ export function threadReader({ detail = false, side = false } = {}) {
       const cmd = ranCmd?.name ?? null;
       let words = out[2].replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').replace(/[ \t]*\((?:ctrl|shift|alt|esc)[^)\n]*\)/gi, '').replace(/\s+$/, '').replace(/^\n+/, '');
       if (words === '(no content)') words = '';
-      if (cmd === 'compact' && /^Compacted\b/.test(words)) words = 'Conversation compacted';
+      if (cmd === 'compact' && /^Compacted\b/.test(words)) words = compacted?.text ?? 'Conversation compacted';
       if (cmd === 'clear' && !words) words = 'New conversation started';
       const set = /^Set model to `?([^`\n]+?)`?(?: (?:for|and) |$)/.exec(words);
       if (set) model = set[1];
@@ -480,13 +494,14 @@ export function threadReader({ detail = false, side = false } = {}) {
     let r;
     try { r = JSON.parse(line); } catch { continue; } // a line being written
     if (r.type === 'assistant' && typeof r.effort === 'string' && (side || !r.isSidechain)) effort = r.effort;
+    if (r.type === 'user' || (r.type === 'queue-operation' && r.operation === 'enqueue')) replied = false;
     if (r.type === 'custom-title' && r.customTitle) title = r.customTitle;
     else if (r.type === 'agent-name' && r.agentName) title = r.agentName;
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
     else if (r.type === 'system' && r.subtype === 'turn_duration' && (side || !r.isSidechain)) { working = false; settle(); }
     else if (r.type === 'system' && r.subtype === 'local_command' && (side || !r.isSidechain)) ran(r.content, r.uuid || `${items.length}`, r.timestamp ?? null, r);
     else if (r.type === 'system' && r.subtype === 'away_summary' && typeof r.content === 'string' && (side || !r.isSidechain)) push({ t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: `Recap: ${oneLine(r.content, 700)}` });
-    else if (r.type === 'system' && r.subtype === 'compact_boundary' && (side || !r.isSidechain)) { census = { ids: new Set([...jobs.values()].filter((j) => j.state === 'running' && !j.fg).map((j) => j.id)), listed: false, at: r.timestamp ?? null }; compacted = { t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: 'Conversation compacted' }; push(compacted); }
+    else if (r.type === 'system' && r.subtype === 'compact_boundary' && (side || !r.isSidechain)) { census = { ids: new Set([...jobs.values()].filter((j) => j.state === 'running' && !j.fg).map((j) => j.id)), listed: false, at: r.timestamp ?? null }; compacted = { t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: compactedWords(r.compactMetadata?.preTokens) }; push(compacted); }
     else if (r.type === 'system' && r.subtype === 'informational' && r.level === 'warning' && typeof r.content === 'string' && (side || !r.isSidechain) && /^(Unknown (command|skill)|Args from unknown)/.test(r.content)) { if (/^Unknown/.test(r.content)) push({ t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: oneLine(r.content, 200) }); }
     else if (r.type === 'attachment' && r.attachment?.type === 'task_status' && (side || !r.isSidechain)) {
       const a = r.attachment;
@@ -540,6 +555,15 @@ export function threadReader({ detail = false, side = false } = {}) {
             const [a, b] = old ? [items[was - 1], items[was]] : [];
             if (a?.t === 'steps' && b?.t === 'steps') { a.steps.push(...b.steps); if (b.pics) a.pics = [...(a.pics ?? []), ...b.pics].slice(-PICS); a.line = stepsLine(a.steps); items.splice(was, 1); }
             push({ t: 'artifact', id: `${id}-p`, at, art: pub.id, url: pub.url, title: pub.title ?? old?.title ?? '', n: (old?.n ?? 0) + 1, page: pub.page, call: pub.call });
+            hand(pub.id, { t: 'page', art: pub.id, url: pub.url, title: pub.title ?? old?.title ?? '', at });
+          }
+          // Files sent to the person (bin/sent-files.mjs): cards of their own, where they were sent.
+          const call = inputs.get(b.tool_use_id);
+          const sent = call?.name === SEND_TOOL && !b.is_error && results.length === 1 ? sentOf(r.toolUseResult) : null;
+          if (sent) {
+            const files = sent.files.map(({ name, size, kind }) => ({ name, size, kind }));
+            push({ t: 'files', id: `${id}-f`, at, use: b.tool_use_id, caption: sent.caption, files });
+            for (const [n, f] of sent.files.entries()) hand(f.path, { t: 'file', use: b.tool_use_id, n, name: f.name, size: f.size, kind: f.kind, at });
           }
           const step = calls.get(b.tool_use_id);
           if (step && b.is_error) step.failed = true;
@@ -547,7 +571,6 @@ export function threadReader({ detail = false, side = false } = {}) {
           if (group) for (const [n] of imagesOf(b).entries()) group.pics = [...(group.pics ?? []), { use: b.tool_use_id, n, name: step.what || 'picture' }].slice(-PICS);
           if (step?.kind === 'command') seePrs(said);
           if (step && detail) step.detail = { ...step.detail, out: middle(plainOutput(answerText(said)), OUT_MAX) };
-          const call = inputs.get(b.tool_use_id);
           // A line that carries several answers has one `toolUseResult`: it can't be told whose it is.
           if (step && call && !b.is_error && results.length === 1 && r.toolUseResult && typeof r.toolUseResult === 'object') stepResult(step, call.name, call.input ?? {}, r.toolUseResult, { detail });
         }
@@ -573,9 +596,17 @@ export function threadReader({ detail = false, side = false } = {}) {
       continue;
     }
     working = true; // the session is speaking or working: a turn is under way until its end is recorded
+    replied = ['end_turn', 'stop_sequence'].includes(r.message?.stop_reason);
     counted();
     for (const [i, b] of (Array.isArray(content) ? content : []).entries()) {
-      if (b?.type === 'text' && b.text?.trim()) { seePrs(b.text); push({ t: 'ai', id: `${id}-${i}`, at, text: b.text.trim() }); }
+      // What it thought, where the transcript has words for it: a folded step of the work around it.
+      if (b?.type === 'thinking' && !side && b.thinking?.trim()) {
+        const step = { kind: 'thought', verb: 'Thought', what: '', ...(detail ? { detail: { out: cutTo(b.thinking.trim(), 20_000) } } : {}) };
+        if (!steps) { steps = { t: 'steps', id: `${id}-${i}`, at, steps: [], line: '' }; items.push(steps); }
+        steps.steps.push(step);
+        steps.line = stepsLine(steps.steps);
+      }
+      else if (b?.type === 'text' && b.text?.trim()) { seePrs(b.text); push({ t: 'ai', id: `${id}-${i}`, at, text: b.text.trim() }); }
       else if (b?.type === 'tool_use') {
         if (b.name === 'AskUserQuestion' && Array.isArray(b.input?.questions)) {
           push({ t: 'asked', id: `${id}-${i}`, at, questions: b.input.questions.map((q) => ({ question: q.question, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: o.label, description: o.description ?? '' })) })) });
@@ -598,7 +629,7 @@ export function threadReader({ detail = false, side = false } = {}) {
         calls.set(b.id, step);
         if (!side) {
           step.running = true;
-          open.set(b.id, { use: b.id, tool: b.name, verb: step.verb, what: step.what, at, ...(b.name === 'Bash' ? { command: cutTo(b.input?.command, 2000), ...(b.input?.run_in_background ? { background: true } : {}) } : {}) });
+          open.set(b.id, { use: b.id, tool: b.name, verb: step.verb, what: step.what, at, ...(b.name === 'Bash' ? { command: cutTo(b.input?.command, 2000) } : {}), ...(b.input?.run_in_background ? { background: true } : {}) });
         }
         if (b.name === 'Agent' || b.name === 'Task') {
           const job = { id: b.id, use: b.id, kind: 'agent', name: oneLine(b.input?.description, 80) || 'A helper', at, state: 'running', fg: true, seq: seq++ };
@@ -623,14 +654,15 @@ export function threadReader({ detail = false, side = false } = {}) {
       if (out?.has(j.id)) return { ...j, state: 'stopped', ended: census.at ?? null };
       return !working && j.fg ? { ...j, state: 'stopped' } : { ...j };
     });
-    return { title, model, effort, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
+    return { title, model, effort, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, replied, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, made: [...made.values()], items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
   };
   // When the turn under way began: the time of the line that set it going.
   const line = (text) => {
     const was = working;
+    const ended = replied;
     take([text]);
     if (!working) turnAt = null;
-    else if (!was || !turnAt) turnAt = /"timestamp":"([^"]+)"/.exec(text)?.[1] ?? turnAt;
+    else if (!was || !turnAt || (ended && !replied)) turnAt = /"timestamp":"([^"]+)"/.exec(text)?.[1] ?? turnAt;
   };
   return { line, result };
 }
@@ -682,6 +714,16 @@ function helperFacts(h, full = false) {
   helped.set(h.file, { sig, facts });
   return facts;
 }
+// How many tokens a helper has used: what its latest reply read and wrote.
+function tokensOf(text) {
+  const at = text.lastIndexOf('"usage":{');
+  if (at < 0) return null;
+  const from = text.lastIndexOf('\n', at) + 1;
+  try {
+    const u = JSON.parse(text.slice(from, text.indexOf('\n', at) >>> 0)).message?.usage ?? {};
+    return ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens'].reduce((n, k) => n + (Number(u[k]) || 0), 0) || null;
+  } catch { return null; }
+}
 function helperRead(h, full) {
   let text = '';
   try { if (statSync(h.file).size < 24_000_000) text = readFileSync(h.file, 'utf8'); } catch { /* not started */ }
@@ -703,7 +745,7 @@ function helperRead(h, full) {
       said = Object.values(input).filter((v) => typeof v === 'string').sort((a, b) => b.length - a.length)[0] ?? said;
     } catch { /* being written */ }
   }
-  return { model: /"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1) } : {}) };
+  return { model: /"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1), brief: cutTo(t.items.find((i) => i.t === 'me')?.text ?? '', 2000), tokens: tokensOf(text) } : {}) };
 }
 // The process a session runs in now, as Claude Code's own records have it: { alive, since } (when it started), or
 // null when this computer can't say (no records here at all: the session is another machine's).
@@ -736,7 +778,7 @@ export function jobsLive(file, thread, open = null) {
       const h = helpers.find((x) => x.id === job.id || x.meta.toolUseId === job.use);
       if (!h) { out[job.id] = {}; continue; }
       const f = helperFacts(h, full);
-      out[job.id] = { doing: f.doing, steps: f.steps, model: f.model ?? (typeof h.meta.model === 'string' ? h.meta.model : null), ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said } : {}) };
+      out[job.id] = { doing: f.doing, steps: f.steps, model: f.model ?? (typeof h.meta.model === 'string' ? h.meta.model : null), ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said, brief: f.brief, tokens: f.tokens } : {}) };
     } else if (job.kind === 'command') {
       const ok = job.out && /\/tasks\/[\w-]+\.output$/.test(job.out);
       const tail = ok ? plainOutput(tailOf(job.out, full ? OUT_MAX : 2000)) : '';
@@ -764,6 +806,12 @@ export function outputOf(home, { id, calls = [], taken = [], open = null }) {
   for (const j of th.jobs) if (was.has(j.id) && j.state !== 'running') jobs[j.id] = { ...jobs[j.id], state: j.state };
   return { calls: liveOutputs(id, calls, { taken }), jobs };
 }
+
+// What a page asks about a task that is answered by this same code on the task's computer (`task-web`, bin/far.mjs).
+export const FAR_WEB = {
+  GET: ['files/list', 'files/find', 'files/read', 'files/raw', 'steps', 'changes', 'commands', 'mcp', 'claude', 'context'],
+  POST: ['task-send', 'task-stop', 'task-model', 'session-set', 'job-stop', 'chat-answer', 'claude-permission', 'claude-memory', 'claude-plugin'],
+};
 
 // A request this server answers: one addressed to this computer by name, and, when a page sent it, by a page this
 // server served. Anything else is another site reaching in through the browser.
@@ -799,7 +847,7 @@ const plain = (s) => `${s}`.replace(/^-+/, '');
 // What the page may ask for, as the `channels` words it becomes. Each takes the request's JSON and answers
 // { args, input? }, or throws with words for the person.
 export const ACTIONS = {
-  'task-send': ({ ref, text }) => ({ args: ['send', need(ref, REF, 'a task'), '--by', 'user', '-'], input: words(text) }),
+  'task-send': ({ ref, text, later }) => ({ args: ['send', need(ref, REF, 'a task'), '--by', 'user', ...(later === true ? ['--later'] : []), '-'], input: words(text) }),
   'task-approve': ({ ref, decision, note }) => ({ args: ['approve', need(ref, REF, 'a task'), decision === 'allow' ? 'allow' : 'deny', ...(note ? ['--note', `${note}`.slice(0, 2000)] : [])] }),
   'task-dismiss': ({ ref }) => ({ args: ['dismiss', need(ref, REF, 'a task'), '--by', 'user'] }),
   'task-seen': ({ ref }) => ({ args: ['seen', need(ref, REF, 'a task')] }),
@@ -860,6 +908,22 @@ export function promptView(p) {
     questions: p.kind === 'question' ? p.input.questions.map(question) : [],
     ...(p.kind === 'question' || P.planOf(p) !== null ? {} : { ...askDetail(p.tool, p.input), ...(p.input?.description ? { description: `${p.input.description}` } : {}) }),
   };
+}
+
+// A session as its host tells it, for a page: how it stands, or that its host isn't there.
+export function hostedView(h) {
+  return !h ? { down: true } : {
+    mode: h.mode ?? null, model: h.model ?? null, picked: h.picked ?? null, effort: h.effort ?? null, context: h.context ?? null, limit: h.limit ?? null,
+    state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
+    notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
+  };
+}
+// The oldest request a hosted session holds, as the page draws it: the next one shows once it is answered.
+const firstAsk = (h) => { const first = h?.requests?.[0]; return first ? { ...requestView(first, h.mode), ...(h.requests.length > 1 ? { more: h.requests.length - 1 } : {}) } : null; };
+// What a task's computer says of its host, for a page served elsewhere.
+export function farHost(h) {
+  const prompt = firstAsk(h);
+  return { ...hostedView(h), ...(prompt ? { prompt } : {}) };
 }
 
 // A request the session host holds, as the page draws it: the same, with what only the host knows of it. `mode` is
@@ -925,7 +989,9 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const hostedIds = new Set(); // the chats and tasks the store says the host runs, whether or not the host answers
   const hostedChats = new Set();
   const partials = new Map(); // session id → the words being written now
+  const doing = new Map(); // session id → what its turn is doing: thinking, writing, compacting, tokens so far
   let hostUp = false;
+  let hostProtocol = null; // what the running host speaks: one from before an update can do less
   let stopWatch = null;
   let listSoon = null;
   async function hostNow() {
@@ -934,14 +1000,13 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const st = await host.status();
       hosted.clear();
       for (const h of st.sessions ?? []) hosted.set(h.id, h);
+      hostProtocol = st.protocol ?? null;
       hostUp = true;
     } catch { hosted.clear(); hostUp = false; }
   }
-  const hostedView = (h) => (!h ? { down: true } : {
-    mode: h.mode ?? null, model: h.model ?? null, picked: h.picked ?? null, effort: h.effort ?? null, context: h.context ?? null, limit: h.limit ?? null,
-    state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
-    notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
-  });
+  const messageParts = { relayOf, attachments, upload: UPLOAD };
+  // As `hostedView`, with what only this computer’s host offers the page: its queue and its suggestion.
+  const viewHere = (h) => ({ ...hostedView(h), ...(h && hostProtocol >= QUEUE_PROTOCOL ? { queued: queuedView(h, messageParts), suggestion: h.suggestion ?? null } : {}) });
   const hostChanged = (session) => {
     if (session) look(session);
     listSoon ??= setTimeout(() => { listSoon = null; if (clients.size) lookList(); }, 60);
@@ -949,8 +1014,18 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const sayPartial = (session) => {
     for (const c of clients) if (c.threads.has(session)) event(c.res, 'partial', { session, text: partials.get(session) ?? '' });
   };
+  const sayProgress = (session) => {
+    const at = doing.get(session) ?? null;
+    for (const c of clients) if (c.threads.has(session)) event(c.res, 'progress', { session, ...(at ?? { phase: null }) });
+  };
   function hostEvent(e) {
-    if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) hosted.set(h.id, h); hostUp = true; for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
+    if (e.type === 'progress') {
+      const { type, id, ...at } = e;
+      if (at.phase) doing.set(id, at); else doing.delete(id);
+      sayProgress(id);
+      return;
+    }
+    if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) hosted.set(h.id, h); hostProtocol = e.protocol ?? null; hostUp = true; for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
     if (e.type === 'partial') {
       if (e.text) { partials.set(e.id, e.text); sayPartial(e.id); return; }
       partials.delete(e.id);
@@ -961,6 +1036,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (e.type === 'session') {
       const h = e.session;
       if (h.gone) hosted.delete(h.id); else hosted.set(h.id, h);
+      if ((h.gone || !h.live || h.state === 'idle') && doing.delete(h.id)) sayProgress(h.id);
       hostChanged(h.id);
     }
   }
@@ -1098,6 +1174,17 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const threads = createThreads({ makeReader: () => threadReader() });
 
   const uploads = dir ? join(dir, 'uploads') : null;
+  // "Continue when the limit resets" (bin/limit-wait.mjs): kept here, so no page has to stay open.
+  const waits = createLimitWaits({ file: dir ? join(dir, 'limit-waits.json') : null, send: (w) => goOn(w), changed: () => lookList({ all: true }), log: (m) => log(m) });
+  async function goOn({ channel, ref }) {
+    if (channel) {
+      const r = await byHost('chat-send', channel, { channel, text: WAIT.words }, null);
+      if (r.code !== 200) throw new Error(r.body.error ?? 'The chat didn’t take it.');
+      return;
+    }
+    const s = await sessionOf({ ref });
+    if (!s.task.dismissed) await giveTask(s.ref, s.hosted ? ['--as-typed'] : [])(WAIT.words);
+  }
   const artDir = dir ? join(dir, 'artifacts') : null;
   // A conversation's items with its artifacts as the store has them: whether there is a copy to draw, and its title.
   const keptAlready = (p) => { const m = artDir ? readMeta(artDir, p.id) : null; return Boolean(m) && (m.call === p.call || (Date.parse(p.at ?? '') || 0) <= (Date.parse(m.at ?? '') || 0)); };
@@ -1274,19 +1361,31 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     }
     if (hostedIds.size) await hostNow();
     const stuck = stuckNow(data, held);
-    if (!held.length && !features && !far?.reads && !Object.keys(stuck).length && !hostedIds.size) return text;
+    if (waits.size) data.limit_waits = waits.view();
+    if (!held.length && !features && !far?.reads && !Object.keys(stuck).length && !hostedIds.size && !waits.size) return text;
     if (Object.keys(stuck).length) data.stuck = stuck;
     if (held.length) {
       const chats = new Set((data.channels ?? []).map((c) => c.chat?.session_id).filter(Boolean));
       data.chat_prompts = Object.fromEntries(held.filter((p) => chats.has(p.session_id)).map((p) => [p.session_id, promptView(p)]));
     }
     if (hostedIds.size) {
-      data.hosted = Object.fromEntries([...hostedIds].map((id) => [id, hostedView(hosted.get(id))]));
+      data.hosted = Object.fromEntries([...hostedIds].map((id) => [id, viewHere(hosted.get(id))]));
       for (const id of hostedIds) {
         // A chat's or a task's, the oldest first: the next one shows once it is answered.
         const h = hosted.get(id);
-        const first = h?.requests?.[0];
-        if (first) data.chat_prompts = { ...data.chat_prompts, [id]: { ...requestView(first, h.mode), ...(h.requests.length > 1 ? { more: h.requests.length - 1 } : {}) } };
+        const first = firstAsk(h);
+        if (first) data.chat_prompts = { ...data.chat_prompts, [id]: first };
+      }
+    }
+    // A task on another computer: what its host there said with the last of its transcript.
+    if (far?.hostOf) {
+      for (const t of (data.channels ?? []).flatMap((c) => c.tasks ?? [])) {
+        if (!t.session_id || !t.machine || t.machine === data.machine || t.dismissed) continue;
+        const there = far.hostOf(`${t.machine}/${t.session_id}`);
+        if (!there) continue;
+        const { prompt, ...view } = there;
+        data.hosted = { ...data.hosted, [t.session_id]: { ...view, where: t.machine } };
+        if (prompt) data.chat_prompts = { ...data.chat_prompts, [t.session_id]: prompt };
       }
     }
     // A store with a command of its own: what that command can do, and whether tasks on its other machines read here.
@@ -1447,9 +1546,11 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       await hostNow();
     }
     let text = words(data.text);
+    // Kept for the turn's end: a host from before queueing would send it at once.
+    if (data.later === true && !(hostProtocol >= QUEUE_PROTOCOL)) return done({ error: OLD_HOST }, 422);
     const note = moved ? { note: 'This chat runs without a terminal now.' } : {};
     const give = async (what) => {
-      await host.send(session, { uuid: randomUUID(), text: what, from: 'person' });
+      await host.send(session, { uuid: randomUUID(), text: what, from: 'person', ...(data.later === true && !command ? { later: true } : {}) });
       hostChanged(session);
       lookList();
     };
@@ -1503,6 +1604,21 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     return null;
   }
 
+  // The task on another computer a request is about, when that computer can be asked: by its session or ref.
+  const farTask = async (named) => (far?.can('task-web') && typeof named === 'string' ? awayOf(named.split('/').pop()) : null);
+  // Asks it there, and answers the page with what it said. What was changed there is read back at once.
+  async function onward(res, away, method, path, query, data) {
+    const r = await far.web(away.ref, { method, path, query, data });
+    if (method === 'POST') {
+      const session = away.ref.split('/').pop();
+      await far.sync(away.ref, { ms: 0 });
+      look(session);
+      lookList({ all: true });
+    }
+    send(res, r.code, r.body, r.type, { 'cross-origin-resource-policy': 'same-origin' });
+    return r.code;
+  }
+
   async function body(req) {
     let size = 0;
     const parts = [];
@@ -1515,6 +1631,18 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const path = url.pathname.slice('/api/'.length);
     if (req.method === 'GET' && path === 'state') return send(res, 200, await fresh());
     if (req.method === 'GET' && path === 'version') return send(res, 200, hello());
+    let farTrouble = null;
+    if (req.method === 'GET' && FAR_WEB.GET.includes(path)) {
+      const away = await farTask(url.searchParams.get('ref') ?? url.searchParams.get('session'));
+      if (away) {
+        try { return await onward(res, away, 'GET', path, Object.fromEntries(url.searchParams), null); } catch (err) {
+          log(`far ${path} of ${away.ref}: ${err.message}`);
+          // Its folded steps and its edits are in the transcript kept here too: those are still shown, below.
+          if (path !== 'steps' && path !== 'changes') return send(res, path.startsWith('files/') ? 422 : 200, { error: err.message, how: 'none', why: err.message, commands: [], models: [], servers: [] });
+          farTrouble = err.message;
+        }
+      }
+    }
     if (req.method === 'GET' && (path === 'routine-preview' || path === 'routine-runs')) {
       // For the Routines dialog: a schedule's next times, and one routine's runs, newest first.
       let args;
@@ -1546,6 +1674,28 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       res.writeHead(200, { 'content-type': picture.type, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' });
       return res.end(picture.data);
     }
+    if (req.method === 'GET' && path === 'sent') {
+      // A file the session sent the person: only one its own transcript says it sent.
+      const session = url.searchParams.get('session') ?? '';
+      const use = url.searchParams.get('use') ?? '';
+      const n = Number(url.searchParams.get('n')) || 0;
+      if (!SESSION.test(session) || !/^[\w-]{1,128}$/.test(use)) return send(res, 400, { error: 'No such file.' });
+      const cv = await conv(session);
+      let at = cv.file ? sentPath(readFileSync(cv.file, 'utf8'), use, n) : null;
+      if (!at) return send(res, 404, { error: 'This conversation didn’t send that file.' });
+      const name = basename(at);
+      // A task on another computer: the file is fetched from there, once.
+      if (cv.away) {
+        const into = join(dir, 'far', 'sent', createHash('sha1').update(`${session}\n${use}\n${n}`).digest('hex').slice(0, 16), name);
+        if (!existsSync(into)) {
+          const got = await far.fetch(cv.away.ref, at, into);
+          if (got.trouble) return send(res, 502, { error: `${cv.away.machine} didn’t answer, so the file couldn’t be fetched.` });
+        }
+        at = into;
+      }
+      if (sendFile(res, at, { name, view: url.searchParams.has('view') })) return undefined;
+      return send(res, 404, { error: cv.away ? `That file isn’t on ${cv.away.machine} any more, or is over 16 MB.` : 'That file isn’t there any more.' });
+    }
     if (req.method === 'GET' && path.startsWith('files/')) {
       // The session's folder (bin/web-files.mjs): list it, find a file in it, read one. Only on this computer.
       const session = url.searchParams.get('session') ?? '';
@@ -1560,6 +1710,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         if (what === 'list') return send(res, 200, { root: cwd, ...(await listDir(cwd, want, home)) });
         if (what === 'find') return send(res, 200, { root: cwd, ...(await findFiles(cwd, url.searchParams.get('q') ?? '')) });
         if (what === 'read') return send(res, 200, { root: cwd, ...(await readFileAt(cwd, want, home)) });
+        if (what === 'download') {
+          const f = fileAt(cwd, want, home);
+          if (sendFile(res, f.path, { name: f.name, view: url.searchParams.has('view') })) return undefined;
+        }
         if (what === 'raw') {
           const picture = pictureAt(cwd, want, home);
           res.writeHead(200, { 'content-type': picture.type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' });
@@ -1608,8 +1762,19 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (!cv.file) return send(res, 200, { session, cwd: null, edits: [], git: { why: 'Nothing has been done here yet.' } });
       const cwd = cv.th.facts().cwd;
       const edits = await editsIn(cv.file);
-      const git = cv.away ? { why: `The folder is on ${cv.away.machine}: only the edits made here are listed.` } : cwd && existsSync(cwd) ? await gitChanges(cwd) : { why: 'The folder it worked in is gone.' };
+      const git = cv.away ? { why: farTrouble ? `${farTrouble} Only the edits made in the conversation are listed.` : `The folder is on ${cv.away.machine}: only the edits made here are listed.` } : cwd && existsSync(cwd) ? await gitChanges(cwd) : { why: 'The folder it worked in is gone.' };
       return send(res, 200, { session, cwd, edits, git });
+    }
+    if (req.method === 'GET' && path === 'mention') {
+      // What "@" offers in a message box.
+      const s = await sessionOf(url.searchParams.has('ref') ? { ref: url.searchParams.get('ref') } : { channel: url.searchParams.get('channel') }).catch((err) => ({ how: 'none', why: err.message }));
+      if (s.how === 'none' || !s.cwd) return send(res, 200, { items: [], error: s.task?.machine && s.how === 'none' ? `This task runs on ${s.task.machine}, so its files can’t be listed from here. Type the path.` : s.why ?? 'There’s no folder for this conversation on this computer yet.' });
+      // Its agents are Claude Code's to say, asked the first time: the files don't wait long for them.
+      const about = await Promise.race([Promise.resolve(whatIn(s.cwd)).catch(() => null), new Promise((done) => { setTimeout(() => done(null), 1500).unref?.(); })]);
+      try { return send(res, 200, await mentionList(s.cwd, url.searchParams.get('q'), { agents: about?.agents, home })); } catch (err) {
+        if (!(err instanceof BrowseError)) log(`mention: ${err.message}`);
+        return send(res, 200, { items: [], error: err instanceof BrowseError ? err.message : 'The folder couldn’t be read.' });
+      }
     }
     if (req.method === 'GET' && path === 'jobs') {
       // What runs beside a conversation, as it is now; `open` asks for one of them in full.
@@ -1647,6 +1812,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const session = `${data.session ?? ''}`;
       const job = `${data.job ?? ''}`;
       if (!SESSION.test(session) || !/^[\w-]{1,64}$/.test(job)) return send(res, 400, { error: 'No such background job.' });
+      const there = await farTask(session);
+      if (there) return onward(res, there, 'POST', path, {}, data);
       if (!host || !hosted.has(session)) return send(res, 422, { error: 'This one can only be stopped where it runs.' });
       try { await host.stopJob(session, job); } catch (err) { return send(res, 422, { error: err.message }); }
       return send(res, 200, { ok: true });
@@ -1745,6 +1912,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       timers();
       event(res, 'hello', hello());
       for (const [session, text] of partials) if (c.threads.has(session)) event(res, 'partial', { session, text });
+      for (const [session, at] of doing) if (c.threads.has(session)) event(res, 'progress', { session, ...at });
       if (listText && c.state !== listHash) { c.state = listHash; event(res, 'state', JSON.parse(listText)); }
       // A page has just opened: the list is read now, not at the next round.
       if (!listText || Date.now() - listAt > 500) lookList();
@@ -1756,9 +1924,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const id = decodeURIComponent(path.slice('file/'.length));
       const at = uploads && UPLOAD.test(id) ? join(uploads, id) : null;
       if (!at || !existsSync(at)) return send(res, 404, { error: 'That file is gone.' });
-      const type = PICTURES[extname(id).toLowerCase()];
-      res.writeHead(200, { 'content-type': type ?? 'application/octet-stream', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', ...(type ? {} : { 'content-disposition': `attachment; filename="${id.slice(13)}"` }) });
-      return res.end(readFileSync(at));
+      if (sendFile(res, at, { name: id.slice(13), view: url.searchParams.has('view'), cache: 'private, max-age=86400' })) return undefined;
+      return send(res, 404, { error: 'That file is gone.' });
     }
     if (req.method !== 'POST') return send(res, 405, { error: 'Not something this page can do.' });
     if (path === 'upload') {
@@ -1775,6 +1942,12 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       return send(res, 200, { id, name, size, kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file' });
     }
     const data = await body(req);
+    if (QUEUE_ACTIONS.has(path)) {
+      await hostNow();
+      const r = await queueAction(path, data, { host, hosted, protocol: hostProtocol, parts: messageParts });
+      lookList({ all: true });
+      return send(res, r.code, r.body);
+    }
     // A running command: typed to, stopped, handed over again, or put away.
     if (path === 'shell-input' || path === 'shell-stop' || path === 'shell-retry' || path === 'shell-dismiss') {
       const id = `${data.id ?? ''}`;
@@ -1789,6 +1962,34 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     // Before anything else is done with it: words that would swap or end the session are answered, never typed.
     const never = path === 'chat-send' || path === 'task-send' ? refusal(data.text) : path === 'task-start' ? refusal(data.brief) : null;
     if (never) return send(res, 422, { error: never });
+    if (path === 'limit-wait') {
+      // Carry on when the usage limit is over, or take that back.
+      const ref = data.ref ? need(data.ref, REF, 'a task') : null;
+      const channel = ref ? null : need(data.channel, NAME, 'a channel');
+      const key = ref ? `task:${ref}` : `chat:${channel}`;
+      if (data.on === false) { waits.cancel(key); return send(res, 200, { ok: true }); }
+      const s = await sessionOf(ref ? { ref } : { channel });
+      await hostNow();
+      const at = resetOf({ limit: hosted.get(s.task ? s.task.session_id : s.channel.chat?.session_id)?.limit, limits: (await usageNow(true)).limits });
+      if (!at) return send(res, 422, { error: 'Claude Code didn’t say when this limit resets. /usage shows the limits.' });
+      waits.add(key, { channel, ref, at });
+      return send(res, 200, { ok: true, at });
+    }
+    // The person wrote first: nothing is sent for them later.
+    if (path === 'chat-send' && typeof data.channel === 'string') waits.cancel(`chat:${data.channel}`);
+    if (path === 'task-send' && typeof data.ref === 'string') waits.cancel(`task:${data.ref}`);
+    // For a task on another computer, these are done there: by this code, with its host and its folder.
+    if (['task-stop', 'task-model', 'session-set', 'claude-permission', 'claude-memory', 'claude-plugin'].includes(path)
+      || (path === 'task-send' && !data.files?.length && slashOf(`${data.text ?? ''}`))) {
+      const there = await farTask(data.ref);
+      if (there) return onward(res, there, 'POST', path, {}, data);
+    }
+    const asker = path === 'chat-answer' && typeof data.id === 'string' ? far?.askedBy?.(data.id) : null;
+    if (asker) {
+      // Its question was news for its channel here too: that is taken back.
+      if (await onward(res, { ref: asker }, 'POST', path, {}, data) === 200 && !features) await run(['answered', asker]).catch((err) => log(err.message));
+      return undefined;
+    }
     if (Array.isArray(data.files) && data.files.length) {
       if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
       // A task on another machine reads the file there: it is put on that machine first, under the same name.
@@ -1856,7 +2057,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         }
         const typed = `${data.text ?? ''}`.trim();
         const command = commandOf(typed);
-        const give = giveTask(s.ref, ['--as-typed']);
+        const give = giveTask(s.ref, ['--as-typed', ...(data.later === true && !command ? ['--later'] : [])]);
         // A shell command is run here, seen as it goes, and the task handed what it printed when it ends.
         if (command) {
           if (!s.cwd) return send(res, 422, { error: 'The task’s folder isn’t there, so the command wasn’t run.' });
@@ -2020,6 +2221,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
 
   const codeTimer = running && code ? setInterval(lookCode, WEB.codeMs) : null;
   codeTimer?.unref();
+  const waitTimer = setInterval(() => { if (waits.size) waits.tick(); }, WAIT.everyMs);
+  waitTimer.unref?.();
   const app = createServer(async (req, res) => {
     if (!req.url.startsWith('/api/events')) { active += 1; res.once('close', () => { active -= 1; if (moved && !active) setImmediate(lookCode); }); }
     try {
@@ -2039,8 +2242,25 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     }
   });
   app.on('listening', () => { if (warm) { timers(); warmUp(); } });
-  app.once('close', () => { closed = true; shells.close(); stopWatch?.(); clearTimeout(listSoon); clearInterval(codeTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); });
+  app.once('close', () => { closed = true; shells.close(); stopWatch?.(); clearTimeout(listSoon); clearInterval(codeTimer); clearInterval(waitTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); });
   app.lookCode = lookCode; // one look, as the timer takes (tests)
+  // One request answered without listening, for another computer's page (`worker serve`): { code, type, body }.
+  app.answer = async ({ method = 'GET', path, query = {}, data = null }) => {
+    const url = new URL(`http://127.0.0.1/api/${path}?${new URLSearchParams(query)}`);
+    const req = Object.assign(Readable.from(data ? [Buffer.from(JSON.stringify(data))] : []), { method, headers: {} });
+    const out = { code: 500, type: 'application/json', body: Buffer.alloc(0) };
+    const res = { writeHead: (code, headers) => { out.code = code; out.type = headers['content-type']; res.headersSent = true; }, end: (body) => { out.body = Buffer.from(body ?? ''); } };
+    try {
+      // The list and the host as they are now: the one kept may be from long ago.
+      listAt = 0;
+      await fresh();
+      await api(req, res, url);
+    } catch (err) {
+      log(`${method} ${path}: ${err.message}`);
+      if (!res.headersSent) send(res, 400, { error: err.message });
+    }
+    return out;
+  };
   return app;
 }
 

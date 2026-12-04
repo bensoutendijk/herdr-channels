@@ -1696,10 +1696,11 @@ export const promptFor = (dir, sessionId) => hosted.hostedPrompt(dir, sessionId)
 // `channels deliver` as soon as it can (see deliverWaiting). Only a task that can never get the channel on this Mac
 // is refused. A session in no channel is woken with the message (the harness's send: stopped, then resumed with it; a
 // copy Claude Code starts instead is reported). A task the session host runs is simply sent to.
-export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asTyped = false }) {
+export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asTyped = false, later = false }) {
   if (!text.trim()) fail('A message needs some text.');
   if (!asTyped) text = plainWords(text);
   const target = parseSessionRef(ref, await othersFor(deps, dir, ref));
+  if (later && (target.remote || target.machine === CLOUD_MACHINE)) fail('--later is for a task the session host runs here.');
   if (target.remote) return sendRemote({ dir, deps, r: target, text, wake, by, asTyped });
   if (target.machine === CLOUD_MACHINE) return sendCloud({ dir, deps, id: target.id, text, wake, by });
   const other = otherHarness(dir, ref);
@@ -1720,6 +1721,7 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asT
   // A question or permission prompt it shows, through its prompt hook: the user's words answer it, and the task goes
   // on with the same turn.
   if (asTyped && !hosted.isHostedTask(filed?.task)) fail('--as-typed is for a task the session host runs.');
+  if (later && !hosted.isHostedTask(filed?.task)) fail('--later is for a task the session host runs.');
   const open = !asTyped && f.st.state === 'waiting_on_user' ? promptFor(dir, s.session_id) : null;
   if (open) return answerPrompt({ dir, ref: `${LOCAL}/${s.session_id}`, record: open, said: text, by });
   const asked = chatAsked(by === 'user' ? 'panel' : 'send', text);
@@ -1735,7 +1737,7 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asT
   if (filed && hosted.isHostedTask(filed.task)) {
     // The host holds the message until the session takes it: nothing to queue or move here.
     const channelRow = channelOf(readStore(dir), filed.channel);
-    try { await hosted.sendTask({ dir, deps, channel: channelRow, task: filed.task, text: asTyped ? text.trim() : relayLine(via, text) }); } catch (err) { fail(`${ref0} didn't get the message: ${err.message}. Nothing was sent.`); }
+    try { await hosted.sendTask({ dir, deps, channel: channelRow, task: filed.task, text: asTyped ? text.trim() : relayLine(via, text), later }); } catch (err) { fail(`${ref0} didn't get the message: ${err.message}. Nothing was sent.`); }
     sent = { delivered_as: 'channel_event', job: null };
   } else if (filed) {
     const cant = cantReach({ deps, filed, job });
@@ -2720,13 +2722,13 @@ async function runRoutine({ dir, deps, channel, name, by = null, now = Date.now(
 
 export const CHAT_STYLE = 'Concise';
 const shq = (s) => `'${`${s}`.replace(/'/g, `'\\''`)}'`;
-// The chat's own settings, given to its session only, never the user's settings files: no agent view, no prompt
-// suggestions, Claude Code's built-in Concise output style (tasks run with Proactive), and the UserPromptSubmit hook
+// The chat's own settings, given to its session only, never the user's settings files: no agent view,
+// Claude Code's built-in Concise output style (tasks run with Proactive), and the UserPromptSubmit hook
 // that attaches the channel's waiting events to each message the user sends. The hook runs this same script with
 // this same node, so it needs nothing on PATH.
 export function chatSettings(dir, channelId) {
   const command = `CHANNELS_DIR=${shq(dir)} ${shq(process.execPath)} ${shq(fileURLToPath(import.meta.url))} pending ${shq(channelId)} --hook`;
-  return { disableAgentView: true, promptSuggestionEnabled: false, outputStyle: CHAT_STYLE, hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command, timeout: 10 }] }] } };
+  return { disableAgentView: true, outputStyle: CHAT_STYLE, hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command, timeout: 10 }] }] } };
 }
 
 // A chat the channel had on another harness (Codex chats ran in a terminal) is kept aside (`chat_was`), and the
@@ -2797,6 +2799,7 @@ export function parseArgs(args) {
     const a = args[i];
     if (a === '--json' || a === '--all' || a === '--once' || a === '--hook' || a === '--bg' || a === '--off' || a === '--on' || a === '--take' || a === '--open' || a === '--cloud' || a === '--auto' || a === '--check' || a === '--status' || a === '--empty' || a === '--none' || a === '--stop' || a === '--follow' || a === '--force') opts[a.slice(2)] = true;
     else if (a === '--as-typed') opts.asTyped = true;
+    else if (a === '--later') opts.later = true;
     else if (a === '--no-remote-control') opts.noRemoteControl = true;
     else if (a === '--dry-run') opts.dryRun = true;
     else if (VALUED.has(a) || REPEATED.has(a) || (a.includes('=') && (VALUED.has(a.split('=')[0]) || REPEATED.has(a.split('=')[0])))) {
@@ -3208,7 +3211,7 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       const text = pos.length === 2 && pos[1] === '-' ? readStdin() : pos.slice(1).join(' ');
       const wake = opts.wakeOn == null ? null : wakeOn(opts.wakeOn);
       if (opts.by != null && opts.by !== 'chat' && opts.by !== 'user') fail('--by is chat (the default: the chat sent it, and hears how the turn ends) or user (the user sent it from the panel).');
-      const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped) });
+      const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped), later: Boolean(opts.later) });
       if (opts.json) console.log(JSON.stringify(r));
       else console.log(r.delivered_as === 'copy_started' ? r.note : `${r.delivered_as === 'queued' ? 'Queued for' : 'Sent to'} ${r.machine}/${r.id}. ${r.note}`);
       return 0;
@@ -3350,10 +3353,10 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       await remote.serveWorker({ dir, deps });
       return 0;
     }
-    if (['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live', 'task-output'].includes(sub)) {
+    if (['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live', 'task-output', 'task-web'].includes(sub)) {
       // A far task's own files, for the web app (bin/far.mjs asks, one line of JSON each).
-      const usage = { transcript: 'transcript <task> [--from <byte>]', 'task-file': 'task-file <task> <path>', 'task-put': 'task-put <task> <name>   (the file on stdin)', 'task-shell': 'task-shell <task> -   (the command on stdin)', 'task-shell-live': 'task-shell-live <task> -   (one call about a running command, JSON on stdin)', 'task-output': 'task-output <task> -   (what its running work prints and does, asked as JSON on stdin)' }[sub];
-      if (pos.length !== (sub === 'transcript' ? 1 : 2) || ((sub.startsWith('task-shell') || sub === 'task-output') && pos[1] !== '-')) fail(`channels ${usage}`);
+      const usage = { transcript: 'transcript <task> [--from <byte>]', 'task-file': 'task-file <task> <path>', 'task-put': 'task-put <task> <name>   (the file on stdin)', 'task-shell': 'task-shell <task> -   (the command on stdin)', 'task-shell-live': 'task-shell-live <task> -   (one call about a running command, JSON on stdin)', 'task-output': 'task-output <task> -   (what its running work prints and does, asked as JSON on stdin)', 'task-web': 'task-web <task> -   (one request of the web app about it, as JSON on stdin)' }[sub];
+      if (pos.length !== (sub === 'transcript' ? 1 : 2) || ((sub.startsWith('task-shell') || sub === 'task-output' || sub === 'task-web') && pos[1] !== '-')) fail(`channels ${usage}`);
       const r = parseSessionRef(pos[0], await othersFor(deps, dir, pos[0]));
       if (!r.remote) fail(`channels ${sub} is for a task on another computer: this one's files are here.`);
       const stdin = () => readFileSync(0);
@@ -3364,10 +3367,10 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       else if (sub === 'task-file') [op, args] = ['file', { id, path: pos[1] }];
       else if (sub === 'task-put') [op, args] = ['put', { name: pos[1], data: stdin().toString('base64') }];
       else if (sub === 'task-shell') [op, args] = ['shell', { id, command: stdin().toString('utf8') }];
-      else if (sub === 'task-output') {
+      else if (sub === 'task-output' || sub === 'task-web') {
         let what = null;
         try { what = JSON.parse(stdin().toString('utf8')); } catch { fail(`channels ${usage}`); }
-        [op, args] = ['output', { ...what, id }];
+        [op, args] = [sub === 'task-web' ? 'web' : 'output', { ...what, id }];
       }
       else {
         let live = null;

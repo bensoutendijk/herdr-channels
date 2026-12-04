@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process';
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const BROWSE = { text: 1024 * 1024, image: 12 * 1024 * 1024, list: 2000, walk: 20_000, found: 60 };
 export const IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
@@ -42,7 +42,7 @@ const gitFiles = (root) => new Promise((done) => {
   execFile('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { maxBuffer: 16 * 1024 * 1024, timeout: 10_000 }, (err, out) => done(err ? null : out.split('\0').filter(Boolean)));
 });
 // Every file under the folder: what git knows of it, else a walk (which leaves symlinked folders alone).
-async function allFiles(root) {
+export async function allFiles(root) {
   const known = await gitFiles(root);
   if (known?.length) return known;
   const out = [];
@@ -96,6 +96,13 @@ export async function readFileAt(cwd, path, home = null) {
   const body = buf.subarray(0, n);
   if (body.subarray(0, 8000).includes(0)) return { ...base, binary: true };
   return { ...base, text: body.toString('utf8'), cut: st.size > n };
+}
+
+// A file to hand over whole (a download): its real path, only when it is inside, and its name.
+export function fileAt(cwd, path, home = null) {
+  const at = inside(cwd, path, home) ?? refuse('That file isn’t there.');
+  if (!statSync(at.real).isFile()) refuse('That isn’t a file that can be downloaded.');
+  return { path: at.real, name: basename(at.real) };
 }
 
 // A picture's own bytes. Only pictures are ever sent as themselves: anything else (a page, an SVG) could run as part

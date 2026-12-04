@@ -3,6 +3,7 @@
 // kept.
 import { spawn } from 'node:child_process';
 import { startedAt } from './procs.mjs';
+import { createProgress } from './progress.mjs';
 
 const TAIL = 4000;
 
@@ -18,7 +19,7 @@ export async function loadSdk() {
 export const kindOf = (tool, input) => (tool === 'AskUserQuestion' && Array.isArray(input?.questions) ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'permission');
 
 // `options`: the SDK's options without the callbacks. `on`: { init, state, lifecycle, partial, background, info,
-// request, requestGone, result, exit, mode, limit }, each optional.
+// request, requestGone, result, exit, mode, limit, suggestion, progress }, each optional.
 const denied = (message) => ({ behavior: 'deny', message });
 
 export function createRunner({ query, options, on = {}, autoAllow = () => false }) {
@@ -29,6 +30,7 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
   let childStarted = null;
   let errTail = '';
   let partial = '';
+  const progress = createProgress();
   const requests = new Map(); // id → { record, done(result) }
   const call = (name, ...args) => { try { on[name]?.(...args); } catch { /* the host's own trouble never stops the stream */ } };
 
@@ -58,6 +60,10 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
     options: {
       ...options,
       includePartialMessages: true,
+      // The next message it guesses the person will write (none where their settings turn suggestions off).
+      promptSuggestions: true,
+      // Thinking comes with a summary of its words, so it can be shown as it happens and kept in the transcript.
+      extraArgs: { 'thinking-display': 'summarized', ...options.extraArgs },
       stderr: (d) => { errTail = `${errTail}${d}`.slice(-TAIL); },
       // The pid is kept so that a later host can find this process, should this one die.
       spawnClaudeCodeProcess: ({ command, args, cwd, env, signal }) => {
@@ -83,6 +89,8 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
   });
 
   const take = (m) => {
+    const at = progress.take(m);
+    if (at) call('progress', at);
     if (m.type === 'stream_event') {
       // Only the session's own words as they are written: a helper's are shown when it reports.
       if (m.parent_tool_use_id) return;
@@ -94,6 +102,7 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
     }
     // Written to the transcript now: what was streamed of it is not shown twice.
     if (m.type === 'assistant' && !m.parent_tool_use_id && partial) { partial = ''; call('partial', ''); return undefined; }
+    if (m.type === 'prompt_suggestion') return call('suggestion', `${m.suggestion ?? ''}`.trim().slice(0, 500) || null);
     if (m.type === 'rate_limit_event') return call('limit', m.rate_limit_info);
     if (m.type === 'command_lifecycle') return call('lifecycle', m.command_uuid, m.state);
     if (m.type === 'result') { partial = ''; call('partial', ''); return call('result', { ok: m.subtype === 'success' && !m.is_error, text: typeof m.result === 'string' ? m.result : null }); }
@@ -118,6 +127,7 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
     ended,
     get pid() { return child?.pid ?? null; },
     get partial() { return partial; },
+    get progress() { return progress.now; },
     requests: () => [...requests.values()].map((r) => r.record),
     // `from` says how the message is labelled: the person's own words, or not.
     push({ uuid, text, from }) {
@@ -132,6 +142,8 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
       return true;
     },
     interrupt: () => q.interrupt(),
+    cancel: (uuid) => q.cancelAsyncMessage(uuid),
+    background: (use) => q.backgroundTasks(use),
     setModel: (model) => q.setModel(model),
     setPermissionMode: (mode) => q.setPermissionMode(mode),
     // `null` goes back to the model's own default.

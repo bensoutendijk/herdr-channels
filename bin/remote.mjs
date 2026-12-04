@@ -14,6 +14,8 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import * as C from './channels.mjs';
 import * as hosted from './hosted.mjs';
 import { hostClient } from './host/client.mjs';
@@ -216,6 +218,19 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
   const ref = (a) => `${C.LOCAL}/${a.id}`;
   const seen = (a) => { if (a.channel && a.task) mirrorTask(dir, a.channel, a.task); };
   const settle = async () => { try { await upkeep({ dir, deps, client, tried, log }); } catch { /* the next look */ } };
+  // The web app's own code over this computer's mirror, never listening: what the caller's page asks about a task
+  // here is answered as a page served here would be.
+  let app = null;
+  const appHere = () => app ??= (async () => {
+    const [{ createApp }, { askClaude }] = await Promise.all([import('./web.mjs'), import('./slash.mjs')]);
+    const self = process.env.CHANNELS_BIN ? [process.env.CHANNELS_BIN] : [process.execPath, fileURLToPath(new URL('./channels.mjs', import.meta.url))];
+    const env = { ...process.env, CHANNELS_DIR: dir, CHANNELS_PROJECTS: deps.projects };
+    return createApp({
+      dir, home: deps.home, host: client, log,
+      run: (args, o = {}) => deps.run(self[0], [...self.slice(1), ...args], { ...o, env }),
+      ask: (cwd, wants) => askClaude(deps.claude, cwd, wants, { env: C.cleanEnv(process.env) }),
+    });
+  })();
   return {
     hello: async () => ({ machine: C.LOCAL, ops: 1 }),
     states: async ({ tasks }) => states({ dir, deps, tasks, log, client, tried }),
@@ -241,7 +256,30 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
       const out = F.transcript(deps.home, a);
       const t = mirrored(dir, a.id);
       if (!t || !hosted.isHostedTask(t)) return out;
-      try { return { ...out, working: hosted.workingOf((await client.status()).sessions?.find((h) => h.id === a.id)) }; } catch { return out; } // no host: the transcript alone
+      const { farHost } = await import('./web.mjs');
+      let h = null;
+      try { h = (await client.status()).sessions?.find((x) => x.id === a.id) ?? null; } catch { return { ...out, host: farHost(null) }; } // no host: the transcript alone
+      return { ...out, working: hosted.workingOf(h), host: farHost(h) };
+    },
+    // One of the app's requests about a task here: { code, type, gz }.
+    web: async (a) => {
+      seen(a);
+      const { FAR_WEB } = await import('./web.mjs');
+      const method = a.method === 'POST' ? 'POST' : 'GET';
+      const path = `${a.path ?? ''}`;
+      if (!FAR_WEB[method].includes(path)) throw new C.UsageError('This computer’s channels is too old to web.');
+      const reply = (code, type, body) => {
+        const gz = gzipSync(body).toString('base64');
+        return gz.length > F.FILES.answer ? reply(422, 'application/json', Buffer.from(JSON.stringify({ error: 'That is too big to show from another computer.' }))) : { code, type, gz };
+      };
+      // Whatever the caller names, only this task is spoken of.
+      const only = (o) => ({ ...(o ?? {}), ...(o?.ref === undefined ? {} : { ref: ref(a) }), ...(o?.session === undefined ? {} : { session: a.id }) });
+      if (path === 'chat-answer') {
+        const held = (await client.status()).sessions?.find((h) => h.id === a.id)?.requests ?? [];
+        if (!held.some((r) => r.id === a.data?.id)) return reply(409, 'application/json', Buffer.from(JSON.stringify({ error: 'That was already answered.' })));
+      }
+      const r = await (await appHere()).answer({ method, path, query: only(a.query), data: method === 'POST' ? only(a.data) : null });
+      return reply(r.code, r.type, r.body);
     },
     file: async (a) => F.file(deps.home, a),
     // What a task's commands, helpers and workflows are doing now: read where their files are.
