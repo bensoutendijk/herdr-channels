@@ -295,6 +295,7 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 // and `working`: whether a turn is under way (something was said to it after its last turn ended).
 // The tools a session keeps its own list of things to do with: the list is drawn as a list, never as steps.
 const TODO_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
+const LEFT_RUNNING = /^Command running in background with ID: ([\w-]+)\. Output is being written to: (\S+?\.output)\./;
 const NOTE = /<task-notification>([\s\S]*?)<\/task-notification>/;
 const TASK_NOTICE = /^\[task notice\] ([\s\S]+)$/;
 // A routine's run as it reaches the chat (bin/routines.mjs routineText): its name, why now, and the prompt fenced in.
@@ -348,6 +349,9 @@ export function threadReader({ detail = false, side = false } = {}) {
     if (!m) return false;
     const job = jobs.get(tagOf(m[1], 'task-id')) ?? byUse.get(tagOf(m[1], 'tool-use-id'));
     const status = tagOf(m[1], 'status');
+    // A helper that stopped to wait on a command of its own is said to be "completed", and is not: the same helper
+    // is noted again when it really ends.
+    if (job?.kind === 'agent' && /with background work of its own still running/.test(tagOf(m[1], 'note') ?? '')) return true;
     if (job) { job.state = status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped'; job.ended = at ?? null; }
     // A helper that reports later: how long it took is from its start to this notice.
     if (job?.kind === 'agent') { const s = calls.get(job.use); const ms = Date.parse(at ?? '') - Date.parse(job.at ?? ''); if (s && s.ms == null && ms >= 0) s.ms = ms; }
@@ -381,6 +385,11 @@ export function threadReader({ detail = false, side = false } = {}) {
     // Stopped by the session itself: Claude Code writes no notice for that, only the tool's answer.
     if (STOP_TOOLS.has(use.name)) { if (!b.is_error) over(jobs.get(`${use.input?.task_id ?? use.input?.shell_id ?? use.input?.bash_id ?? tr.task_id ?? ''}`), 'stopped', at); return; }
     if (creates.has(use.id)) { if (tr.task?.id != null) todos.set(`${tr.task.id}`, { id: `${tr.task.id}`, ...creates.get(use.id), state: 'pending' }); creates.delete(use.id); return; }
+    // A helper's own transcript keeps only what a call answered in words: the command it left running is named there.
+    if (use.name === 'Bash' && !tr.backgroundTaskId && use.input?.run_in_background && !b.is_error) {
+      const m = LEFT_RUNNING.exec(textOf(b.content) || (typeof b.content === 'string' ? b.content : ''));
+      if (m) tr = { ...tr, backgroundTaskId: m[1], backgroundOutputPath: m[2] };
+    }
     let job = null;
     if (use.name === 'Bash' && tr.backgroundTaskId) job = { id: `${tr.backgroundTaskId}`, use: use.id, kind: 'command', name: oneLine(use.input?.description || use.input?.command, 80), command: cutTo(use.input?.command, 600), out: typeof tr.backgroundOutputPath === 'string' ? tr.backgroundOutputPath : null, at, state: 'running' };
     else if (use.name === 'Workflow' && tr.taskId) job = { id: `${tr.taskId}`, use: use.id, kind: 'workflow', run: typeof tr.runId === 'string' ? tr.runId : null, name: oneLine(tr.workflowName || 'workflow', 80), summary: oneLine(tr.summary, 200), at, state: 'running' };

@@ -589,3 +589,4 @@ button.live:hover{background:var(--hover);color:var(--tx)}
 .chapter{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:12.5px;font-weight:600;margin-top:8px}
 .pins-at{position:sticky;top:6px;z-index:3;align-self:flex-start;height:0;overflow:visible}
 .pins-at .btn{display:inline-flex;align-items:center;gap:6px;font-size:12px;background:var(--card)}
+.side-form textarea:focus-visible{outline:0;box-shadow:none}

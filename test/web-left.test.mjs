@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { foundIn, jobsLive } from '../bin/web.mjs';
+import { foundIn, jobsLive, parseThread } from '../bin/web.mjs';
 import { pageCommand } from '../web/commands.js';
 import { diffHtml } from '../web/diff.js';
 import { highlightLines } from '../web/highlight.js';
@@ -100,7 +100,7 @@ test('a helper waiting on its own background command is still working, with the 
   writeFileSync(own, [
     r({ type: 'user', message: { content: 'go' } }),
     r({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'sleep 99', description: 'wait', run_in_background: true } }] } }),
-    r({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'b1', content: 'running' }] }, toolUseResult: { backgroundTaskId: 'bg9' } }),
+    r({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'b1', content: 'Command running in background with ID: bg9. Output is being written to: /tmp/x/bg9.output. You will be notified when it completes.' }] } }),
     r({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Waiting for it.' }] } }),
   ].join(''));
   const th = { jobs: [{ id: 'h1', use: 't1', kind: 'agent', name: 'helper', at, state: 'running' }], working: true };
@@ -112,4 +112,17 @@ test('a helper waiting on its own background command is still working, with the 
   const after = jobsLive(file, th).h1;
   assert.equal(after.state, 'done');
   assert.equal(after.subs, undefined);
+});
+
+test('a helper said to be completed while its own command runs is not over', () => {
+  const r = (o) => JSON.stringify({ timestamp: new Date().toISOString(), uuid: `u${Math.random()}`, ...o });
+  const note = (extra) => r({ type: 'user', origin: { kind: 'task-notification' }, message: { content: `<task-notification>\n<task-id>h1</task-id>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>\n${extra}\n</task-notification>` } });
+  const lines = [
+    r({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Agent', input: { description: 'helper', run_in_background: true } }] } }),
+    r({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'launched' }] }, toolUseResult: { isAsync: true, agentId: 'h1' } }),
+    note('<note>This agent stopped with background work of its own still running. It may resume.</note>'),
+  ];
+  const state = (more = []) => parseThread([...lines, ...more].join('\n')).jobs[0].state;
+  assert.equal(state(), 'running');
+  assert.equal(state([note('<note>Done.</note>')]), 'done');
 });
