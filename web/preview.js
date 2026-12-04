@@ -11,6 +11,12 @@ export const sizeOf = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1024 * 
 export const isRich = (name) => ['md', 'markdown', 'csv', 'tsv'].includes(extOf(name));
 export const sentUrl = (session, use, n) => `/api/sent?session=${encodeURIComponent(session)}&use=${encodeURIComponent(use)}&n=${n}`;
 
+// The file sent to you that a path named in a reply means: the one at that path, else (a bare name) the latest so named.
+export function sentFor(made, path) {
+  const sent = (made ?? []).filter((m) => m.t === 'file').reverse();
+  return sent.find((m) => m.path === path) ?? (`${path}`.includes('/') ? null : sent.find((m) => m.name === path)) ?? null;
+}
+
 // Comma (or tab) separated text as rows of cells, quotes and all.
 export function parseTable(text, sep = ',') {
   const rows = [];

@@ -74,7 +74,8 @@ export function fileRef(text) {
   const m = WHOLE_FILE.exec(`${text ?? ''}`);
   return m ? { path: m[1], line: Number(m[2] ?? m[3]) || null } : null;
 }
-const fileLink = ({ path, line }, label) => `<button type="button" class="tl path" data-act="open-file" data-path="${path}"${line ? ` data-line="${line}"` : ''} title="Open ${path}">${label}</button>`;
+// A link, not a button: a button can't break across lines, which put a long path on a line of its own.
+const fileLink = ({ path, line }, label) => `<a href="#" class="tl path" data-act="open-file" data-path="${path}"${line ? ` data-line="${line}"` : ''} title="Open ${path}">${label}</a>`;
 // In running words, only what can't be a name like "Node.js": it has a folder in it, or a line, and isn't a site.
 const inWords = (path, line) => (line != null || path.includes('/')) && !/^[\w-]+(\.[\w-]+)*\.(com|org|net|io|dev|ai|app)\//i.test(path);
 

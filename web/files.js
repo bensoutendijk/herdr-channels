@@ -60,7 +60,7 @@ export function fileHtml(o) {
 
 export const dialogHtml = () => `<div class="scrim" data-act="close-overlay"><div class="dlg fv" role="dialog" aria-modal="true" aria-label="Files"><div class="dlg-hd"><span>Files</span><small class="fv-root" id="fv-root"></small><span class="sp"></span><button type="button" class="ib" data-act="close-overlay" data-force aria-label="Close">${ic('x', 16)}</button></div><div class="fv-bd"><div class="fv-side"><input id="fv-q" class="in" placeholder="Find a file" aria-label="Find a file" autocomplete="off" spellcheck="false"><div class="fv-list" id="fv-list"></div></div><div class="fv-main" id="fv-main"></div></div></div></div>`;
 
-export function createFiles({ S, render, copy }) {
+export function createFiles({ S, render, copy, instead = () => false }) {
   const ask = async (o, what, params) => {
     const q = new URLSearchParams({ session: o.session, ...params });
     try {
@@ -102,6 +102,8 @@ export function createFiles({ S, render, copy }) {
     draw();
     const d = await ask(o, 'read', { path });
     if (!shown(o) || o.reading !== n) return;
+    // Not in the folder, yet a file the session sent you has that path or name: that is the one meant.
+    if (d.error && instead(o.session, path)) return;
     if (d.folder) { o.file = null; if (d.path) { const parts = d.path.split('/'); for (let i = 1; i <= parts.length; i++) { const dir = parts.slice(0, i).join('/'); o.openDirs.add(dir); loadDir(o, dir); } } } else o.file = d.error ? { error: d.error } : d.choose ? { choose: d.choose, asked: path } : d;
     o.jump = true;
     draw();

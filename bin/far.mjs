@@ -29,7 +29,9 @@
 //                One of the app's own requests about the task, answered by the app's code on the task's machine: the
 //                JSON on stdin is { method, path, query, data }, bin/web.mjs `FAR_WEB` names the paths. So stopping
 //                it, answering what it asks, its commands, settings, files and changes are what they are here. With
-//                `task-web`, a `transcript` answer also has `host`: how the session host there says it stands.
+//                `task-web`, a `transcript` answer also has `host`: how the session host there says it stands. The
+//                path `turn` asks for the reply being written there and what the turn is doing (bin/live.mjs
+//                `turnNow`), while a page shows a task that is working: a long poll, with nothing kept between calls.
 //
 // A transcript is mirrored: kept as a file in the store's `far` folder and brought up to date by its new bytes
 // only, so everything that reads a transcript on this computer reads the mirror the same way. This module names no
@@ -40,7 +42,7 @@ import { basename, dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { StringDecoder } from 'node:string_decoder';
 
-export const FAR = { syncMs: 1500, restMs: 20_000, rounds: 400, putMax: 2 * 1024 * 1024, fileMax: 16 * 1024 * 1024, waitMs: 10_000, retryMs: 2000, retries: 8 };
+export const FAR = { turnMs: 700, oldMs: 10 * 60_000, syncMs: 1500, restMs: 20_000, rounds: 400, putMax: 2 * 1024 * 1024, fileMax: 16 * 1024 * 1024, waitMs: 10_000, retryMs: 2000, retries: 8 };
 export const FAR_FEATURES = ['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live', 'task-output', 'task-web'];
 // What the task's computer said of its host stands this long: after that it may have been answered or ended there.
 const HOST_MS = 30_000;
@@ -105,6 +107,15 @@ export function createFar({ dir, run, features = [], log = () => {}, now = Date.
       }
       return { code: d.code, type: `${d.type}`, body: unzip(d.gz) };
     },
+    // The reply being written there and what the turn is doing, once it differs from `had`: as `turnNow` answers.
+    async turn(ref, { had = '', wait = FAR.waitMs } = {}) {
+      const r = await this.web(ref, { method: 'GET', path: 'turn', query: { had, wait }, data: null });
+      const d = r.code === 200 ? lastJson(`${r.body}`) : null;
+      if (!d) throw new Error('no answer');
+      return d;
+    },
+    // A pass that starts after this is asked, not one already under way: what was just written there is in it.
+    caughtUp(ref) { return Promise.resolve(of(ref).busy).then(() => this.sync(ref, { ms: 0 })); },
     have: (ref) => { const f = fileOf(ref); return f && existsSync(f) ? f : null; },
     troubleOf: (ref) => state.get(ref)?.trouble ?? null,
     // Brings a task's mirror up to date: at most once every `ms`, and one pass at a time. Never throws: what went

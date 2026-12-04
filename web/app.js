@@ -12,7 +12,7 @@
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { byFile, countHtml, diffHtml, hunksOf } from './diff.js';
-import { commandsDialog, exportName, jobsDialog, pageCommand, replyAt, transcriptMarkdown } from './commands.js';
+import { commandRank, commandsDialog, exportName, jobsDialog, pageCommand, replyAt, transcriptMarkdown } from './commands.js';
 import * as C from './controls.js';
 import { channelKey, finished, hitRows, markOf, neighbour, pinnedFirst, taskKey } from './finding.js';
 import * as NT from './newtask.js';
@@ -20,8 +20,9 @@ import { createFiles, dialogHtml, rawSrc } from './files.js';
 import { createFind } from './find.js';
 import { copyReport, sessionHtml, statusHtml, statusSections } from './info.js';
 import { createPins, createReader } from './marks.js';
+import { markedName, openMarkup } from './markup.js';
 import { createSide } from './side.js';
-import { createPreview, fileCard, outputsHtml, previewHtml, sentHtml } from './preview.js';
+import { createPreview, fileCard, outputsHtml, previewHtml, sentFor, sentHtml, sentUrl } from './preview.js';
 import { mentionAt, mentionHtml, mentionPut } from './mention.js';
 import { canQueue, laterOf, queueHint, queueHtml, suggestionOf, unreadCap, unreadOf } from './queue.js';
 import { drawPush, loadPush, pushActs, pushOn, startPush } from './push.js';
@@ -30,7 +31,7 @@ import { ic, st } from './icons.js';
 import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
 import { jobsOf, workHtml as stripHtml } from './work.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
-import { answerOf, answersOf, askHtml, askState, formValues } from './ask.js';
+import { answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
 import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -117,6 +118,8 @@ const HERE = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 // One on another computer counts once that computer has said how its host holds it.
 const farHosted = (t) => (t?.session_id && S.data?.machine && t.machine !== S.data.machine ? S.data.hosted?.[t.session_id] ?? null : null);
 const hostedHere = (t) => t?.runs_on === 'host' && (!S.data?.machine || t.machine === S.data.machine || Boolean(farHosted(t) && !farHosted(t).old));
+// For a task on another computer, its host there says whether it is working, sooner than the list does.
+const taskBusy = (t) => { const h = farHosted(t); return h && !h.old && !h.down ? Boolean(h.working) : t?.standing === 'working'; };
 const where = () => (HERE ? 'this computer' : S.data?.machine || 'the server');
 const liveTasks = (c) => (c?.tasks ?? []).filter((t) => !t.dismissed && !t.superseded_by);
 const needs = (t) => t.standing === 'needs';
@@ -189,11 +192,35 @@ async function post(path, data, { quiet = false } = {}) {
     return null;
   }
 }
-function trouble(text) {
+// A line over the chat's message box, or (`pan`) over the task's.
+function trouble(text, { pan = false } = {}) {
   S.trouble = text;
+  S.troublePan = pan;
   render();
   clearTimeout(trouble.timer);
   trouble.timer = setTimeout(() => { S.trouble = null; render(); }, 9000);
+}
+// A file of a task on another computer is brought whole before it is saved, so that when it can't be (too big, an
+// older channels there) the page says why, where it was asked for, instead of the browser reporting a failed download.
+function saveFar(link) {
+  const href = link.getAttribute('href') ?? '';
+  const sid = /^\/api\/(?:files\/download|sent)\?session=([^&]+)/.exec(href)?.[1];
+  if (!sid || !S.threads.get(decodeURIComponent(sid))?.away) return false;
+  const name = link.getAttribute('download');
+  const dialog = link.closest('.dlg, .lbx');
+  const pan = Boolean(link.closest('#pan'));
+  fetch(href).then(async (r) => {
+    if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? 'That file couldn’t be downloaded.');
+    const url = URL.createObjectURL(await r.blob());
+    Object.assign(document.createElement('a'), { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }).catch((err) => {
+    const why = err instanceof TypeError ? `Channels on ${where()} didn’t answer, so nothing was downloaded.` : err.message;
+    if (!dialog?.isConnected) { trouble(why, { pan }); return; }
+    dialog.querySelector(':scope > .trouble')?.remove();
+    dialog.firstElementChild.after(Object.assign(document.createElement('div'), { className: 'trouble', role: 'alert', textContent: why }));
+  });
+  return true;
 }
 const sessionsWanted = () => {
   const out = [];
@@ -1288,7 +1315,7 @@ function render() {
   shellCards($('#shells'), c ? `chat:${c.name}` : null, c?.chat?.session_id);
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
-  put('above', `${S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${warnHtml('say')}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}${queueHtml({ sid: c.chat?.session_id, box: 'say', info: S.data?.hosted?.[c.chat?.session_id] })}` : ''}`);
+  put('above', `${S.trouble && !S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${warnHtml('say')}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}${queueHtml({ sid: c.chat?.session_id, box: 'say', info: S.data?.hosted?.[c.chat?.session_id] })}` : ''}`);
   const box = $('#cmp');
   box.hidden = !c || Boolean(c.archived_at);
   if (c) {
@@ -1335,7 +1362,7 @@ function render() {
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
     shellCards($('#tshells'), inTask && t ? `task:${refOf(t)}` : null, t?.session_id);
-    put('pan-dock', inTask && t ? `${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
+    put('pan-dock', inTask && t ? `${S.trouble && S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     // After a reload, a task that was being read further back opens where it was.
@@ -1347,10 +1374,9 @@ function render() {
     S.panKey = S.route.task;
     $('#pan-cmp').hidden = !t || !readable(t);
     if (t) drawControls('tsay');
-    // For one on another computer, its host there says whether it is working, sooner than the list does.
-    $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && (farHosted(t) ? farHosted(t).working : t.standing === 'working'));
-    $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && t.standing === 'working'));
-    if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : taskAsk(t)?.kind === 'permission' || taskAsk(t)?.plan ? 'Or say what to do instead' : needs(t) ? 'Or answer in your own words' : boxWords('tsay', t.standing === 'working') ?? 'Message this task';
+    $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && taskBusy(t));
+    $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && taskBusy(t)));
+    if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : taskAsk(t)?.kind === 'permission' || taskAsk(t)?.plan ? 'Or say what to do instead' : needs(t) ? 'Or answer in your own words' : boxWords('tsay', taskBusy(t)) ?? 'Message this task';
   }
   for (const box of ['say', 'tsay', ...(S.nt ? ['nsay'] : [])]) {
     put(`${box}-top`, topHtml(box));
@@ -1492,7 +1518,8 @@ async function say(text, files = [], { later = false } = {}) {
   };
   const held = chatPrompt(c);
   // A tool server's request is answered by its own buttons: words typed meanwhile are a message like any other.
-  if (held && held.kind !== 'elicitation' && !isCommand(words)) { if (!(await post('chat-answer', held.kind === 'question' ? { id: held.id, said: words } : { id: held.id, decision: 'deny', said: words }))) back(); return; }
+  // One held for the turn's end (⌘↵) is no answer to what is being asked.
+  if (!later && answersAsk(held, words)) { if (!(await post('chat-answer', saidAnswer(held, words)))) back(); return; }
   const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
   // One left for the turn's end is shown in the queue above the box, not in the conversation.
   if (!later) S.pending.set(c.id, [...(S.pending.get(c.id) ?? []), mine]);
@@ -1511,6 +1538,12 @@ async function tell(ref, text, files = [], { later = false } = {}) {
   const words = text.trim();
   if (!ref || (!words && !files.length)) return;
   S.picks.delete(ref);
+  // What a task asks on this page is answered by the words, as the chat's own question is.
+  const asking = later || files.length ? null : taskAsk(taskByRef(ref));
+  if (answersAsk(asking, words)) {
+    if (!(await post('chat-answer', saidAnswer(asking, words)))) { const ta = $('#tsay'); if (S.route.task === ref && !ta.value) { ta.value = words; grow(ta); } }
+    return;
+  }
   // It shows at once, as sent, and settles when the task's conversation has it.
   const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
   if (!later) S.pending.set(ref, [...(S.pending.get(ref) ?? []), mine]);
@@ -1604,7 +1637,7 @@ function submit(box, { later = false } = {}) {
   if (S.voice?.box === box) S.voice.stop();
   const key = keyOf(box);
   if (!key) return;
-  const answering = box === 'say' && chatPrompt(current()); // an answer to the chat's own question is words alone
+  const answering = !later && box === 'say' && chatPrompt(current()); // an answer to the chat's own question is words alone
   const list = answering ? [] : S.atts.get(key) ?? [];
   if (list.some((a) => a.busy)) { note(box, 'A file is still on its way. Send when it has arrived.'); return; }
   const files = list.filter((a) => a.id).map((a) => ({ id: a.id, name: a.name, kind: a.kind, url: a.url }));
@@ -1791,6 +1824,7 @@ function msgItems(msg, target) {
     write && plain && { icon: 'reply', label: 'Reply to this message', run: () => replyTo(box, who, plain) },
     plain && { icon: 'copy', label: 'Copy message', run: () => copy(plain) },
     it && th.session && { icon: 'pin', label: pins.get(th.session, id) ? 'Unpin' : 'Pin as a chapter', run: () => pinMessage(th.session, msg) },
+    plain && { icon: 'plus', label: 'Start a task from this', run: () => openNewTask({ ...(inTask && t ? { channel: t.channel } : {}), text: `\n\n${who === 'You' ? 'I said' : `The ${who.toLowerCase()} said`}:\n${quoteOf(plain)}` }) },
     !mine && it?.text && { icon: 'speak', label: reader.now === id ? 'Stop reading' : 'Read aloud', run: () => readAloud(msg) },
     !mine && it?.text && it.text.trim() !== plain && { icon: 'file', label: 'Copy as Markdown', run: () => copy(it.text) },
     !inTask && id && { icon: 'link', label: 'Copy link to message', run: () => copy(location.origin + href({ m: id }), 'Link copied') },
@@ -1874,7 +1908,9 @@ function openNewTask({ channel = null, text = null, talk = false } = {}) {
   saveDraft('nsay');
   grow(ta);
   ta.focus();
-  ta.setSelectionRange(ta.value.length, ta.value.length);
+  // Words quoted for the task go under the line you write.
+  const caret = ta.value.startsWith('\n') ? 0 : ta.value.length;
+  ta.setSelectionRange(caret, caret);
   loadStartOptions();
   render();
   slashInput('nsay');
@@ -1964,11 +2000,11 @@ async function startNewTask({ stay = false } = {}) {
 const channelOrder = () => [everything(), ...pinnedFirst(openChannels(), (c) => markOf(S.data, channelKey(c)).pinned)].filter(Boolean).map((c) => c.name);
 const taskOrder = () => { const seen = [...document.querySelectorAll('#pan-top a.task[data-ref]')].map((el) => el.dataset.ref); return seen.length ? seen : tasksFor(current()).filter((t) => !t.dismissed && !t.superseded_by).sort((a, b) => Number(needs(b)) - Number(needs(a))).map(refOf); };
 function moveKey(e) {
-  const mod = e.metaKey || e.ctrlKey;
+  const mod = cmdKey(e);
   const t = e.target;
   const typed = Boolean(t.matches?.('input, textarea, select')) && Boolean(t.value);
   if (mod && e.shiftKey && !e.altKey && e.code === 'KeyO') { openNewTask(); return true; }
-  if (mod && !e.shiftKey && !e.altKey && e.code === 'KeyB' && !typed) { $('#app').classList.toggle('noside'); return true; }
+  if (mod && !e.shiftKey && !e.altKey && e.code === 'KeyB') { $('#app').classList.toggle('noside'); return true; }
   if (e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !typed) {
     const step = e.key === 'ArrowUp' ? -1 : 1;
     if (e.shiftKey) {
@@ -2014,7 +2050,7 @@ function drawLightbox() {
   if (!L) { el.innerHTML = ''; return; }
   const f = L.list[L.i];
   const many = L.list.length > 1;
-  el.innerHTML = `<div class="lbx" role="dialog" aria-modal="true" aria-label="${esc(f.name)}${many ? `, ${L.i + 1} of ${L.list.length}` : ''}" data-act="zoom-close"><div class="lbx-hd"><span>${esc(f.name)}</span>${many ? `<span class="n">${L.i + 1} of ${L.list.length}</span>` : ''}<span class="sp"></span>${many ? `<button class="ib" data-act="zoom-step" data-d="-1" aria-label="Previous" title="Previous (←)">${ic('left', 17)}</button><button class="ib" data-act="zoom-step" data-d="1" aria-label="Next" title="Next (→)">${ic('right', 17)}</button>` : ''}<a class="ib" href="${esc(f.url)}" download="${esc(f.name)}" aria-label="Download" title="Download">${ic('dl', 16)}</a><button class="ib" data-act="zoom-close" data-force aria-label="Close" title="Close (esc)">${ic('x', 17)}</button></div><div class="lbx-bd" data-ground><img src="${esc(f.url)}" alt="${esc(f.name)}"></div></div>`;
+  el.innerHTML = `<div class="lbx" role="dialog" aria-modal="true" aria-label="${esc(f.name)}${many ? `, ${L.i + 1} of ${L.list.length}` : ''}" data-act="zoom-close"><div class="lbx-hd"><span>${esc(f.name)}</span>${many ? `<span class="n">${L.i + 1} of ${L.list.length}</span>` : ''}<span class="sp"></span>${f.mark ? '<button class="mk-b" data-act="zoom-mark">Mark up</button>' : ''}${many ? `<button class="ib" data-act="zoom-step" data-d="-1" aria-label="Previous" title="Previous (←)">${ic('left', 17)}</button><button class="ib" data-act="zoom-step" data-d="1" aria-label="Next" title="Next (→)">${ic('right', 17)}</button>` : ''}<a class="ib" href="${esc(f.url)}" download="${esc(f.name)}" aria-label="Download" title="Download">${ic('dl', 16)}</a><button class="ib" data-act="zoom-close" data-force aria-label="Close" title="Close (esc)">${ic('x', 17)}</button></div><div class="lbx-bd" data-ground><img src="${esc(f.url)}" alt="${esc(f.name)}"></div></div>`;
   el.querySelector('[data-force]').focus();
 }
 function zoomStep(d) {
@@ -2290,7 +2326,7 @@ function slashMatches(box) {
   if (!sl || sl.box !== box) return null;
   const q = sl.q.toLowerCase();
   const data = S.cmds.get(keyOf(box)) ?? null;
-  const rank = (c) => { const n = c.name.toLowerCase(); return n.startsWith(q) ? 0 : c.aliases.some((a) => a.toLowerCase().startsWith(q)) ? 1 : n.includes(q) ? 2 : q.length > 2 && c.about.toLowerCase().includes(q) ? 3 : -1; };
+  const rank = (c) => commandRank(c, q);
   const all = (data?.commands ?? []).map((c, at) => ({ c, at, r: q ? rank(c) : c.own ? 0 : 1 })).filter((x) => x.r >= 0);
   all.sort((a, b) => a.r - b.r || (q ? Number(b.c.own) - Number(a.c.own) : 0) || a.at - b.at);
   return { q, data, list: all.map((x) => x.c) };
@@ -2367,6 +2403,7 @@ function openForm(box, form, arg = '') {
   const q = box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`;
   if (VIEWS.some(([v]) => v === form)) { openClaude(box === 'say' ? { channel: current()?.name } : { ref: S.route.task }, form, arg); return true; }
   if (['btw', 'copy', 'export', 'help', 'skills', 'rename', 'tasks'].includes(form)){ pageDo(box, { what: form, args: arg }); return true; }
+  if (form === 'plan') { if (!canControl(box)) return false; planFirst(box, arg); return true; }
   if (form === 'diff') { openDiff(box === 'say' ? current()?.chat?.session_id ?? null : taskByRef(S.route.task)?.session_id ?? null); return true; }
   if (form === 'model') { if (!canPick(box) && !canControl(box)) return false; openCtl(box, 'model'); return true; }
   if (form === 'mcp') {
@@ -2440,7 +2477,7 @@ function pageCommandHtml(o) {
   if (o.what === 'tasks') {
     const th = o.sid ? S.threads.get(o.sid) : null;
     const h = S.data?.hosted?.[o.sid];
-    return jobsDialog({ sid: o.sid, jobs: th?.jobs ?? [], running: new Set(th ? runningOf(o.sid, th).map((j) => j.id) : []), stoppable: Boolean(h && !h.down), age });
+    return jobsDialog({ sid: o.sid, jobs: th?.jobs ?? [], running: new Set(jobsOf(th, S.live.get(o.sid) ?? {}).running.map((j) => j.id)), stoppable: Boolean(h && !h.down && !h.old), age });
   }
   const d = S.cmds.get(keyOf(o.box));
   return commandsDialog({ box: o.box, only: o.what, commands: d?.commands ?? [], loading: !d || d.loading, keys: KEYS.filter(([what]) => /Send|new line|commands|shell|Talk|last message|Stop/.test(what)) });
@@ -2448,7 +2485,7 @@ function pageCommandHtml(o) {
 
 // ---------- the controls by a message box: mode, model and effort, context, usage limits (web/controls.js) ----------
 const boxThread = (box) => { const sid = box === 'say' ? current()?.chat?.session_id : taskByRef(S.route.task)?.session_id; return sid ? S.threads.get(sid) ?? null : null; };
-const boxBusy = (box) => (box === 'say' ? Boolean(boxThread(box)?.working) : taskByRef(S.route.task)?.standing === 'working');
+const boxBusy = (box) => (box === 'say' ? Boolean(boxThread(box)?.working) : taskBusy(taskByRef(S.route.task)));
 const canPick = (box) => { const d = S.cmds.get(keyOf(box)); return d?.how === 'full' && d.models.length > 0; };
 const boxWhat = (box) => (box === 'say' ? 'chat' : 'task');
 const boxTarget = (box) => (box === 'say' ? { channel: current()?.name } : { ref: S.route.task });
@@ -2565,7 +2602,14 @@ function formsHtml(o) {
 }
 
 // ---------- a session's files, and finding in a conversation ----------
-const files = createFiles({ S, render, copy });
+const files = createFiles({ S, render, copy, instead: (session, path) => {
+  const f = sentFor(S.threads.get(session)?.made, path);
+  if (!f) return false;
+  S.overlay = null;
+  preview.open({ name: f.name, url: sentUrl(session, f.use, f.n), size: f.size, image: f.kind === 'image' });
+  render();
+  return true;
+} });
 const preview = createPreview({ S, render, copy, picture: (f) => { S.lightbox = { list: [f], i: 0, from: document.activeElement }; drawLightbox(); } });
 // The files of the chat shown, or of the task beside it; where there is no folder to read, the dialog says why.
 function openFiles(inTask, path = null, line = null) {
@@ -2577,7 +2621,9 @@ function openFiles(inTask, path = null, line = null) {
 // The conversation ⌘F searches: the task beside the chat when it was last used (or is all that shows), else the chat.
 function findTarget(sid = null) {
   const t = S.route.pane === 'tasks' && S.route.task ? taskByRef(S.route.task) : null;
-  const chat = !S.route.pages && !$('#main').hidden && current()?.chat?.session_id ? { sid: current().chat.session_id, feed: $('#feed'), cols: [$('#col'), $('#shells')], host: $('#main') } : null;
+  // On a narrow window the tasks panel lies over the chat: a find bar under it would not be seen.
+  const covered = matchMedia('(max-width: 900px)').matches && !$('#pan').hidden;
+  const chat = !covered && !S.route.pages && !$('#main').hidden && current()?.chat?.session_id ? { sid: current().chat.session_id, feed: $('#feed'), cols: [$('#col'), $('#shells')], host: $('#main') } : null;
   const task = t?.session_id && !$('#pan').hidden ? { sid: t.session_id, feed: $('#tfeed'), cols: [$('#tcol'), $('#tshells')], host: $('#pan') } : null;
   if (sid) return [chat, task].find((x) => x?.sid === sid) ?? null;
   return (S.inPan && task) || chat || task;
@@ -2662,6 +2708,9 @@ function openSide(box, question = '') {
 // ---------- going anywhere: the switcher, and the keys ----------
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = MAC ? '⌘' : 'Ctrl ';
+// The key the page's shortcuts take. On a Mac only ⌘: Control there edits text (Ctrl+K cuts to the end of the line,
+// Ctrl+F and Ctrl+B move along it).
+const cmdKey = (e) => (MAC ? e.metaKey : e.ctrlKey || e.metaKey);
 const KEYS = [
   ['Go to a channel, task or page', `${MOD}K`],
   ['Find in the conversation', `${MOD}F`],
@@ -2703,12 +2752,12 @@ function places(q) {
   const hit = (p) => { const hay = `${p.name} ${p.t ? `#${p.t.channel}` : p.a ? `#${p.a.from?.channel ?? ''} page` : ''}`.toLowerCase(); return words.every((w) => hay.includes(w)); };
   const starts = (p) => (words.length && p.name.toLowerCase().startsWith(words[0]) ? 0 : 1);
   const out = all.filter(hit).sort((a, b) => starts(a) - starts(b) || a.rank - b.rank).slice(0, 40);
-  // What is typed can be a new task's brief.
-  if (words.length && openChannels().length + (everything() ? 1 : 0)) out.push({ kind: 'new', name: q.trim() });
   return out;
 }
-// The switcher's rows: places by name, then what was said inside conversations.
-const switchRows = (q) => [...places(q), ...(S.found?.q === q.trim() ? S.found.hits ?? [] : []).map((h) => ({ kind: 'hit', h }))];
+// What is typed can be a new task's brief. It comes last, so Enter on a search opens what was found.
+const asTask = (q) => (q.trim() && openChannels().length + (everything() ? 1 : 0) ? [{ kind: 'new', name: q.trim() }] : []);
+// The switcher's rows: places by name, what was said inside conversations, then a new task.
+const switchRows = (q) => [...places(q), ...(S.found?.q === q.trim() ? S.found.hits ?? [] : []).map((h) => ({ kind: 'hit', h })), ...asTask(q)];
 function lookInside(q) {
   const words = q.trim();
   clearTimeout(lookInside.timer);
@@ -2739,7 +2788,8 @@ function drawLayer() {
     el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg goto" role="dialog" aria-modal="true" aria-label="Go to a channel, task or page"><input id="sw-q" placeholder="Go to a channel, task or page, or search what was said…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="sw-list"><div class="sw-list" id="sw-list" role="listbox"></div><div class="kbd"><span>↑↓ to move</span><span>Enter to open</span><span>Esc to close</span></div></div></div>`;
     el.querySelector('#sw-q').focus();
   }
-  el.querySelector('#sw-list').innerHTML = `${list.length ? list.map(row).join('') : `<div class="sw-none">Nothing called “${esc(L.q.trim())}”.</div>`}${hitRows(found, { from: list.length, on: L.i, title: hitTitle })}`;
+  const last = list.length + (found?.hits?.length ?? 0);
+  el.querySelector('#sw-list').innerHTML = `${list.length ? list.map(row).join('') : `<div class="sw-none">Nothing called “${esc(L.q.trim())}”.</div>`}${hitRows(found, { from: list.length, on: L.i, title: hitTitle })}${asTask(L.q).map((p) => row(p, last)).join('')}`;
   el.querySelector('.sw-row.on')?.scrollIntoView({ block: 'nearest' });
 }
 function openLayer(kind) {
@@ -2837,7 +2887,8 @@ const kv = (k, v) => (v ? `<span class="help">${esc(k)}</span><span>${esc(v)}</s
 function claudeBody(o) {
   const d = o.d;
   if (o.view === 'status') {
-    return `${statusHtml(statusSections(d, o.mcp, where()))}<span class="help">Plan limits and what this session has used are under /usage.</span>`;
+    const t = o.who.ref ? taskByRef(o.who.ref) : null;
+    return `${statusHtml(statusSections(d, o.mcp, t && t.machine !== S.data?.machine ? t.machine : where()))}<span class="help">Plan limits and what this session has used are under /usage.</span>`;
   }
   if (o.view === 'permissions') {
     const LIST = { allow: 'allow', ask: 'ask', deny: 'deny', additionalDirectories: 'folder' };
@@ -2857,7 +2908,12 @@ function claudeBody(o) {
   if (o.view === 'hooks') {
     return `${d.problems.map((p) => `<span class="warn-tx">${esc(p)}</span>`).join('')}${d.hooks.length ? d.hooks.map((h) => `<div class="cc-box"><b>${esc(h.event)}${h.matcher ? ` · ${esc(h.matcher)}` : ''}</b><span class="mono">${esc(h.run)}</span><span class="help">${SCOPES[h.scope]}</span></div>`).join('') : '<span class="help">No hooks in the settings files here.</span>'}<span class="help">Hooks are changed in the settings files: ask the chat to change one. A plugin’s own hooks aren’t listed.</span>`;
   }
-  return `${d.plugins.length ? d.plugins.map((p) => `<div class="cc-rule"><button type="button" class="sw${p.enabled ? ' on' : ''}" role="switch" aria-checked="${p.enabled}" aria-label="${esc(p.name)}" data-act="cc-plugin" data-id="${esc(p.id)}" ${o.busy ? 'disabled' : ''}></button><span class="cc-name"><b>${esc(p.name)}</b><span class="help">${esc([p.from, p.version].filter(Boolean).join(' · '))}</span></span></div>`).join('') : '<span class="help">No plugins are installed.</span>'}<span class="help">A change reaches a session when it next starts. Install more by asking the chat.</span>`;
+  return `${d.plugins.length ? d.plugins.map((p) => `<div class="cc-rule"><button type="button" class="sw${p.enabled ? ' on' : ''}" role="switch" aria-checked="${p.enabled}" aria-label="${esc(p.name)}" data-act="cc-plugin" data-id="${esc(p.id)}" ${o.busy ? 'disabled' : ''}></button><span class="cc-name"><b>${esc(p.name)}</b><span class="help">${esc([p.from, p.version].filter(Boolean).join(' · '))}</span></span></div>`).join('') : '<span class="help">No plugins are installed.</span>'}<span class="help">A change reaches a session when it next starts.</span>${pluginFind(o)}`;
+}
+// Installing one, from the marketplaces already added.
+function pluginFind(o) {
+  const found = o.finding ? '<span class="help" role="status">Looking…</span>' : o.found && !o.found.length ? `<span class="help" role="status">Nothing to install matches “${esc(o.q)}”. A marketplace is added in a terminal: claude plugin marketplace add.</span>` : (o.found ?? []).map((p) => `<div class="cc-rule"><span class="cc-name"><b>${esc(p.name)}</b><span class="help">${esc([p.from, p.installs ? `${p.installs.toLocaleString('en-US')} installs` : ''].filter(Boolean).join(' · '))}</span><span class="help">${esc(p.about)}</span></span><button type="button" class="btn" data-act="cc-install" data-id="${esc(p.id)}" ${o.busy ? 'disabled' : ''}>${o.installing === p.id ? 'Installing…' : 'Install'}</button></div>`).join('');
+  return `<form data-form="cc-find" class="fld"><label for="cc-find">Add a plugin</label><div class="btns"><input id="cc-find" name="q" class="in" style="flex:1;width:auto" value="${esc(o.q ?? '')}" placeholder="Search what can be installed" autocomplete="off"><button class="btn">Search</button></div></form>${o.installed ? `<span class="help" role="status">Installed ${esc(o.installed)}. A session has it when it next starts.</span>` : ''}${found}`;
 }
 function claudeHtml(o) {
   const what = o.who.ref ? 'task' : 'chat';
@@ -2956,6 +3012,16 @@ const ACTS = {
   ...pushActs,
   'cc-tab': (el) => openClaude(S.overlay.who, el.dataset.view),
   'cc-remove': async (el) => { if (await claudeDo('claude-permission', { scope: el.dataset.scope, list: el.dataset.list, value: el.dataset.value, remove: true })) loadClaude(); },
+  'cc-install': async (el) => {
+    S.overlay = { ...S.overlay, busy: true, installing: el.dataset.id, installed: null, error: null };
+    render();
+    const ok = await claudeDo('claude-plugin', { id: el.dataset.id, install: true });
+    if (S.overlay?.kind !== 'claude') return;
+    S.overlay = { ...S.overlay, busy: false, installing: null };
+    if (!ok) { render(); return; }
+    S.overlay = { ...S.overlay, installed: el.dataset.id.split('@')[0], found: (S.overlay.found ?? []).filter((p) => p.id !== el.dataset.id) };
+    loadClaude();
+  },
   'cc-plugin': async (el) => {
     S.overlay = { ...S.overlay, busy: true, error: null };
     render();
@@ -3051,7 +3117,30 @@ const ACTS = {
     const a = (S.atts.get(keyOf(el.dataset.box)) ?? []).find((x) => x.key === el.dataset.key);
     if (!a) return;
     const name = a.name === 'Pasted text' ? 'pasted-text.txt' : a.name;
-    preview.open({ name, blob: a.blob ?? null, url: a.blob ? null : fileUrl(a), image: a.kind === 'image' });
+    // A picture that hasn't gone yet can be marked up where it is looked at.
+    if (a.kind === 'image') { S.lightbox = { list: [{ name, url: a.url ?? fileUrl(a), mark: { box: el.dataset.box, key: a.key } }], i: 0, from: document.activeElement }; drawLightbox(); return; }
+    preview.open({ name, blob: a.blob ?? null, url: a.blob ? null : fileUrl(a), image: false });
+  },
+  // The marked picture takes the place of the one it was drawn on.
+  'zoom-mark': () => {
+    const f = S.lightbox?.list[S.lightbox.i];
+    if (!f?.mark) return;
+    const { box, key } = f.mark;
+    const from = S.lightbox.from;
+    openMarkup({
+      host: $('#lightbox'),
+      url: f.url,
+      name: f.name,
+      done: (blob) => {
+        const k = keyOf(box);
+        const list = S.atts.get(k) ?? [];
+        const at = list.findIndex((x) => x.key === key);
+        if (at < 0 || !blob) return;
+        S.atts.set(k, list.filter((x) => x.key !== key));
+        addFiles(box, [new File([blob], markedName(f.name), { type: 'image/png' })]);
+      },
+      close: () => { S.lightbox = null; drawLightbox(); from?.focus?.(); },
+    });
   },
   outputs: (el) => { S.overlay = { kind: 'outputs', session: el.dataset.session }; render(); },
   'att-remove': (el) => { const key = keyOf(el.dataset.box); const list = (S.atts.get(key) ?? []).filter((a) => a.key !== el.dataset.key); if (list.length) S.atts.set(key, list); else S.atts.delete(key); render(); },
@@ -3196,10 +3285,12 @@ function start() {
       if (a) { markSeen(a); if (S.route.pages) render(); }
       if (sideWindow(link.href)) { e.preventDefault(); if (S.overlay?.kind === 'pages') { S.overlay = null; render(); } return; }
     }
+    const down = e.target.closest('a[download]');
+    if (down && saveFar(down)) { e.preventDefault(); return; }
     const nav = e.target.closest('[data-nav]');
     if (nav && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(nav.getAttribute('href')); return; }
     const el = e.target.closest('[data-act]');
-    if (el && ACTS[el.dataset.act]) { if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault(); ACTS[el.dataset.act](el, e); return; }
+    if (el && ACTS[el.dataset.act]) { if ((el.tagName === 'BUTTON' && el.type !== 'submit') || el.getAttribute('href') === '#') e.preventDefault(); ACTS[el.dataset.act](el, e); return; }
     if (S.overlay?.kind === 'pages') { S.overlay = null; render(); }
   });
   app.addEventListener('mousedown', (e) => {
@@ -3248,6 +3339,17 @@ function start() {
       const value = e.target.elements.value.value.trim();
       S.overlay = { ...S.overlay, value, as: `${scope} ${list}`, error: null };
       if (await claudeDo('claude-permission', { scope, list, value })) { S.overlay = { ...S.overlay, value: '' }; loadClaude(); }
+    }
+    if (form === 'cc-find') {
+      const q = e.target.elements.q.value.trim();
+      S.overlay = { ...S.overlay, q, found: null, finding: Boolean(q), installed: null, error: null };
+      render();
+      if (!q) return;
+      const d = await fetch(`/api/claude?${claudeQuery(S.overlay, { q })}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' }));
+      if (S.overlay?.kind !== 'claude' || S.overlay.view !== 'plugins' || S.overlay.q !== q) return;
+      S.overlay = { ...S.overlay, finding: false, found: d.found ?? null, error: d.error ?? null };
+      render();
+      return;
     }
     if (form === 'claude-memory') {
       const o = S.overlay;
@@ -3469,8 +3571,10 @@ function start() {
       const m = slashMatches(box);
       const n = m?.data?.how === 'none' ? 0 : m?.list.length ?? 0;
       if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); S.slashShut = e.target.value; shutSlash(box); return; }
-      if (n && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); e.stopImmediatePropagation(); S.slash.i = (Math.min(S.slash.i, n - 1) + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; drawSlash(box); return; }
-      if (n && ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab')) { e.preventDefault(); e.stopImmediatePropagation(); pickSlash(box, m.list[Math.min(S.slash.i, n - 1)]); return; }
+      if (n && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); e.stopImmediatePropagation(); S.slash.i = (Math.min(S.slash.i, n - 1) + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; S.slash.moved = true; drawSlash(box); return; }
+      // A name that only turns up in what another command is for isn't that command: Enter sends what was typed.
+      if (n && e.key === 'Enter' && !e.shiftKey && !S.slash.moved && m.q && commandRank(m.list[0], m.q.toLowerCase()) === 5) { S.slashShut = e.target.value; shutSlash(box); }
+      else if (n && ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab')) { e.preventDefault(); e.stopImmediatePropagation(); pickSlash(box, m.list[Math.min(S.slash.i, n - 1)]); return; }
     }
     if (S.menu) {
       const items = [...document.querySelectorAll('#menu .mi')];
@@ -3497,10 +3601,10 @@ function start() {
       if (e.key === 'Tab') { e.preventDefault(); return; }
     }
     if (S.nt && e.key === 'Escape' && !S.overlay && !S.menu && !S.lightbox && !S.voice) { e.preventDefault(); e.stopImmediatePropagation(); closeNewTask(); return; }
-    if (S.nt && (e.metaKey || e.ctrlKey) && ['k', '/', '.'].includes(e.key)) { e.preventDefault(); return; }
+    if (S.nt && cmdKey(e) && ['k', '/', '.'].includes(e.key)) { e.preventDefault(); return; }
     if (!S.overlay && !S.nt && !S.layer && !S.lightbox && !S.menu && moveKey(e)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
     if (askKey(e)) return;
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+    if (cmdKey(e) && !e.altKey && !e.shiftKey) {
       if (e.key === 'k') { e.preventDefault(); if (S.layer?.kind === 'switch') closeLayer(); else if (!S.overlay && !S.lightbox) openLayer('switch'); return; }
       if (e.key === '/') { e.preventDefault(); if (S.layer?.kind === 'keys') closeLayer(); else if (!S.overlay && !S.lightbox) openLayer('keys'); return; }
       if (e.key === ';' && !S.overlay && !S.layer && !S.lightbox) { e.preventDefault(); if (side.isOpen) side.close(); else openSide(boxFor(e.target)); return; }

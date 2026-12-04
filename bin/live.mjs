@@ -3,6 +3,7 @@
 // a command left running is named in the transcript, and only once it has answered; for one still waited on, its
 // file is the one made after the call. Plain functions over a folder, knowing nothing of the web app: the computer a
 // task runs on can use them to answer for it (bin/far.mjs `task-output`).
+import { createHash } from 'node:crypto';
 import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -66,4 +67,56 @@ export function liveOutputs(session, calls, { taken = [], base = claudeTmp(), by
     out[c.use] = { out: plainOutput(tailOf(f.file, bytes)) };
   }
   return out;
+}
+
+export const TURN = { settleMs: 100, waitMs: 15_000 };
+
+// The reply a hosted session is writing and what its turn is doing (bin/host/progress.mjs), for someone who asks
+// again and again (another computer's web app, through bin/remote.mjs): answered once it differs from `had`, the
+// mark of the last answer, or after `wait` ms, as { mark, partial, doing, over }; `over` when there is no turn to
+// watch. `client` is the session host's; it is watched only while a call waits, so nothing is left running between
+// calls or after the last.
+export function turnNow(client, id, { had = '', wait = 0, settleMs = TURN.settleMs } = {}) {
+  return new Promise((done) => {
+    let partial = '';
+    let doing = null;
+    let over = false;
+    let ready = false;
+    let ended = false;
+    let stop = null;
+    let timer = null;
+    let settle = null;
+    const markOf = () => createHash('sha1').update(JSON.stringify([partial, doing, over])).digest('hex').slice(0, 16);
+    const answer = () => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(timer);
+      clearTimeout(settle);
+      stop?.();
+      done({ mark: markOf(), partial, doing, over });
+    };
+    const changed = () => { if (ready && (over || markOf() !== had)) answer(); };
+    const idle = (h) => !h || h.gone || !h.live || h.state === 'idle';
+    const end = () => { over = true; partial = ''; doing = null; };
+    stop = client.watch((e) => {
+      if (e.type === 'hello') {
+        if (idle(e.sessions?.find((h) => h.id === id))) end();
+        // What is being written and done now follows the hello at once: a moment for it to arrive.
+        settle = setTimeout(() => { ready = true; changed(); }, settleMs);
+        return;
+      }
+      if (e.type === 'session') {
+        if (e.session?.id !== id || !idle(e.session)) return;
+        end();
+      } else if (e.id !== id) return;
+      else if (e.type === 'partial') partial = `${e.text ?? ''}`;
+      else if (e.type === 'progress') {
+        const { type: _, id: __, ...at } = e;
+        doing = at.phase ? at : null;
+      } else return;
+      changed();
+    }, { up: (is) => { if (!is) { end(); answer(); } } });
+    if (ended) stop();
+    else timer = setTimeout(answer, Math.max(settleMs * 2, Math.min(Number(wait) || 0, TURN.waitMs)));
+  });
 }

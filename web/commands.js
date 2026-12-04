@@ -12,6 +12,20 @@ export function pageCommand(text, own = () => false) {
   return { what: PAGE_COMMANDS[m[1]], name: m[1], args: (m[2] ?? '').trim() };
 }
 
+// How well a command of the / menu answers what is typed after the slash (lower first, -1 not at all): the one named
+// just that, then names that start with it, aliases, names that hold it, and what it is for. So /plugin and Enter is
+// /plugin, never /plugin-authoring above it.
+export function commandRank(c, q) {
+  const n = c.name.toLowerCase();
+  const aliases = (c.aliases ?? []).map((a) => a.toLowerCase());
+  if (n === q) return 0;
+  if (aliases.includes(q)) return 1;
+  if (n.startsWith(q)) return 2;
+  if (aliases.some((a) => a.startsWith(q))) return 3;
+  if (n.includes(q)) return 4;
+  return q.length > 2 && `${c.about}`.toLowerCase().includes(q) ? 5 : -1;
+}
+
 // The reply /copy copies: the latest, or the nth latest. Null when there is no such reply.
 export function replyAt(items = [], n = 1) {
   const replies = items.filter((i) => i.t === 'ai');

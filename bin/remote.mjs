@@ -19,6 +19,7 @@ import { gzipSync } from 'node:zlib';
 import * as C from './channels.mjs';
 import * as hosted from './hosted.mjs';
 import { hostClient } from './host/client.mjs';
+import { turnNow } from './live.mjs';
 import * as P from './prompts.mjs';
 import * as F from './session-files.mjs';
 
@@ -257,12 +258,19 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
       const t = mirrored(dir, a.id);
       if (!t || !hosted.isHostedTask(t)) return out;
       const { farHost } = await import('./web.mjs');
-      let h = null;
-      try { h = (await client.status()).sessions?.find((x) => x.id === a.id) ?? null; } catch { return { ...out, host: farHost(null) }; } // no host: the transcript alone
-      return { ...out, working: hosted.workingOf(h), host: farHost(h) };
+      let st = null;
+      try { st = await client.status(); } catch { return { ...out, host: farHost(null) }; } // no host: the transcript alone
+      const h = st.sessions?.find((x) => x.id === a.id) ?? null;
+      return { ...out, working: hosted.workingOf(h), host: farHost(h, st.protocol) };
     },
     // One of the app's requests about a task here: { code, type, gz }.
     web: async (a) => {
+      // The reply being written and what the turn is doing, asked again and again while a page shows the task: the
+      // session host's alone, so the mirror isn't written for it.
+      if (a.method !== 'POST' && a.path === 'turn') {
+        const now = await turnNow(client, a.id, { had: `${a.query?.had ?? ''}`, wait: a.query?.wait });
+        return { code: 200, type: 'application/json', gz: gzipSync(JSON.stringify(now)).toString('base64') };
+      }
       seen(a);
       const { FAR_WEB } = await import('./web.mjs');
       const method = a.method === 'POST' ? 'POST' : 'GET';

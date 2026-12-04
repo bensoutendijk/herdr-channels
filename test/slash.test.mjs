@@ -41,7 +41,7 @@ test('the list is Claude Code’s own, less what has no place outside a terminal
   const list = commandList(ANSWER);
   const names = list.map((c) => c.name);
   assert.deepEqual(names.slice(0, 7), ['tidy', 'count', 'docs', 'compact', 'model', 'mcp', 'effort'], '/focus, /usage-credits and /clear are left out');
-  assert.deepEqual(names.slice(7), ['btw', 'copy','export', 'help', 'skills', 'rename', 'tasks', 'diff', 'status', 'permissions', 'memory', 'hooks', 'plugin', 'add-dir'], 'the screens with a view here are offered too');
+  assert.deepEqual(names.slice(7), ['btw', 'plan', 'copy', 'export', 'help', 'skills', 'rename', 'tasks', 'diff', 'status', 'permissions', 'memory', 'hooks', 'plugin', 'add-dir'], 'the screens with a view here are offered too');
   assert.deepEqual(commandList({ commands: Object.keys(NEVER).map((name) => ({ name, builtin: true })) }), [], 'nothing that swaps or ends a session is ever listed');
   assert.deepEqual(list[0], { name: 'tidy', aliases: [], about: 'Tidy up a paragraph', hint: '', from: 'user', own: true });
   assert.equal(list[1].hint, '[folder]');
@@ -301,6 +301,9 @@ test('the model is switched from the page, for sessions the host runs', async (t
   assert.deepEqual(host.calls.at(-1), ['model', CHAT, 'haiku']);
   assert.equal((await post('task-model', { ref: `studio/${HOSTED}`, model: 'Haiku 5.5' })).ok, true);
   assert.deepEqual(host.calls.at(-1), ['model', HOSTED, 'haiku']);
+  // What the picker sends is the model's value.
+  assert.equal((await post('chat-model', { channel: 'ops', model: 'haiku' })).ok, true);
+  assert.deepEqual(host.calls.at(-1), ['model', CHAT, 'haiku']);
   assert.match((await post('chat-model', { channel: 'ops', model: 'GPT' })).error, /isn’t a model this session offers/);
   assert.equal((await post('task-model', { ref: `studio/${TASK}`, model: 'Haiku 5.5' })).status, 422);
 });

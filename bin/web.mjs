@@ -14,7 +14,8 @@
 // The server answers only requests addressed to this computer (the Host and Origin headers are checked, which
 // stops another site's page from reaching it through the browser) and listens on 127.0.0.1.
 import { spawn } from 'node:child_process';
-import { Readable } from 'node:stream';
+import { Readable, Writable } from 'node:stream';
+import { finished } from 'node:stream/promises';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -24,12 +25,12 @@ import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
 import { findTranscript, readLive } from './harness/claude.mjs';
 import { liveOutputs, plainOutput, tailOf } from './live.mjs';
 import { BrowseError, findFiles, fileAt, listDir, pictureAt, readFileAt } from './web-files.mjs';
-import { SEND_TOOL, sendFile, sentOf, sentPath } from './sent-files.mjs';
+import { disposition, SEND_TOOL, sendFile, sentOf, sentPath } from './sent-files.mjs';
 
 import * as P from './prompts.mjs';
 import { counted, gitChanges } from './changes.mjs';
 import { askDetail, formContent, formFields, PLAN_MODES, ruleWords, sessionRules } from './asks.mjs';
-import { changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
+import { availablePlugins, changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
 import { createLimitWaits, resetOf, WAIT } from './limit-wait.mjs';
 import { commandList, modelList, refusal, serverList, slashOf, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
@@ -45,6 +46,7 @@ import { QUEUE_ACTIONS, QUEUE_PROTOCOL, queueAction, queuedView } from './web-qu
 import { middle, startShell } from './shell.mjs';
 import { createShellRuns } from './web-shell.mjs';
 import { createPush } from './web-push.mjs';
+import { FAR } from './far.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
@@ -86,7 +88,10 @@ const oneLine = (s, n = 140) => { const t = `${s ?? ''}`.replace(/\s+/g, ' ').tr
 
 // What a tool call did, in a few words, for the folded list of work ("Ran sleep 20", "Edited src/cart/badge.ts").
 export function stepOf(name, input = {}) {
-  const file = (p) => `${p ?? ''}`.split('/').slice(-2).join('/');
+  // A file you attached is kept under a name that opens with twelve letters of its own: it reads as yours.
+  const file = (p) => `${p ?? ''}`.split('/').slice(-2).join('/').replace(/^uploads\/[0-9a-f]{12}-(?=\w)/, '');
+  // The plan a session writes for itself is not one of your files: no edit, no card, no line counts.
+  if ((name === 'Write' || name === 'Edit') && /\/\.claude\/plans\/[^/]+\.md$/.test(`${input.file_path ?? ''}`)) return { kind: 'tool', verb: name === 'Write' ? 'Wrote' : 'Updated', what: 'the plan' };
   switch (name) {
     case 'Bash': return { kind: 'command', verb: 'Ran', what: oneLine(input.description || input.command, 90) };
     case 'Read': return { kind: 'read', verb: 'Read', what: file(input.file_path) };
@@ -473,7 +478,10 @@ export function threadReader({ detail = false, side = false } = {}) {
       const set = /^Set model to `?([^`\n]+?)`?(?: (?:for|and) |$)/.exec(words);
       if (set) model = set[1];
       lastOut = null;
-      if (words) { lastOut = { t: 'out', id, at, name: cmd, text: middle(words, OUT_MAX), ...(out[1] === 'stderr' ? { failed: true } : {}) }; push(lastOut); }
+      // A session with no terminal records a command's markdown (/context) as it is, with no copy for the session
+      // marked as such: a heading with a table under it says what it is.
+      const md = /^#{1,3} \S/.test(words) && /^\|[ :|-]+\|\s*$/m.test(words);
+      if (words) { lastOut = { t: 'out', id, at, name: cmd, text: middle(words, OUT_MAX), ...(md ? { md: true } : {}), ...(out[1] === 'stderr' ? { failed: true } : {}) }; push(lastOut); }
       return true;
     }
     // The same output again for the session to read, as markdown: that is the one a page shows.
@@ -591,7 +599,7 @@ export function threadReader({ detail = false, side = false } = {}) {
           if (sent) {
             const files = sent.files.map(({ name, size, kind }) => ({ name, size, kind }));
             push({ t: 'files', id: `${id}-f`, at, use: b.tool_use_id, caption: sent.caption, files });
-            for (const [n, f] of sent.files.entries()) hand(f.path, { t: 'file', use: b.tool_use_id, n, name: f.name, size: f.size, kind: f.kind, at });
+            for (const [n, f] of sent.files.entries()) hand(f.path, { t: 'file', use: b.tool_use_id, n, name: f.name, path: f.path, size: f.size, kind: f.kind, at });
           }
           const step = calls.get(b.tool_use_id);
           if (step && b.is_error) step.failed = true;
@@ -703,6 +711,7 @@ const HANDBACK = 'SubagentHandback';
 // handed to the session in the words Claude Code itself uses for one.
 // (A person's own `!` commands run through bin/web-shell.mjs, seen as they go; this is for the app's own questions.)
 export const SHELL = { ms: 120_000, max: 30_000 };
+const PLUGINS_MAX = 24 * 1024 * 1024; // every plugin of every marketplace, as Claude Code lists them
 export function shellRun(command, cwd, { ms = SHELL.ms, max = SHELL.max } = {}) {
   return new Promise((done) => {
     const kid = spawn(process.env.SHELL || '/bin/sh', ['-c', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -776,7 +785,8 @@ function helperRead(h, full) {
       said = Object.values(input).filter((v) => typeof v === 'string').sort((a, b) => b.length - a.length)[0] ?? said;
     } catch { /* being written */ }
   }
-  return { model: /"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), subs, lines: lines.slice(-60), ...(full ? { items: t.items.slice(1), brief: cutTo(t.items.find((i) => i.t === 'me')?.text ?? '', 2000), tokens: tokensOf(text) } : {}) };
+  // The model its replies were made with: another record can name another one ahead of them.
+  return { model: /"message":\{[^{}]*?"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), subs, lines: lines.slice(-60), ...(full ? { items: t.items.slice(1), brief: cutTo(t.items.find((i) => i.t === 'me')?.text ?? '', 2000), tokens: tokensOf(text) } : {}) };
 }
 // The process a session runs in now, as Claude Code's own records have it: { alive, since } (when it started), or
 // null when this computer can't say (no records here at all: the session is another machine's).
@@ -842,8 +852,8 @@ export function outputOf(home, { id, calls = [], taken = [], open = null }) {
 
 // What a page asks about a task that is answered by this same code on the task's computer (`task-web`, bin/far.mjs).
 export const FAR_WEB = {
-  GET: ['files/list', 'files/find', 'files/read', 'files/raw', 'steps', 'changes', 'commands', 'mcp', 'claude', 'context', 'session-usage'],
-  POST: ['task-send', 'task-stop', 'task-model', 'session-set', 'job-stop', 'side', 'chat-answer', 'claude-permission', 'claude-memory', 'claude-plugin'],
+  GET: ['files/list', 'files/find', 'files/read', 'files/raw', 'files/download', 'mention', 'steps', 'changes', 'commands', 'mcp', 'claude', 'context', 'session-usage'],
+  POST: ['task-send', 'task-stop', 'task-model', 'session-set', 'job-stop', 'side', 'chat-answer', 'claude-permission', 'claude-memory', 'claude-plugin', 'queue-take', 'queue-now', 'run-background'],
 };
 
 // A request this server answers: one addressed to this computer by name, and, when a page sent it, by a page this
@@ -966,10 +976,13 @@ export function hostedView(h) {
 }
 // The oldest request a hosted session holds, as the page draws it: the next one shows once it is answered.
 const firstAsk = (h) => { const first = h?.requests?.[0]; return first ? { ...requestView(first, h.mode), ...(h.requests.length > 1 ? { more: h.requests.length - 1 } : {}) } : null; };
+// A session as `hostedView` has it, with what only a host new enough offers the page: its queue and its suggestion.
+const messageParts = { relayOf, attachments, upload: UPLOAD };
+const queueView = (h, protocol) => ({ ...hostedView(h), ...(h && protocol >= QUEUE_PROTOCOL ? { queued: queuedView(h, messageParts), suggestion: h.suggestion ?? null } : {}) });
 // What a task's computer says of its host, for a page served elsewhere.
-export function farHost(h) {
+export function farHost(h, protocol = null) {
   const prompt = firstAsk(h);
-  return { ...hostedView(h), ...(prompt ? { prompt } : {}) };
+  return { ...queueView(h, protocol), ...(prompt ? { prompt } : {}) };
 }
 
 // A request the session host holds, as the page draws it: the same, with what only the host knows of it. `mode` is
@@ -1000,6 +1013,8 @@ export function chatAnswer(record, data) {
   }
   return data.decision === 'allow' || data.decision === 'always' ? { decision: 'allow' } : { decision: 'deny', said: said || null };
 }
+// What a session reads when a call is turned down on the page.
+export const denyWords = (said) => `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). ${said ? `To tell you how to proceed, the user said:\n${said}` : 'STOP what you are doing and wait for the user to tell you how to proceed.'}`;
 
 // `far` (bin/far.mjs) reads tasks on other machines, for a store whose command files them; `features` is what
 // that command said it can do (null for this repo's own, which does everything the page offers); `promptDir` is
@@ -1052,9 +1067,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       hostUp = true;
     } catch { hosted.clear(); hostUp = false; }
   }
-  const messageParts = { relayOf, attachments, upload: UPLOAD };
-  // As `hostedView`, with what only this computer’s host offers the page: its queue and its suggestion.
-  const viewHere = (h) => ({ ...hostedView(h), ...(h && hostProtocol >= QUEUE_PROTOCOL ? { queued: queuedView(h, messageParts), suggestion: h.suggestion ?? null } : {}) });
+  const viewHere = (h) => queueView(h, hostProtocol);
   const hostChanged = (session) => {
     if (session) look(session);
     listSoon ??= setTimeout(() => { listSoon = null; if (clients.size || pushes?.watching()) lookList(); }, 60);
@@ -1066,6 +1079,50 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const at = doing.get(session) ?? null;
     for (const c of clients) if (c.threads.has(session)) event(c.res, 'progress', { session, ...(at ?? { phase: null }) });
   };
+  // A task on another computer has no events from this computer's host: while a page shows it and a turn is under
+  // way there, its computer is asked again and again for the words being written and what the turn is doing, and the
+  // pages are told as they are of a task here. Nothing is asked once no page shows it, or the turn has ended.
+  const turning = new Set(); // sessions being asked about
+  const turnRest = new Map(); // ref → not asked before then: its computer didn't answer, or is too old to be asked
+  const shown = (session) => !closed && [...clients].some((c) => c.threads.has(session));
+  const busyThere = (session, ref) => shown(session) && Boolean(far.hostOf(ref)?.state) && far.workingOf(ref) === true;
+  async function farTurn(session, ref) {
+    if (!far?.can('task-web') || turning.has(session) || Date.now() < (turnRest.get(ref) ?? 0) || !busyThere(session, ref)) return;
+    turning.add(session);
+    let had = '';
+    try {
+      while (busyThere(session, ref)) {
+        const from = Date.now();
+        const d = await far.turn(ref, { had });
+        if (!shown(session)) break;
+        const first = !had;
+        if (d.mark !== had) {
+          had = d.mark;
+          const words = `${d.partial ?? ''}`;
+          const was = partials.get(session) ?? '';
+          // A message that is done is in the transcript: that is read first, so the words never blink out.
+          if (was && !words.startsWith(was)) { await far.caughtUp(ref); await look(session); }
+          if (words) partials.set(session, words); else partials.delete(session);
+          // The first answer is told even when it is nothing: a page may still hold words from when it last looked.
+          if (first || words !== was) sayPartial(session);
+          if (d.doing?.phase) { doing.set(session, d.doing); sayProgress(session); } else if (doing.delete(session) || first) sayProgress(session);
+        }
+        // Over there, perhaps before the transcript here says so: not asked again until it has been read once more.
+        if (d.over) { turnRest.set(ref, Date.now() + FAR.syncMs); break; }
+        await new Promise((done) => setTimeout(done, Math.max(0, FAR.turnMs - (Date.now() - from))).unref?.());
+      }
+    } catch (err) {
+      // One on an older channels says so: the page shows its work as before, and it is asked again once it may have updated.
+      turnRest.set(ref, Date.now() + (/older channels/.test(err.message) ? FAR.oldMs : FAR.restMs));
+      log(`far turn of ${ref}: ${err.message}`);
+    } finally {
+      // Nothing of it is kept once it isn't being asked about; a page still showing it gets the transcript first.
+      if (shown(session) && partials.has(session)) { await far.caughtUp(ref); await look(session); }
+      if (partials.delete(session)) sayPartial(session);
+      if (doing.delete(session)) sayProgress(session);
+      turning.delete(session);
+    }
+  }
   function hostEvent(e) {
     if (e.type === 'progress') {
       const { type, id, ...at } = e;
@@ -1568,7 +1625,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   function look(session) {
     if (looks.has(session)) { again.add(session); return looks.get(session).then(() => looks.get(session)); }
     if (![...clients].some((c) => c.threads.has(session))) return Promise.resolve();
-    const p = conv(session).then((cv) => { for (const c of clients) tell(c, cv); }).catch((err) => log(`thread ${session}: ${err.message}`)).finally(() => { looks.delete(session); if (again.delete(session)) look(session); });
+    const p = conv(session).then((cv) => {
+      for (const c of clients) tell(c, cv);
+      if (cv.away) farTurn(session, cv.away.ref).catch((err) => log(`far turn ${session}: ${err.message}`));
+    }).catch((err) => log(`thread ${session}: ${err.message}`)).finally(() => { looks.delete(session); if (again.delete(session)) look(session); });
     looks.set(session, p);
     return p;
   }
@@ -1670,8 +1730,12 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
           result.content = filled.content;
         }
       } else {
-        result = P.decisionFor(record, chatAnswer(record, data));
+        const answer = chatAnswer(record, data);
+        result = P.decisionFor(record, answer);
         if (!result) return { code: 422, body: { error: 'Answer each of its questions.' } };
+        // A call turned down here says so as Claude Code's own prompt does: words said any other way inside a tool's
+        // result can read to the model as someone else's, and be left alone.
+        if (result.behavior === 'deny' && record.kind !== 'question') result.message = denyWords(answer.said);
         if (result.behavior === 'allow') {
           if (!result.updatedInput) result = { ...result, updatedInput: record.input };
           // The rules come from the request the host holds, never from the page.
@@ -1703,7 +1767,20 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       look(session);
       lookList({ all: true });
     }
-    send(res, r.code, r.body, r.type, { 'cross-origin-resource-policy': 'same-origin' });
+    let out = r.body;
+    // A download over what one answer from there holds is said as that.
+    if (path === 'files/download' && r.code === 422 && /too big to show/.test(`${out}`)) out = Buffer.from(JSON.stringify({ error: `That file is too big to download from ${away.ref.split('/')[0]}: about 3 MB compressed is the most from another computer.` }));
+    // What it says of "this computer" is that one. A downloaded file's bytes are left as they are.
+    if (path !== 'files/download' && r.type.startsWith('application/json')) {
+      try {
+        const said = JSON.parse(`${out}`);
+        const named = ['error', 'why'].filter((k) => typeof said?.[k] === 'string' && said[k].includes('this computer'));
+        if (named.length) { for (const k of named) said[k] = said[k].replace(/this computer/g, away.ref.split('/')[0]); out = Buffer.from(JSON.stringify(said)); }
+      } catch { /* sent as it came */ }
+    }
+    // A downloaded file keeps its name: only its bytes and kind came back.
+    const as = path === 'files/download' && r.code === 200 ? { 'content-disposition': disposition(`${query.path ?? ''}`.split('/').pop() || 'file', r.type !== 'application/octet-stream') } : {};
+    send(res, r.code, out, r.type, { 'cross-origin-resource-policy': 'same-origin', ...as });
     return r.code;
   }
 
@@ -1806,7 +1883,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         at = into;
       }
       if (sendFile(res, at, { name, view: url.searchParams.has('view') })) return undefined;
-      return send(res, 404, { error: cv.away ? `That file isn’t on ${cv.away.machine} any more, or is over 16 MB.` : 'That file isn’t there any more.' });
+      return send(res, 404, { error: cv.away ? `That file isn’t on ${cv.away.machine} any more, or is too big to bring from there: about 3 MB compressed at most.` : 'That file isn’t there any more.' });
     }
     if (req.method === 'GET' && path.startsWith('files/')) {
       // The session's folder (bin/web-files.mjs): list it, find a file in it, read one. Only on this computer.
@@ -1936,7 +2013,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const there = await farTask(session);
       if (there) return onward(res, there, 'POST', path, {}, data);
       if (!host || !hosted.has(session)) return send(res, 422, { error: 'This one can only be stopped where it runs.' });
-      try { await host.stopJob(session, job); } catch (err) { return send(res, 422, { error: err.message }); }
+      try { await host.stopJob(session, job); } catch (err) { return send(res, 422, { error: err.message === 'The host has no such call.' ? OLD_HOST : err.message }); }
       return send(res, 200, { ok: true });
     }
     if (req.method === 'GET' && path === 'task') {
@@ -1976,6 +2053,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
           return send(res, 200, { cwd: s.cwd, files, ...readMemory(s.cwd, home, path) });
         }
         if (view === 'hooks') return send(res, 200, { cwd: s.cwd, ...hooksOf(s.cwd, home) });
+        if (view === 'plugins' && url.searchParams.get('q')) {
+          const r = await sh('claude plugin list --available --json', s.cwd, { max: PLUGINS_MAX });
+          try { return send(res, 200, { found: availablePlugins(JSON.parse(r.out), url.searchParams.get('q')) }); } catch { return send(res, 200, { error: oneLine(r.err || r.out || 'Claude Code didn’t list what can be installed.', 300) }); }
+        }
         if (view === 'plugins') {
           const r = await sh('claude plugin list --json', s.cwd);
           try { return send(res, 200, { cwd: s.cwd, plugins: pluginList(JSON.parse(r.out)) }); } catch { return send(res, 200, { error: oneLine(r.err || r.out || 'Claude Code didn’t list its plugins.', 300) }); }
@@ -2105,6 +2186,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     // A new task's files go with its brief, which is read where it starts: on this computer.
     if (path === 'task-start' && data.files?.length && data.machine) return send(res, 422, { error: 'Files can’t go with a task on another computer yet. Remove them, or start it here.' });
     if (QUEUE_ACTIONS.has(path)) {
+      const there = await farTask(data.session);
+      if (there) return onward(res, there, 'POST', path, {}, data);
       await hostNow();
       const r = await queueAction(path, data, { host, hosted, protocol: hostProtocol, parts: messageParts });
       lookList({ all: true });
@@ -2132,7 +2215,9 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (data.on === false) { waits.cancel(key); return send(res, 200, { ok: true }); }
       const s = await sessionOf(ref ? { ref } : { channel });
       await hostNow();
-      const at = resetOf({ limit: hosted.get(s.task ? s.task.session_id : s.channel.chat?.session_id)?.limit, limits: (await usageNow(true)).limits });
+      // A task on another computer: what its own host said of the limit.
+      const limit = hosted.get(s.task ? s.task.session_id : s.channel.chat?.session_id)?.limit ?? (ref ? far?.hostOf?.(ref)?.limit : null);
+      const at = resetOf({ limit, limits: (await usageNow(true)).limits });
       if (!at) return send(res, 422, { error: 'Claude Code didn’t say when this limit resets. /usage shows the limits.' });
       waits.add(key, { channel, ref, at });
       return send(res, 200, { ok: true, at });
@@ -2164,12 +2249,19 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       }
       if (path === 'task-start') data.brief = withFiles(data.brief, files); else data.text = withFiles(data.text, files);
     }
+    // Held for the turn's end: only the host that runs a task can, so one on another computer is asked there.
+    if (path === 'task-send' && data.later === true && !commandOf(data.text)) {
+      const there = await farTask(data.ref);
+      const { files: _, ...rest } = data;
+      if (there) return onward(res, there, 'POST', path, {}, rest);
+    }
     if (path === 'chat-model' || path === 'task-model') {
       // The model, for this session only.
       const s = await sessionOf(path === 'task-model' ? { ref: data.ref } : { channel: data.channel });
       if (s.how !== 'full') return send(res, 422, { error: s.why ?? 'The model can’t be switched from here.' });
       const models = s.cwd ? modelList(await Promise.resolve(whatIn(s.cwd)).catch(() => null)) : [];
-      const m = models.find((x) => x.name === data.model);
+      // The picker sends the model's value; a name is taken too.
+      const m = models.find((x) => x.value === data.model) ?? models.find((x) => x.name === data.model);
       if (!m) return send(res, 422, { error: 'That isn’t a model this session offers.' });
       let id = s.task ? s.task.session_id : s.channel.chat?.session_id ?? null;
       // A chat the host doesn’t run yet is started on it first.
@@ -2249,7 +2341,9 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         const cwd = (await conv(ref.split('/').pop())).th?.facts().cwd ?? null;
         if (cwd && existsSync(cwd)) start = runsIn(cwd);
       }
-      if (start) return send(res, 200, { ok: true, shell: shells.start({ key: `task:${ref}`, command, start, give: giveTask(ref) }) });
+      // A far task the host there runs gets it as typed, as one here does, so it shows as a command.
+      const typed = away && far.hostOf?.(away.ref)?.state ? ['--as-typed'] : [];
+      if (start) return send(res, 200, { ok: true, shell: shells.start({ key: `task:${ref}`, command, start, give: giveTask(ref, typed) }) });
       return send(res, 422, { error: 'A shell command can only run in a task that works on this computer.' });
     }
     if (path === 'task-send' && !hostedTaskRef(data.ref) && !data.files?.length && slashOf(`${data.text ?? ''}`)) {
@@ -2281,6 +2375,15 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       try {
         if (path === 'claude-permission') changePermission(s.cwd, home, { scope: data.scope, list: data.list, value: data.value, remove: Boolean(data.remove) });
         else if (path === 'claude-memory') writeMemory(s.cwd, home, { path: `${data.file ?? ''}`, text: data.text, was: data.was });
+        else if (data.install) {
+          // Only what a marketplace already added offers, and never with -y: one that installs by running a command
+          // of its own is refused by Claude Code here, and has to be looked at in a terminal.
+          const listed = await sh('claude plugin list --available --json', s.cwd, { max: PLUGINS_MAX });
+          const plugin = (JSON.parse(listed.out).available ?? []).find((p) => p?.pluginId === data.id);
+          if (!plugin || !/^[\w.-]+@[\w.-]+$/.test(plugin.pluginId)) return send(res, 422, { error: 'No marketplace added here offers that plugin.' });
+          const r = await sh(`claude plugin install '${plugin.pluginId}' --scope user --json`, s.cwd);
+          if (r.code !== 0) return send(res, 422, { error: /shownCommand/.test(r.out) ? 'This one installs by running a command of its own, which has to be read and approved in a terminal: claude plugin install.' : oneLine(r.err || r.out || 'That didn’t install.', 300) });
+        }
         else {
           const known = await sh('claude plugin list --json', s.cwd);
           const plugin = pluginList(JSON.parse(known.out)).find((p) => p.id === data.id);
@@ -2413,7 +2516,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const url = new URL(`http://127.0.0.1/api/${path}?${new URLSearchParams(query)}`);
     const req = Object.assign(Readable.from(data ? [Buffer.from(JSON.stringify(data))] : []), { method, headers: {} });
     const out = { code: 500, type: 'application/json', body: Buffer.alloc(0) };
-    const res = { writeHead: (code, headers) => { out.code = code; out.type = headers['content-type']; res.headersSent = true; }, end: (body) => { out.body = Buffer.from(body ?? ''); } };
+    // A stream, as a response is: a file is piped into it.
+    const parts = [];
+    const res = new Writable({ write: (part, _, done) => { parts.push(part); done(); } });
+    res.writeHead = (code, headers) => { out.code = code; out.type = headers['content-type']; res.headersSent = true; };
     try {
       // The list and the host as they are now: the one kept may be from long ago.
       listAt = 0;
@@ -2423,6 +2529,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       log(`${method} ${path}: ${err.message}`);
       if (!res.headersSent) send(res, 400, { error: err.message });
     }
+    await finished(res).catch(() => {});
+    out.body = Buffer.concat(parts);
     return out;
   };
   return app;
