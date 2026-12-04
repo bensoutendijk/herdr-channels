@@ -577,6 +577,8 @@ export function listChannels({ dir, home = homedir(), all = false, only = null, 
       description_path: descriptionPath(dir, c.name), chat: c.chat ?? null, chat_terminal: chatRunning(dir, c.id)?.terminal ?? null,
       routines: c.routines.map((r) => showRoutine(r, Date.now(), { ...WORDS, runs: c.runs })), queued: c.queue.length,
       harness: { tasks: channelHarness(c), chat: c.harness?.chat || DEFAULT_HARNESS },
+      // The chats kept aside from before a change of what the chat runs on: still this channel's sessions.
+      ...(c.chat_was ? { other_chats: Object.values(c.chat_was).filter(Boolean).map((x) => ({ machine: x.machine, session_id: x.session_id })) } : {}),
       // The gate: the channel's notification rules.
       notify: c.notify ?? '',
       tasks: c.tasks.map((t) => showTask(scans, t, cache, far)).sort((a, b) => `${b.added_at}`.localeCompare(`${a.added_at}`)),

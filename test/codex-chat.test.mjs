@@ -128,6 +128,8 @@ test('switching the chat\'s harness keeps the other chat aside, and switching ba
   c = readStore(s.dir).channels[0];
   assert.deepEqual(c.chat, claudeChat, 'the Claude Code session resumes');
   assert.deepEqual(c.chat_was, { codex: codexChat });
+  const [listed] = JSON.parse(await s.ok(['list', '--json'])).channels;
+  assert.deepEqual(listed.other_chats, [{ machine: codexChat.machine, session_id: codexChat.session_id }], 'listed: it is still this channel\'s session');
 });
 
 test('the listener in a Codex chat: hook review answered once, ride-along as context until trusted, notices as turns (queued behind one that runs)', async (t) => {
