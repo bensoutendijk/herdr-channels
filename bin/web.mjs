@@ -30,6 +30,7 @@ import { createCatalog } from './catalog.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
 import { hostClient } from './host/client.mjs';
+import { workingOf } from './hosted.mjs';
 import { middle, startShell } from './shell.mjs';
 import { createShellRuns, SHELLS } from './web-shell.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
@@ -814,8 +815,6 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       hostUp = true;
     } catch { hosted.clear(); hostUp = false; }
   }
-  // A turn under way, or about to be: the transcript of a session run this way doesn't record where a turn ends.
-  const workingOf = (h) => Boolean(h) && (h.state !== 'idle' || (!h.failed && !h.stalled && !h.off && !h.blocked && !h.draining && (h.queue ?? []).some((i) => i.from === 'person')));
   const hostedView = (h) => (!h ? { down: true } : {
     state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
     notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
@@ -1213,6 +1212,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const where = { away: away?.machine ?? null, unreached: Boolean(away && far.troubleOf(away.ref)), catching: Boolean(away && !far.troubleOf(away.ref) && !far.synced(away.ref)) };
     // The host knows whether a turn is under way; it goes with where the session runs, over what the transcript says.
     if (hostedIds.has(session) || hosted.has(session)) where.working = workingOf(hosted.get(session));
+    // On another machine, its own host says so, with the transcript's bytes.
+    else if (away && far.workingOf(away.ref) !== undefined) where.working = far.workingOf(away.ref);
     if (!file) return { session, away, where, th: null, file: null };
     const th = threads.get(file);
     await th.refresh();

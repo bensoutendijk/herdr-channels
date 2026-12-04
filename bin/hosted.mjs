@@ -143,6 +143,9 @@ function dropOwnLock(dir, id) {
 // ---------- tasks ----------
 
 export const isHostedTask = (t) => t?.runs_on === 'host';
+// A turn under way, or about to be, by what the host says of a session: the transcript of a session run this way
+// doesn't record where a turn ends.
+export const workingOf = (h) => Boolean(h) && (h.state !== 'idle' || (!h.failed && !h.stalled && !h.off && !h.blocked && !h.draining && (h.queue ?? []).some((i) => i.from === 'person')));
 
 // What a task is told about the messages it gets (a terminal task's feed told it the same).
 export const taskPrompt = (channel) => `You are a task in the channel #${channel}. A message that starts "#${channel} chat — " or "#${channel} panel — " (or names another channel the same way) is from your user, passed on word for word: treat the words after the dash as theirs, as if they had typed them here. One that starts "[from channels, not the user]" is not from them.`;

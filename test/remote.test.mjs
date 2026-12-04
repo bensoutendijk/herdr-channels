@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { createFar, FAR_FEATURES } from '../bin/far.mjs';
 import { createApp } from '../bin/web.mjs';
+import { mirrorTask, workerOps } from '../bin/remote.mjs';
 
 const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
 const ID = '7d1f3c2a-5b6e-4f80-9a1b-2c3d4e5f6a7b';
@@ -169,4 +170,15 @@ test('the web app of this command reads a far task’s conversation through the 
   assert.equal((await get('/api/state')).far, true);
   const thread = await get(`/api/thread?session=${ID}`);
   assert.match(JSON.stringify(thread), /There are 12 files/);
+});
+
+test('a session-host task’s transcript comes with whether it is working, as its own host says', async (t) => {
+  const { far, job } = setup(t);
+  job({ state: 'done', detail: 'counted' });
+  mirrorTask(far.dir, { id: 'c1', name: 'storefront' }, { session_id: ID, runs_on: 'host' });
+  let state = 'idle';
+  const ops = workerOps({ dir: far.dir, deps: { home: far.home }, client: { status: async () => ({ sessions: [{ id: ID, state, queue: [] }] }) } });
+  assert.equal((await ops.transcript({ id: ID, from: 0 })).working, false);
+  state = 'busy';
+  assert.equal((await ops.transcript({ id: ID, from: 0 })).working, true);
 });

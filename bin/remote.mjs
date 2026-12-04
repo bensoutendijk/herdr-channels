@@ -237,7 +237,12 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
     },
     // A session here, to be filed as a task there.
     find: async ({ id, harness }) => C.findForFiling({ deps, id, harness: harness ?? null }),
-    transcript: async (a) => F.transcript(deps.home, a),
+    transcript: async (a) => {
+      const out = F.transcript(deps.home, a);
+      const t = mirrored(dir, a.id);
+      if (!t || !hosted.isHostedTask(t)) return out;
+      try { return { ...out, working: hosted.workingOf((await client.status()).sessions?.find((h) => h.id === a.id)) }; } catch { return out; } // no host: the transcript alone
+    },
     file: async (a) => F.file(deps.home, a),
     put: async (a) => F.put(join(dir, 'uploads'), a),
     shell: async (a) => (a.live ? live(a) : F.shell(deps.home, a)),
