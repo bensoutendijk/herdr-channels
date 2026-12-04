@@ -18,6 +18,7 @@ import * as P from './prompts.mjs';
 import { waitingFor } from './feed.mjs';
 import { DEFAULT_HARNESS, harnessId } from './harness/index.mjs';
 import { hostClient } from './host/client.mjs';
+import { checkoutOf } from './host/host.mjs';
 import { killLeft } from './host/procs.mjs';
 import { readJournal, writeJournal } from './host/store.mjs';
 
@@ -164,8 +165,10 @@ export function taskSpec({ dir, deps, channel, task: t }) {
   const env = { ...(launch.env ?? {}) };
   delete env[claude.CODE_MODE_ENV];
   const file = t.session_id ? findTranscript(deps.home, t.session_id) : null;
-  // Where it last worked (a worktree it moved into, say), else the folder it started in.
-  const cwd = [claude.transcriptCwd(file), t.folder, deps.projects].find((d) => d && existsSync(d));
+  // Where it last worked, else the folder it started in. Not a worktree it moved into: it is resumed from the checkout
+  // it started in, and goes back there itself (bin/host/host.mjs, checkoutOf).
+  const last = claude.transcriptCwd(file);
+  const cwd = [last && checkoutOf(last) === last ? last : null, t.folder, deps.projects].find((d) => d && existsSync(d));
   return {
     cwd,
     claude: deps.claude,
@@ -314,12 +317,17 @@ export async function moveIdle({ dir, deps, client, tried, log, now = Date.now()
   }
 }
 
-// A resolved task that is doing nothing is let go: its process ends. A message to it brings it back.
+// A resolved task is not resumed or retried, and one that is doing nothing is let go: its process ends. A message to
+// it brings it back.
 export async function restResolved({ dir, client }) {
   const mine = new Set((await client.status()).sessions?.map((s) => s.id) ?? []);
   for (const c of readStore(dir).channels) {
     for (const t of c.tasks) {
-      if (isHostedTask(t) && t.session_id && mine.has(t.session_id) && (t.dismissed_at || c.archived_at)) await client.forget(t.session_id);
+      const since = t.dismissed_at ?? c.archived_at;
+      if (!since || !isHostedTask(t) || !t.session_id || !mine.has(t.session_id)) continue;
+      // A host still on the code from before an update has no `rest`.
+      try { await client.rest(t.session_id, since); } catch { /* it takes the new code once idle */ }
+      await client.forget(t.session_id);
     }
   }
 }

@@ -798,7 +798,10 @@ channels web --port 5000
   <img src="docs/web-plan.png" width="720" alt="The #storefront chat in the web app with a form above the message box: The chat has a plan. Start on it?, then the plan, headed Cart total: multiply price by quantity, with three bullets, and the buttons Start on the plan and Keep planning, beside the words Or say what to change below.">
 - **When a request fails.** An error that ends a turn (the API overloaded, a usage limit, a sign-in
   that ran out) shows as an error and not as an answer, with what to do about it and a button that
-  puts your message back in the box.
+  puts your message back in the box. A task that won't start at all is tried a few times, then marked
+  Stopped with the reason; your message waits for the next one you send.
+
+  <img src="docs/web-task-gave-up.png" width="420" alt="The task Order form open in the web app, marked Stopped. Under its name and again above the message box: It didn't start, 4 times in a row: Claude Code process exited with code 1, error: unknown option '--experimental-sandbox'. Its messages are kept; send one to try again.">
 
   <img src="docs/web-error.png" width="720" alt="The #storefront chat. The plan is in the conversation, marked Approved, with the chat's answer under it. After a further message, a block with an orange border headed It stopped on an error says API Error: 529 Overloaded, a server-side issue, and has a button, Put my message back.">
 - **A task, up close.** An open task is where the code work shows. Under its name: the project folder
@@ -1068,6 +1071,9 @@ closing or updating the web app doesn't stop a turn.
 - **Nothing is lost.** A message is written down before it is handed over. If the host is killed or the
   Mac restarts, each chat and task is brought back, checks what was already done and finishes its turn. An
   update waits until no turn is running.
+- **A session that won't start** is tried a few times, then left: the task or chat says why, your
+  message is kept for the next one you send, and a task's channel chat is told once. Resolving a task
+  ends its retries. A task that moved into a worktree is resumed from the checkout it started in.
 - **A newer Claude Code.** After Claude Code updates, each chat and task takes its next message on the new
   version, in the same conversation.
 - **Not there.** These sessions don't show at claude.ai/code or in the Claude apps. Codex chats and

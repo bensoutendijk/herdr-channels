@@ -54,6 +54,8 @@ export function shellEnv(base = process.env) {
   });
 }
 
+export const sidekickWait = (failures) => Math.min(5000 * 2 ** Math.max(0, failures - 3), 600_000);
+
 function parse(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i += 2) out[argv[i].replace(/^--/, '')] = argv[i + 1];
@@ -89,6 +91,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   let sidekick = null;
   let sidekickAt = 0;
+  let failures = 0;
   let over = false;
   const startSidekick = () => {
     if (over || !args.sidekick) return;
@@ -101,8 +104,11 @@ export async function main(argv = process.argv.slice(2)) {
     sidekick.on('exit', (status) => {
       sidekick = null;
       if (over) return;
-      // It ends itself to start again on new code; anything else is tried again after a moment.
-      const wait = status === RESTART && Date.now() - sidekickAt > 5000 ? 200 : 5000;
+      // It ends itself to start again on new code. Anything else is tried again after a moment, and one that keeps
+      // ending at once less and less often: without it no notice or routine goes out, so it is never given up.
+      const ran = Date.now() - sidekickAt;
+      failures = ran > 60_000 || status === RESTART ? 0 : failures + 1;
+      const wait = status === RESTART && ran > 5000 ? 200 : sidekickWait(failures);
       setTimeout(startSidekick, wait).unref();
     });
   };

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { LOCAL, readStore, updateStore } from '../bin/channels.mjs';
-import { answerPrompt, attendChat, hostedPrompt, messageId, moveChat, moveIdle, moveTask, permissionModeOf, releaseChat, startTask, taskSpec, trusted, NO_HOST } from '../bin/hosted.mjs';
+import { answerPrompt, attendChat, hostedPrompt, messageId, moveChat, moveIdle, moveTask, permissionModeOf, releaseChat, restResolved, startTask, taskSpec, trusted, NO_HOST } from '../bin/hosted.mjs';
 import { hostedView } from '../bin/harness/claude.mjs';
 import { readJournal, writeJournal } from '../bin/host/store.mjs';
 import { createApp, parseThread } from '../bin/web.mjs';
@@ -43,6 +43,7 @@ function fakeHost({ up = true, sessions = [], busy = false } = {}) {
     interrupt: record('interrupt'),
     answer: record('answer'),
     model: record('model'),
+    rest: record('rest'),
     forget: async (...args) => { calls.push(['forget', ...args]); return busy && !args[1]?.force ? { busy: true } : { ok: true }; },
   };
 }
@@ -313,3 +314,41 @@ test('a task another machine’s host runs is not asked of this one', async (t) 
   assert.deepEqual([Object.keys(hosted).includes('near-1'), Object.keys(hosted).includes('far-1')], [true, false]);
 });
 
+
+test('a task’s spec keeps the checkout it started in once it moved into a worktree', (t) => {
+  const { home, projects, dir, deps, channel } = setup(t);
+  const inside = join(projects, '.claude', 'worktrees', 'x');
+  mkdirSync(inside, { recursive: true });
+  transcript(home, TASK, [{ type: 'user', uuid: 'u1', cwd: inside, message: { role: 'user', content: 'hi' } }]);
+  assert.equal(taskSpec({ dir, deps, channel: channel(), task: { session_id: TASK, folder: projects } }).cwd, projects);
+});
+
+test('a task the host gave up on tells its chat once, and a stalled one tells nothing', async (t) => {
+  const { home, dir, deps, channel } = setup(t);
+  updateStore(dir, (s) => {
+    s.channels[0].chat = { machine: LOCAL, session_id: SID, runs_on: 'host', started_at: '2026-01-05T10:00:00.000Z' };
+    s.channels[0].tasks.push({ machine: LOCAL, session_id: TASK, job: null, runs_on: 'host', name: 'pickup', folder: home, added_at: '2026-01-05T10:00:00.000Z' });
+  });
+  const record = { name: 'pickup', spec: { cwd: home }, state: 'idle', stalled: true, queue: [{ uuid: 'q', from: 'person', text: 'more' }], background: [] };
+  assert.equal(hostedView(home, TASK, record).job.state, 'done', 'not working while a start is tried again');
+  const host = fakeHost();
+  const look = async () => {
+    await attendChat({ dir, deps: { ...deps, hosted: () => ({ [TASK]: record }) }, channel: channel(), client: host, seen: new Map(), log: () => {} });
+    return host.calls.filter((c) => c[0] === 'send').map((c) => c[2].text);
+  };
+  assert.deepEqual(await look(), []);
+  Object.assign(record, { stalled: false, failed: 'It didn’t start, 4 times in a row: no.', failedAt: '2026-01-05T10:00:00.000Z' });
+  const said = await look();
+  assert.equal(said.length, 1);
+  assert.match(said[0], /^\[task notice\] Task "pickup" \(.+\) failed and is not being retried: It didn’t start, 4 times in a row: no\. \(1 message waiting for it\)$/);
+  assert.equal((await look()).length, 1, 'once');
+  assert.equal(channel().tasks[0].said.kind, 'failed');
+});
+
+test('a dismissed task’s retries are stopped before it is let go', async (t) => {
+  const { dir } = setup(t);
+  updateStore(dir, (s) => { s.channels[0].tasks.push({ machine: LOCAL, session_id: TASK, job: null, runs_on: 'host', name: 'n', added_at: '2026-01-05T10:00:00.000Z', dismissed_at: '2026-01-06T10:00:00.000Z' }); });
+  const host = fakeHost({ sessions: [{ id: TASK }] });
+  await restResolved({ dir, client: host });
+  assert.deepEqual(host.calls, [['rest', TASK, '2026-01-06T10:00:00.000Z'], ['forget', TASK]]);
+});

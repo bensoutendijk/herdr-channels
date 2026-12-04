@@ -695,7 +695,8 @@ export const terminalJob = (home, sessionId, live) => termJobOf({ home, sessionI
 const lastSaid = new Map(); // transcript → { key, last }
 export function hostedView(home, sid, r) {
   const waiting = r.requests?.[0] ?? null;
-  const queued = !r.failed && (r.queue ?? []).some((i) => i.from !== 'other');
+  // Not under way: given up, dismissed, or a start that failed or has to wait.
+  const queued = !r.failed && !r.off && !r.stalled && (r.queue ?? []).some((i) => i.from !== 'other');
   const status = waiting ? 'waiting' : r.state !== 'idle' || queued ? 'busy' : r.background?.length ? 'shell' : 'idle';
   const live = { sessionId: sid, status, waitingFor: waiting ? waiting.tool : null, pid: r.child?.pid ?? null, kind: 'hosted', name: r.name, nameSource: 'user', cwd: r.spec?.cwd ?? null };
   const file = findTranscript(home, sid);

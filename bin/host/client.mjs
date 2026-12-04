@@ -77,6 +77,7 @@ export function hostClient(dir, { socket = socketPath(dir), timeout = 30_000 } =
     stopJob: (id, job) => call('stop-job', { id, job }),
     ask: (id, what) => call('ask', { id, what }).then((r) => r.answer),
     forget: (id, { force = false } = {}) => call('forget', { id, force }),
+    rest: (id, since) => call('rest', { id, since }),
     watch,
   };
 }
