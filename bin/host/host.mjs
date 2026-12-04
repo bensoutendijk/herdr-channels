@@ -174,6 +174,8 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(spec.append ? { append: spec.append } : {}) },
         ...(spec.settings ? { settings: spec.settings } : {}),
         ...(spec.extraArgs ? { extraArgs: spec.extraArgs } : {}),
+        // A question's options may come with a preview (a layout, a snippet), shown beside the choice.
+        toolConfig: { askUserQuestion: { previewFormat: 'markdown' } },
       };
       const sdk = await query();
       let made = null;

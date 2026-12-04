@@ -403,6 +403,33 @@ test('a task another machine’s host runs is not asked of this one', async (t) 
 });
 
 
+test('"Always allow", a plan’s mode and a form reach the host, for a task’s requests too', async (t) => {
+  const rule = { type: 'addRules', behavior: 'allow', rules: [{ toolName: 'Bash', ruleContent: 'touch:*' }], destination: 'localSettings' };
+  const at = '2026-01-05T10:00:00.000Z';
+  const requests = [
+    { id: 'toolu_1', kind: 'permission', tool: 'Bash', input: { command: 'touch x' }, suggestions: [rule], asked_at: at },
+    { id: 'toolu_2', kind: 'plan', tool: 'ExitPlanMode', input: { plan: '# p' }, asked_at: at },
+    { id: 'el_1', kind: 'elicitation', tool: 'shop', input: { message: 'm', schema: { properties: { n: { type: 'integer' } } } }, asked_at: at },
+  ];
+  const task = '0b1c2d3e-0000-4000-8000-000000000001';
+  const host = fakeHost({ sessions: [{ ...session({ state: 'waiting', requests }), id: task }] });
+  const tasks = [{ machine: 'studio', session_id: task, runs_on: 'host' }];
+  const { post, state, ran } = await web(t, { host, tasks });
+  const seen = (await state()).chat_prompts[task];
+  assert.deepEqual([seen.id, seen.always, seen.more], ['toolu_1', ['Bash(touch:*)'], 2]);
+  const answered = () => host.calls.filter((c) => c[0] === 'answer').at(-1)[3];
+
+  assert.equal((await post('chat-answer', { id: 'toolu_1', decision: 'always' })).status, 200);
+  assert.deepEqual(answered().updatedPermissions, [{ ...rule, destination: 'session' }]);
+  assert.ok(ran.some((a) => a[0] === 'answered' && a[1] === `studio/${task}`), 'the store hears it was answered');
+  assert.equal((await post('chat-answer', { id: 'toolu_2', decision: 'always' })).status, 422, 'a plan takes no standing rule');
+  assert.equal((await post('chat-answer', { id: 'toolu_2', decision: 'allow', mode: 'acceptEdits' })).status, 200);
+  assert.deepEqual(answered().updatedPermissions, [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }]);
+  assert.equal((await post('chat-answer', { id: 'el_1', decision: 'allow', content: { n: 'x' } })).status, 422);
+  assert.equal((await post('chat-answer', { id: 'el_1', decision: 'allow', content: { n: '4' } })).status, 200);
+  assert.deepEqual(answered(), { action: 'accept', content: { n: 4 } });
+});
+
 test('a task’s spec keeps the checkout it started in once it moved into a worktree', (t) => {
   const { home, projects, dir, deps, channel } = setup(t);
   const inside = join(projects, '.claude', 'worktrees', 'x');

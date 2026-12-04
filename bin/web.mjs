@@ -25,6 +25,7 @@ import { liveOutputs, plainOutput, tailOf } from './live.mjs';
 
 import * as P from './prompts.mjs';
 import { counted, gitChanges } from './changes.mjs';
+import { askDetail, formContent, formFields, PLAN_MODES, ruleWords, sessionRules } from './asks.mjs';
 import { changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
 import { commandList, modelList, refusal, serverList, slashOf, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
@@ -851,9 +852,26 @@ export function stuckOf(ids, live, held, since, { now = Date.now(), after = STUC
 // The server. `run(args, { input })` runs the store's `channels` command and answers { code, out, err };
 // A chat's held prompt as the page draws it: a question's options, or what a permission is for.
 export function promptView(p) {
+  const option = (o) => ({ label: `${o.label ?? ''}`, description: `${o.description ?? ''}`, ...(o.preview ? { preview: `${o.preview}`.slice(0, 20_000) } : {}) });
+  const question = (q) => ({ question: `${q.question ?? ''}`, multi: Boolean(q.multiSelect), ...(q.header ? { header: `${q.header}` } : {}), options: (q.options ?? []).map(option) });
   return {
     id: p.id, kind: p.kind, tool: p.tool, at: p.asked_at, lines: P.promptLines(p), ...(P.planOf(p) === null ? {} : { plan: P.planOf(p) }),
-    questions: p.kind === 'question' ? p.input.questions.map((q) => ({ question: `${q.question ?? ''}`, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: `${o.label ?? ''}`, description: `${o.description ?? ''}` })) })) : [],
+    questions: p.kind === 'question' ? p.input.questions.map(question) : [],
+    ...(p.kind === 'question' || P.planOf(p) !== null ? {} : { ...askDetail(p.tool, p.input), ...(p.input?.description ? { description: `${p.input.description}` } : {}) }),
+  };
+}
+
+// A request the session host holds, as the page draws it: the same, with what only the host knows of it. `mode` is
+// the session's permission mode.
+export function requestView(r, mode = null) {
+  if (r.kind === 'elicitation') {
+    const url = /^https?:\/\//i.test(r.input.url ?? '') ? r.input.url : null;
+    return { id: r.id, kind: 'elicitation', tool: r.tool, at: r.asked_at, hosted: true, lines: [r.input.message || `${r.tool} asks for something.`], url, fields: url ? null : formFields(r.input.schema), questions: [] };
+  }
+  const always = r.kind === 'permission' ? ruleWords(sessionRules(r.suggestions, mode)) : [];
+  return {
+    ...promptView(r), hosted: true, ...(always.length ? { always } : {}), ...(r.reason ? { reason: `${r.reason}` } : {}),
+    ...(r.title ? { title: `${r.title}` } : {}), ...(r.agent ? { agent: true } : {}), ...(r.careful ? { careful: true } : {}),
   };
 }
 
@@ -869,7 +887,7 @@ export function chatAnswer(record, data) {
     if (!said) throw new Error('Nothing to answer with.');
     return { decision: 'answer', answers: P.answersFrom(record, said) };
   }
-  return data.decision === 'allow' ? { decision: 'allow' } : { decision: 'deny', said: said || null };
+  return data.decision === 'allow' || data.decision === 'always' ? { decision: 'allow' } : { decision: 'deny', said: said || null };
 }
 
 // `far` (bin/far.mjs) reads tasks on other machines, for a store whose command files them; `features` is what
@@ -923,10 +941,6 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
     notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
   });
-  // A request of a hosted chat, as the page draws a chat's prompt.
-  const requestView = (r) => (r.kind === 'elicitation'
-    ? { id: r.id, kind: 'elicitation', tool: r.tool, at: r.asked_at, lines: [r.input.message || `${r.tool} asks for something.`], url: /^https?:\/\//i.test(r.input.url ?? '') ? r.input.url : null, questions: [] }
-    : promptView(r));
   const hostChanged = (session) => {
     if (session) look(session);
     listSoon ??= setTimeout(() => { listSoon = null; if (clients.size) lookList(); }, 60);
@@ -1268,9 +1282,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (hostedIds.size) {
       data.hosted = Object.fromEntries([...hostedIds].map((id) => [id, hostedView(hosted.get(id))]));
       for (const id of hostedIds) {
-        const first = hosted.get(id)?.requests?.[0];
-        // A task's question or permission is read with the task; what a tool server asks of one has no other way in.
-        if (first && (hostedChats.has(id) || first.kind === 'elicitation')) data.chat_prompts = { ...data.chat_prompts, [id]: requestView(first) };
+        // A chat's or a task's, the oldest first: the next one shows once it is answered.
+        const h = hosted.get(id);
+        const first = h?.requests?.[0];
+        if (first) data.chat_prompts = { ...data.chat_prompts, [id]: { ...requestView(first, h.mode), ...(h.requests.length > 1 ? { more: h.requests.length - 1 } : {}) } };
       }
     }
     // A store with a command of its own: what that command can do, and whether tasks on its other machines read here.
@@ -1456,13 +1471,31 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const record = (h.requests ?? []).find((r) => r.id === data.id);
       if (!record) continue;
       let result;
-      if (record.kind === 'elicitation') result = { action: data.decision === 'allow' ? 'accept' : 'decline' };
-      else {
+      if (record.kind === 'elicitation') {
+        result = { action: data.decision === 'allow' ? 'accept' : 'decline' };
+        const fields = result.action === 'accept' && !record.input.url ? formFields(record.input.schema) : null;
+        if (fields) {
+          const filled = formContent(fields, data.content);
+          if (filled.error) return { code: 422, body: { error: filled.error } };
+          result.content = filled.content;
+        }
+      } else {
         result = P.decisionFor(record, chatAnswer(record, data));
         if (!result) return { code: 422, body: { error: 'Answer each of its questions.' } };
-        if (result.behavior === 'allow' && !result.updatedInput) result = { ...result, updatedInput: record.input };
+        if (result.behavior === 'allow') {
+          if (!result.updatedInput) result = { ...result, updatedInput: record.input };
+          // The rules come from the request the host holds, never from the page.
+          const updates = record.tool === P.PLAN_TOOL
+            ? (PLAN_MODES.includes(data.mode) ? [{ type: 'setMode', mode: data.mode, destination: 'session' }] : [])
+            : data.decision === 'always' ? sessionRules(record.suggestions, h.mode) : [];
+          if (data.decision === 'always' && !updates.length) return { code: 422, body: { error: 'There is no rule to add for this one. Allow it once.' } };
+          if (updates.length) result = { ...result, updatedPermissions: updates };
+        }
       }
       try { await host.answer(h.id, record.id, result); } catch (err) { return { code: 409, body: { error: err.message } }; }
+      // A task's question was news for its channel: the store takes that back.
+      const machine = listText ? JSON.parse(listText).machine : null;
+      if (!features && machine && !hostedChats.has(h.id)) await run(['answered', `${machine}/${h.id}`]).catch((err) => log(err.message));
       lookList({ all: true });
       return { code: 200, body: { ok: true } };
     }
@@ -1844,6 +1877,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (!promptDir) return send(res, 404, { error: 'Not something this page can do.' });
       const record = P.pendingPrompts(promptDir).find((p) => p.id === data.id && SESSION.test(p.session_id));
       if (!record) return send(res, 409, { error: 'That was already answered.' });
+      if (data.decision === 'always' || data.mode) return send(res, 422, { error: 'This session’s terminal only takes yes or no from here.' });
       const answer = chatAnswer(record, data);
       let result;
       try { result = await P.deliverAnswer(promptDir, record, answer); } catch (err) { return send(res, 422, { error: oneLine(err.message, 300) }); }

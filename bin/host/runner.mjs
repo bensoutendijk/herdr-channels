@@ -72,10 +72,12 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
         return hold({
           id: `${opts.toolUseID}`, kind: kindOf(tool, toolInput), tool, input: toolInput, asked_at: new Date().toISOString(),
           ...(opts.decisionReason ? { reason: `${opts.decisionReason}` } : {}), ...(opts.title ? { title: `${opts.title}` } : {}), ...(opts.agentID ? { agent: `${opts.agentID}` } : {}),
+          // What "Always allow" would add, and whether the call must not be approved by one stray key.
+          ...(opts.suggestions?.length && !opts.suppressAlwaysAllowRule ? { suggestions: opts.suggestions } : {}), ...(opts.defaultToNo ? { careful: true } : {}),
         }, opts.signal, denied);
       },
       onElicitation: (req, opts) => hold({
-        id: `${opts.requestId}`, kind: 'elicitation', tool: `${req.serverName}`, input: { message: `${req.message ?? ''}`, mode: req.mode ?? 'form', url: req.url ?? null }, asked_at: new Date().toISOString(),
+        id: `${opts.requestId}`, kind: 'elicitation', tool: `${req.serverName}`, input: { message: `${req.message ?? ''}`, mode: req.mode ?? 'form', url: req.url ?? null, schema: req.requestedSchema ?? null }, asked_at: new Date().toISOString(),
       }, opts.signal, () => ({ action: 'cancel' })),
     },
   });

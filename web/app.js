@@ -15,6 +15,7 @@ import { byFile, countHtml, diffHtml, hunksOf } from './diff.js';
 import * as C from './controls.js';
 import { ic, st } from './icons.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
+import { answerOf, answersOf, askHtml, askState, formValues } from './ask.js';
 import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -42,6 +43,8 @@ const S = {
   usage: null, // the account's limits, as last asked: { limits, error }
   recall: null, // a sent message brought back with ↑: { box, n, text }
   picks: new Map(), // task ref → { step, answers: [] } in a question form
+  asks: new Map(), // a held request's id → what is picked in its form (web/ask.js askState)
+  typed: {}, // a box in such a form → what is typed or ticked in it, kept through redraws
   trouble: null,
   ver: null, // what the server runs: { version, build, page, since }
   grace: 0, // until when a server that said it is starting again isn't "not answering"
@@ -306,6 +309,7 @@ const RESUME = 'channels:resume';
 const stale = () => Boolean(PAGE && S.ver?.page && S.ver.page !== PAGE);
 function quiet() {
   if (S.overlay || S.layer || S.lightbox || S.menu || S.voice || S.picks.size) return false;
+  if (Object.values(S.data?.chat_prompts ?? {}).some((p) => S.asks.has(p.id) || Object.entries(S.typed).some(([k, v]) => v && k.startsWith(`${p.id}:`)))) return false;
   if ([...S.atts.values()].some((l) => l.length) || S.reply.size || [...S.pending.values()].some((l) => l.length)) return false;
   const el = document.activeElement;
   if (el?.matches?.('input, textarea, [contenteditable]') && !el.matches('#say, #tsay') && el.value) return false;
@@ -727,7 +731,7 @@ const ERROR_HINTS = {
 };
 
 // A plan the session asks to start on, as the form above the message box: the plan whole, then yes or no.
-const planDock = (plan, who, yes, no) => `<div class="dock" role="group" aria-label="${who} asks to start on a plan"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('file', 16)}</span><span>${who} has a plan. Start on it?</span></div><div class="plan-bd dock-plan">${bubbles(plan, (s) => s).map((b) => b.html).join('')}</div><div class="btns"><button class="btn pri" ${yes}>Start on the plan</button><button class="btn" ${no}>Keep planning</button><span class="help" style="flex:1;text-align:right">Or say what to change below.</span></div></div>`;
+const planDock = (plan, who, yes, no) => `<div class="dock" role="group" aria-label="${who} asks to start on a plan"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('file', 16)}</span><span>${who} has a plan. Start on it?</span></div><div class="plan-bd dock-plan">${bubbles(plan, (s) => s).map((b) => b.html).join('')}</div><div class="btns"><button class="btn pri" data-go ${yes}>Start on the plan</button><button class="btn" ${no}>Keep planning</button><span class="help" style="flex:1;text-align:right">Or say what to change below.</span></div></div>`;
 
 // A conversation's items as HTML. `chat` is the channel whose chat this is (null for a task's own view).
 function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
@@ -806,7 +810,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       const hint = ERROR_HINTS[it.kind] ?? '';
       out.push(`<div class="err" ${mark} role="alert"><b>${ic('shield', 14)}It stopped on an error</b><span>${esc(it.text)}</span>${hint ? `<span class="mut">${esc(hint)}</span>` : ''}${last?.text && idx === items.length - 1 ? `<button class="btn" data-act="retry" data-box="${task ? 'tsay' : 'say'}" data-text="${esc(last.text)}">Put my message back</button>` : ''}</div>`);
     } else if (it.t === 'plan') {
-      const waiting = it.state === 'asked' && (chat ? chatPrompt(chat)?.plan : task && S.reads.get(refOf(task))?.summary?.prompt?.plan);
+      const waiting = it.state === 'asked' && (chat ? chatPrompt(chat)?.plan : task && (taskAsk(task)?.plan || S.reads.get(refOf(task))?.summary?.prompt?.plan));
       if (waiting && idx === items.length - 1) return; // it is in the form above the message box
       out.push(`<div class="plan" ${mark}><div class="plan-hd">${ic('file', 13)}<span>Plan</span><span class="sp"></span><span class="mut">${it.state === 'approved' ? 'Approved' : it.state === 'declined' ? 'Not approved' : 'Not answered yet'}</span></div><div class="plan-bd">${bubbles(it.text, links).map((b) => b.html).join('')}</div></div>`);
     } else if (it.t === 'stopped') {
@@ -959,7 +963,7 @@ function promptHtml(t, summary) {
   const ref = refOf(t);
   if (p.plan) return planDock(p.plan, 'This task', `data-act="approve" data-ref="${esc(ref)}" data-decision="allow"`, `data-act="approve" data-ref="${esc(ref)}" data-decision="deny"`);
   if (p.kind !== 'question') {
-    return `<div class="dock"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>It asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-act="approve" data-ref="${esc(ref)}" data-decision="allow">Allow once</button><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Deny</button></div></div>`;
+    return `<div class="dock"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>It asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-go data-act="approve" data-ref="${esc(ref)}" data-decision="allow">Allow once</button><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Deny</button></div></div>`;
   }
   const qs = questionsOf(summary);
   if (!qs.length) return '';
@@ -970,8 +974,8 @@ function promptHtml(t, summary) {
   const on = (label) => (q.multi ? chosen.includes(label) : chosen === label);
   const any = q.multi ? chosen.length > 0 : Boolean(chosen);
   return `<div class="dock" role="group" aria-label="Question ${step + 1} of ${qs.length}"><div class="dock-hd"><span style="flex:1">${esc(q.question)}</span>${qs.length > 1 ? `<span class="help" style="font-weight:400">${step + 1} of ${qs.length}</span>` : ''}</div>
-<div>${q.options.map((o) => `<button class="qopt${on(o.label) ? ' on' : ''}" data-act="choose" data-ref="${esc(ref)}" data-label="${esc(o.label)}"><span class="mark${q.multi ? ' box' : ''}"></span><span>${esc(o.label)}${o.description ? `<span class="d">${esc(o.description)}</span>` : ''}</span></button>`).join('')}</div>
-<div class="btns" style="justify-content:flex-end"><span class="help" style="flex:1">${q.multi ? 'Pick one or more. ' : ''}Or answer in your own words below.</span><button class="btn pri" data-act="answer" data-ref="${esc(ref)}" ${any ? '' : 'disabled'}>${step + 1 < qs.length ? 'Next' : 'Send'}</button></div></div>`;
+<div>${q.options.map((o, i) => `<button class="qopt${on(o.label) ? ' on' : ''}" data-act="choose" data-ref="${esc(ref)}" data-label="${esc(o.label)}" data-pick="${i + 1}"><span class="mark${q.multi ? ' box' : ''}"></span><span>${esc(o.label)}${o.description ? `<span class="d">${esc(o.description)}</span>` : ''}</span></button>`).join('')}</div>
+<div class="btns" style="justify-content:flex-end"><span class="help" style="flex:1">${q.multi ? 'Pick one or more. ' : ''}Or answer in your own words below.</span><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Skip</button><button class="btn pri" data-go data-act="answer" data-ref="${esc(ref)}" ${any ? '' : 'disabled'}>${step + 1 < qs.length ? 'Next' : 'Send'}</button></div></div>`;
 }
 
 // The chat's own prompt, docked above the message box: its question as a form, one question at a time, or what it
@@ -992,28 +996,29 @@ function hostLinesHtml(sid, what, said = null) {
   return lines.map(([kind, text]) => `<div class="hostline${kind ? ` ${kind}` : ''}" role="${kind ? 'alert' : 'status'}">${esc(text)}</div>`).join('');
 }
 
-function elicitationHtml(p) {
-  return `<div class="dock" role="group" aria-label="A tool server asks for something"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>${esc(p.tool)} asks for something</span></div><div>${esc((p.lines ?? []).join('\n'))}</div>${p.url ? `<div><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Open its page</a>, then say it is done.</div>` : '<div class="help">It asks with a form this page can’t fill in yet, so it can only be declined.</div>'}<div class="btns">${p.url ? `<button class="btn pri" data-act="chat-allow" data-id="${esc(p.id)}">Done</button>` : ''}<button class="btn" data-act="chat-deny" data-id="${esc(p.id)}">Decline</button></div></div>`;
+// A request the page holds whole (web/ask.js): the chat's, or a task's that the session host runs.
+const heldAsk = (p, who) => askHtml(p, { who, state: S.asks.get(p.id), typed: S.typed, md: (text) => bubbles(text, (s) => s).map((b) => b.html).join(''), mod: MAC ? '⌘' : 'Ctrl ' });
+const askOf = (id) => Object.values(S.data?.chat_prompts ?? {}).find((p) => p.id === id) ?? null;
+const taskAsk = (t) => (t?.session_id && !t.dismissed ? S.data?.chat_prompts?.[t.session_id] ?? null : null);
+const askStateOf = (id) => { if (!S.asks.has(id)) S.asks.set(id, askState()); return S.asks.get(id); };
+// An answer to a held request. What was picked and typed goes once it is taken.
+async function reply(id, answer) {
+  if (!(await post('chat-answer', { id, ...answer }))) return;
+  S.asks.delete(id);
+  for (const k of Object.keys(S.typed)) if (k.startsWith(`${id}:`)) delete S.typed[k];
+}
+const noteOf = (id) => `${S.typed[`${id}:note`] ?? ''}`.trim();
+// On a question's last step the answers go; before it, the next one shows.
+async function stepOn(p, state) {
+  if (state.step + 1 < p.questions.length) { state.step++; render(); return; }
+  const answers = answersOf(p, state, S.typed);
+  await reply(p.id, answers ? { answers } : { decision: 'deny' });
 }
 
 function chatDockHtml(c) {
   const p = chatPrompt(c);
-  if (p?.kind === 'elicitation') return elicitationHtml(p);
   if (!p) return stuckHtml(c.chat?.session_id, 'The chat', '<span class="help">Stop ends the turn it is in.</span>');
-  if (p.plan) return planDock(p.plan, 'The chat', `data-act="chat-allow" data-id="${esc(p.id)}"`, `data-act="chat-deny" data-id="${esc(p.id)}"`);
-  if (p.kind !== 'question') {
-    return `<div class="dock" role="group" aria-label="The chat asks to go ahead"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>The chat asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-act="chat-allow" data-id="${esc(p.id)}">Allow once</button><button class="btn" data-act="chat-deny" data-id="${esc(p.id)}">Deny</button><span class="help" style="flex:1;text-align:right">Or say what to do instead below.</span></div></div>`;
-  }
-  const key = `chat:${p.id}`;
-  const pick = S.picks.get(key) ?? { step: 0, answers: [] };
-  const step = Math.min(pick.step, p.questions.length - 1);
-  const q = p.questions[step];
-  const chosen = pick.answers[step] ?? (q.multi ? [] : null);
-  const on = (label) => (q.multi ? chosen.includes(label) : chosen === label);
-  const any = q.multi ? chosen.length > 0 : Boolean(chosen);
-  return `<div class="dock" role="group" aria-label="Question ${step + 1} of ${p.questions.length}"><div class="dock-hd"><span style="flex:1">${esc(q.question)}</span>${p.questions.length > 1 ? `<span class="help" style="font-weight:400">${step + 1} of ${p.questions.length}</span>` : ''}</div>
-<div>${q.options.map((o) => `<button class="qopt${on(o.label) ? ' on' : ''}" data-act="chat-choose" data-id="${esc(p.id)}" data-label="${esc(o.label)}"><span class="mark${q.multi ? ' box' : ''}"></span><span>${esc(o.label)}${o.description ? `<span class="d">${esc(o.description)}</span>` : ''}</span></button>`).join('')}</div>
-<div class="btns" style="justify-content:flex-end"><span class="help" style="flex:1">${q.multi ? 'Pick one or more. ' : ''}Or answer in your own words below.</span><button class="btn pri" data-act="chat-answer" data-id="${esc(p.id)}" ${any ? '' : 'disabled'}>${step + 1 < p.questions.length ? 'Next' : 'Send'}</button></div></div>`;
+  return heldAsk(p, 'The chat');
 }
 
 function taskHtml() {
@@ -1078,9 +1083,21 @@ function put(id, html) {
   if (S.html[id] === html) return false;
   S.html[id] = html;
   const el = $(`#${id}`);
-  const had = document.activeElement && el.contains(document.activeElement) ? whereIs(document.activeElement) : null;
+  const active = document.activeElement && el.contains(document.activeElement) ? document.activeElement : null;
+  const had = active ? whereIs(active) : null;
+  const at = active?.dataset?.typed == null ? null : [active.selectionStart, active.selectionEnd];
   el.innerHTML = html;
-  if (had) { try { el.querySelector(had)?.focus({ preventScroll: true }); } catch { /* nothing like it now */ } }
+  for (const box of el.querySelectorAll('[data-typed]')) {
+    const v = S.typed[box.dataset.typed];
+    if (v !== undefined) { if (box.type === 'checkbox') box.checked = v; else box.value = v; }
+  }
+  if (had) {
+    try {
+      const now = el.querySelector(had);
+      now?.focus({ preventScroll: true });
+      if (at && at[0] != null) now?.setSelectionRange(at[0], at[1]);
+    } catch { /* nothing like it now, or a box with no cursor to set */ }
+  }
   return true;
 }
 const whereIs = (el) => {
@@ -1180,7 +1197,7 @@ function render() {
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
     shellCards($('#tshells'), inTask && t ? `task:${refOf(t)}` : null, t?.session_id);
-    put('pan-dock', inTask && t ? `${hostedHere(t) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${S.data?.chat_prompts?.[t.session_id]?.kind === 'elicitation' ? elicitationHtml(S.data.chat_prompts[t.session_id]) : promptHtml(t, S.reads.get(refOf(t))?.summary)}` : '');
+    put('pan-dock', inTask && t ? `${hostedHere(t) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     S.panKey = S.route.task;
@@ -1188,7 +1205,7 @@ function render() {
     if (t) drawControls('tsay');
     $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && t.standing === 'working');
     $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && t.standing === 'working'));
-    if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : needs(t) ? 'Or answer in your own words' : 'Message this task';
+    if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : taskAsk(t)?.kind === 'permission' || taskAsk(t)?.plan ? 'Or say what to do instead' : needs(t) ? 'Or answer in your own words' : 'Message this task';
   }
   for (const box of ['say', 'tsay']) {
     put(`${box}-top`, topHtml(box));
@@ -2105,6 +2122,8 @@ const KEYS = [
   ['Run a shell command', '! at the start of a message'],
   ['Talk', 'hold Space'],
   ['Bring back your last message', '↑ in an empty box'],
+  ['Allow, start or send what it asks', `${MOD}Enter, outside a box or in an empty one`],
+  ['Pick a question’s option', '1 to 9, outside a box'],
   ['Stop what is running', 'Esc in the message box'],
   ['Open or close the tasks', `${MOD}.`],
   ['The menu for a message, channel or task', 'right-click, or press and hold'],
@@ -2475,27 +2494,34 @@ const ACTS = {
     const said = p.answers.map((a) => (Array.isArray(a) ? a.join(', ') : a));
     await tell(ref, qs.length > 1 ? said.map((a, i) => `${i + 1}. ${a}`).join('\n') : said[0]);
   },
-  'chat-allow': (el) => post('chat-answer', { id: el.dataset.id, decision: 'allow' }),
-  'chat-deny': (el) => post('chat-answer', { id: el.dataset.id, decision: 'deny' }),
-  'chat-choose': (el) => {
-    const p = chatPrompt(current());
+  'ask-allow': (el) => reply(el.dataset.id, { decision: 'allow' }),
+  'ask-always': (el) => reply(el.dataset.id, { decision: 'always' }),
+  'ask-plan': (el) => reply(el.dataset.id, { decision: 'allow', mode: el.dataset.mode }),
+  'ask-deny': (el) => reply(el.dataset.id, { decision: 'deny', ...(noteOf(el.dataset.id) ? { said: noteOf(el.dataset.id) } : {}) }),
+  'ask-note': (el) => { const id = el.dataset.id; askStateOf(id).note = true; render(); document.getElementById(`ty-${id}:note`)?.focus(); },
+  'ask-submit': (el) => { const p = askOf(el.dataset.id); if (p) reply(p.id, { decision: 'allow', content: formValues(p, S.typed) }); },
+  'ask-pick': (el) => {
+    const p = askOf(el.dataset.id);
     if (!p) return;
-    const key = `chat:${p.id}`;
-    const pick = S.picks.get(key) ?? { step: 0, answers: [] };
-    const q = p.questions[pick.step];
+    const state = askStateOf(p.id);
+    const step = Math.min(state.step, p.questions.length - 1);
     const label = el.dataset.label;
-    if (q.multi) { const had = pick.answers[pick.step] ?? []; pick.answers[pick.step] = had.includes(label) ? had.filter((x) => x !== label) : [...had, label]; } else pick.answers[pick.step] = label;
-    S.picks.set(key, pick);
+    state.skipped[step] = false;
+    if (p.questions[step].multi) {
+      const had = state.answers[step] ?? [];
+      state.answers[step] = had.includes(label) ? had.filter((x) => x !== label) : [...had, label];
+    } else {
+      // A pick takes the place of words typed for it.
+      state.answers[step] = label;
+      delete S.typed[`${p.id}:own:${step}`];
+      const own = document.getElementById(`ty-${p.id}:own:${step}`);
+      if (own) own.value = '';
+    }
     render();
   },
-  'chat-answer': async () => {
-    const p = chatPrompt(current());
-    const pick = p ? S.picks.get(`chat:${p.id}`) : null;
-    if (!pick) return;
-    if (pick.step + 1 < p.questions.length) { pick.step++; render(); return; }
-    S.picks.delete(`chat:${p.id}`);
-    await post('chat-answer', { id: p.id, answers: p.questions.map((q, i) => (Array.isArray(pick.answers[i]) ? pick.answers[i].join(', ') : pick.answers[i] ?? '')) });
-  },
+  'ask-back': (el) => { const state = askStateOf(el.dataset.id); state.step = Math.max(0, state.step - 1); render(); },
+  'ask-skip': async (el) => { const p = askOf(el.dataset.id); if (!p) return; const state = askStateOf(p.id); state.skipped[state.step] = true; await stepOn(p, state); },
+  'ask-next': async (el) => { const p = askOf(el.dataset.id); if (!p) return; const state = askStateOf(p.id); if (!answerOf(p, state, S.typed, state.step)) return; state.skipped[state.step] = false; await stepOn(p, state); },
   'task-menu': () => { S.overlay = S.overlay?.kind === 'task-menu' ? null : { kind: 'task-menu' }; render(); },
   'task-rename': (el) => { const t = taskByRef(el.dataset.ref); S.overlay = { kind: 'rename-task', ref: el.dataset.ref, name: t?.name ?? '' }; render(); const i = $('#rt-name'); i?.focus(); i?.select(); },
   'task-move': async (el) => { const ref = el.dataset.ref; S.overlay = null; if (await post('task-move', { ref, channel: el.dataset.channel })) go({ channel: el.dataset.channel, pane: 'tasks', task: ref }, { replace: true }); },
@@ -2735,6 +2761,32 @@ function start() {
     space = { timer: setTimeout(() => { space = null; startVoice(box, true); }, 280) };
     return true;
   };
+  // ⌘↵ allows or goes on and a number picks, in the form above a message box: never while something is being typed.
+  const askKey = (e) => {
+    if (e.repeat || e.isComposing || e.altKey || e.shiftKey || S.overlay || S.menu || S.layer || S.lightbox) return false;
+    const t = e.target;
+    const typing = Boolean(t.matches?.('input:not([type=checkbox]), textarea, select, [contenteditable]'));
+    const emptyBox = Boolean(t.matches?.('#say, #tsay')) && !t.value;
+    const enter = e.key === 'Enter' && (e.metaKey || e.ctrlKey) && (!typing || emptyBox);
+    const digit = /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !typing;
+    if (!enter && !digit) return false;
+    // The task's own when the keyboard is in its panel, else the chat's, else the one on screen.
+    const shown = (sel) => { const el = $(sel); return el && !el.closest('[hidden]') ? el : null; };
+    const dock = t.closest?.('#pan') ? shown('#pan-dock .dock') : shown('#above .dock') ?? shown('#pan-dock .dock');
+    const hit = dock?.querySelector(enter ? '[data-go]' : `[data-pick="${e.key}"]`);
+    if (!hit) return false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    hit.click();
+    return true;
+  };
+  // A box in such a form: kept as it is typed, and Enter in a one-line one goes on.
+  for (const ev of ['input', 'change']) app.addEventListener(ev, (e) => { const key = e.target.dataset?.typed; if (key == null) return; S.typed[key] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; render(); });
+  app.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.metaKey || e.ctrlKey || e.isComposing || e.keyCode === 229 || !e.target.matches?.('input[data-enter]')) return;
+    e.preventDefault();
+    e.target.closest('.dock')?.querySelector('[data-go]')?.click();
+  });
   document.addEventListener('keydown', (e) => {
     if (S.mpick && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); const box = S.mpick.box; S.mpick = null; render(); $(`#${box}`).focus(); return; }
     // The / menu: arrows move, Enter or Tab picks, Escape closes it and leaves what was typed.
@@ -2767,6 +2819,7 @@ function start() {
       }
       if (e.key === 'Tab') { e.preventDefault(); return; }
     }
+    if (askKey(e)) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
       if (e.key === 'k') { e.preventDefault(); if (S.layer?.kind === 'switch') closeLayer(); else if (!S.overlay && !S.lightbox) openLayer('switch'); return; }
       if (e.key === '/') { e.preventDefault(); if (S.layer?.kind === 'keys') closeLayer(); else if (!S.overlay && !S.lightbox) openLayer('keys'); return; }

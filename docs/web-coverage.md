@@ -22,13 +22,13 @@ before the terminal parts were removed.
 | What | Chat | Task | In the web app |
 | --- | --- | --- | --- |
 | **Open gaps, most painful first** | | | |
-| Dialogs at a session's start: folder trust, .mcp.json or CLAUDE.md import approval | partly | partly | A session the host runs shows no dialogs: a task starts only in a folder you have already trusted in Claude Code (else it says so), and a folder's .mcp.json servers connect without their own approval (CLAUDE.md import approval not tried). |
-| Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | A session the host runs has no terminal screens to get stuck on; an MCP server asking for input gets Allow or Decline and its link, not its form (not tried). A background task (a computer the host can’t run on) waiting on one is said to be waiting on something the page can’t show. |
+| Dialogs at a session's start: folder trust, .mcp.json or CLAUDE.md import approval | partly | partly | A session the host runs shows no dialogs: a task starts only in a folder you have already trusted in Claude Code (else it says so), and a folder's .mcp.json servers connect without their own approval (CLAUDE.md import approval not tried). A session still in a terminal: answer them once there; the page may say nothing (not tried). |
+| Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | A session the host runs has no terminal screens to get stuck on; an MCP server asking for input gets its form, or its link (not tried with a real server). A session still in a terminal: the page says it is waiting there and it can’t be answered from the page. |
 | @ completion of files, folders and agents | missing | missing | No list pops up while typing @. |
 | Context left, and how close to a usage limit | works | works | A percentage and a usage ring by the message box, each opening to its breakdown, and a line above the box when either is nearly gone (not tried live). |
 | Thinking | missing | missing | Never shown, not even collapsed. |
 | Retrying an API request, a stalled reply | partly | partly | A line says it is retrying (not tried). |
-| "Yes, and don't ask again" on a permission prompt | missing | missing | Allow once or Deny only, on purpose today: an answer from the page never makes a standing rule. |
+| "Yes, and don't ask again" on a permission prompt | works | works | "Always allow", for this session only, with the rule it adds. Not on a task on another computer or a session in a terminal (not tried live). |
 | A queued message | partly | partly | It reads it mid-turn. It can’t be taken back. |
 | Seeing all changes (/diff) | works | works | A Changes view: the folder’s diff and the conversation’s edits (not tried). |
 | Syntax highlighting in code | missing | missing | Plain monospace. |
@@ -94,10 +94,10 @@ before the terminal parts were removed.
 | Task list view (Ctrl+T) | works | works | The tasks panel (⌘.). |
 | "You should know" notes and survey cards | missing | missing | Not drawn. |
 | **Prompts and dialogs it asks you** | | | |
-| Permission prompt | works | works | Allow once or Deny above the message box; typed words say what to do instead. |
+| Permission prompt | works | works | Allow once, Always allow or Deny with a note; the command or change whole; ⌘↵ allows. Typed words say what to do instead. |
 | A subagent's permission prompt | works | works | Comes up the same way (tried in a chat). |
-| A question (AskUserQuestion) | works | works | Options, one or several choices, several questions, your own words. |
-| Plan approval | works | works | The plan whole, Start or Keep planning, kept marked in the conversation. No choice of mode to start in: auto stays. |
+| A question (AskUserQuestion) | works | works | Options with their previews and number keys, one or several choices, several questions with Back, your own words, Skip. |
+| Plan approval | works | works | The plan whole; start it as the session was, accepting edits, or asking before edits; or keep planning with a note. |
 | Auto mode blocking something | partly | partly | The session says so in its reply; no "Recently blocked" list or retry. |
 | Sandbox network and workflow launch prompts | partly | partly | Not tried; they would show as a plain permission prompt if the hook gets them. |
 | Model change, usage credits, stale-resume and autocompact questions | partly | partly | Same as the first row: said, not answerable. Not tried. |
@@ -205,7 +205,7 @@ they run is pull request 140, so it has no row.
 | 5 | Stopping one background command, helper or workflow | A stop button on each. | A stop button on each, on a session this computer’s host runs (tried on a command in a chat; helpers and workflows not tried). | closed |
 | 6 | How full the context is | A percentage, and what fills it. | A percentage by the message box after each turn, opening to what fills it, with Compact (not tried live). | closed |
 | 7 | How close to a usage limit | A ring by the message box; the weekly share and when it resets. A warning near it. | A ring by the message box opening to each limit and when it resets; a line above the box from 80% or when the session says so (not tried live). | closed |
-| 8 | An edit waiting for permission | The diff, highlighted, before you allow it. | A few lines of plain text. | open |
+| 8 | An edit waiting for permission | The diff, highlighted, before you allow it. | The command whole, or the file with the lines taken out and put in, before you allow it, in a chat and a task here. No syntax colours. | closed |
 | 9 | A change to a file | Line numbers, only the changed lines marked, a +N −N count. | Line numbers, only the changed lines marked (a rewritten file too), +N −N on the step. Not tried in a browser. | closed |
 | 10 | What a turn changed | A line per file with +N −N under the reply, opening its diff. | A line per changed file with +N −N under the turn’s reply, opening its diff. A helper’s edits are not among them. Not tried in a browser. | closed |
 | 11 | All changes (/diff) | A Changes view. | /diff, a file line under a reply, or Changes beside a task’s folder opens a Changes view: what git has in the folder, and the edits made in the conversation. A task on another computer: the edits only. Not tried in a browser. | closed |
@@ -220,10 +220,10 @@ they run is pull request 140, so it has no row.
 | 20 | A checklist in a reply | Drawn as ticked boxes. | Shows "[x]" and "[ ]". | open |
 | 21 | Code in replies, diffs and commands | Syntax colours. | One colour. | open |
 | 22 | A wide table | Wraps to fit. | Cut at the edge; scroll sideways. | open |
-| 23 | "Always allow" | Offered with the rule it would add, for this session. | Allow once or Deny only. | open |
-| 24 | Saying why when you deny | "Add note" on the prompt. | Type in the message box; nothing on a task's prompt says so. | open |
-| 25 | Answering a prompt from the keyboard | ⌘↵ allows or goes on; number keys pick. | Mouse only. | open |
-| 26 | Skipping a question | A Skip button. | Answer or type something. | open |
+| 23 | "Always allow" | Offered with the rule it would add, for this session. | "Always allow" beside Allow once, with the rule it adds, for this session only (until its Claude Code restarts). Only on a session this computer’s host runs. | closed |
+| 24 | Saying why when you deny | "Add note" on the prompt. | "Add note" on a permission or plan prompt; Deny sends it. | closed |
+| 25 | Answering a prompt from the keyboard | ⌘↵ allows or goes on; number keys pick. | ⌘↵ allows or goes on and 1 to 9 pick a question’s option, never while something is typed in a box. | closed |
+| 26 | Skipping a question | A Skip button. | A Skip button on each question. | closed |
 | 27 | Moving a running command to the background | One click, and the turn goes on. | Missing. | open |
 | 28 | Finished background work | Counted and listed ("2 finished"), with its output. | Leaves the strip; its output is gone from view. | open |
 | 29 | Thinking | Shown as it happens, folded. | Never shown. | open |
