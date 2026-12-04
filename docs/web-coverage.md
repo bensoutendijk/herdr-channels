@@ -26,7 +26,7 @@ before the terminal parts were removed.
 | Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | A session the host runs has no terminal screens to get stuck on; an MCP server asking for input gets its form, or its link (not tried with a real server). A session still in a terminal: the page says it is waiting there and it can’t be answered from the page. |
 | @ completion of files, folders and agents | works | works | Typing @ lists the files and folders of the session’s folder, and its agents; ↑ ↓ and Enter or Tab pick. Nothing outside the folder is listed, in a task on another computer too (one on an older channels there says so). Tried in a chat. In a task, here and on another computer: by test, not in a browser. |
 | Context left, and how close to a usage limit | works | works | A percentage and a usage ring by the message box, each opening to its breakdown, and a line above the box when either is nearly gone (not tried live). Also for a task on another computer (not tried live). |
-| Thinking | works | works | Shown as it happens, folded on the line under the turn, and kept as a “Thought” step of the work, on a session the host runs (tried in a chat; a task not tried; a task on another computer: the step only). |
+| Thinking | works | works | Shown as it happens, folded on the line under the turn, and kept as a “Thought” step of the work, on a session the host runs (tried in a chat; a task not tried; a task on another computer: as it happens too, by test, not in a browser). |
 | Retrying an API request, a stalled reply | partly | partly | A line says it is retrying (not tried). |
 | "Yes, and don't ask again" on a permission prompt | works | works | "Always allow", for this session only, with the rule it adds. Also on a task on another computer. Not on a session in a terminal (not tried live). |
 | A queued message | works | works | ⌘Enter (Ctrl+Enter) holds it for the end of the turn, in a bar above the box with Send now, Edit and Remove. On a session a session host runs, a task’s on another computer too. Tried in a chat. In a task, here and on another computer: by test, not in a browser. Holding one while a permission or a question is up leaves that one waiting. |
@@ -66,12 +66,12 @@ before the terminal parts were removed.
 | /server:prompt commands from MCP servers | partly | partly | Run in a chat if listed; not tried with a server that has prompts. |
 | **What you see while it works** | | | |
 | Replies in markdown: lists, tables, code, links | works | works | Also headings, quotes, rules, checklists, strikethrough, footnotes, pictures of the session’s own (one from the web is a link), file paths as links, syntax colours. Copy button on replies and code. |
-| A reply appearing as it is written | works | works | The reply grows as it is written. |
+| A reply appearing as it is written | works | works | The reply grows as it is written. Also for a task on another computer while a page shows it, once that computer is on a channels that can say (by test, not in a browser). |
 | Reading back through a long conversation | works | works | Opens at its end; older messages load as you scroll up. |
 | Tool calls, folded | works | works | One line, opens to commands, output and edits. |
 | Pictures a tool made or read (screenshots, charts) | works | works | Thumbnails under the work, which open large. A subagent's pictures are not shown. |
 | Notification when it needs you or finishes | partly | partly | A browser notification while the page is open but not in front (permission asked at your first message). With the page closed, Web Push once turned on in Channel settings (row 34); only the test message was tried with a real push service. |
-| Working indicator | works | works | Each call under way and how long for, else Thinking, Writing, Working or Compacting with the turn’s time and tokens; “Needs your input” while it waits on you (the last not tried). Another computer’s task: Working and the calls only. |
+| Working indicator | works | works | Each call under way and how long for, else Thinking, Writing, Working or Compacting with the turn’s time and tokens; “Needs your input” while it waits on you (the last not tried). Another computer’s task: the same while a page shows it (by test, not in a browser); Working and the calls only while that computer is on an older channels. |
 | To-do list | works | works | Drawn as it changes. The host turns Claude Code’s to-do tools on, which it leaves off in a session with no terminal; takes effect once the session host restarts. Tried in a chat; not tried in a task. |
 | Subagents | works | works | In the strip, each marked Helper, with what it is on, its steps and how long it has run; opens to its work. Also for a task on another computer. The model named is the one that wrote its replies. |
 | Background commands | works | works | In the strip until they end. |
@@ -82,7 +82,7 @@ before the terminal parts were removed.
 | Scheduled wake-ups and /loop | partly | partly | Their turns show; nothing lists what is scheduled. |
 | Pull request links and branch | works | works | Shown for the conversation. |
 | Artifacts | works | works | Opened in the app. |
-| Files the session sends you (SendUserFile) | works | partly | Pictures and file cards where they were sent, each to open or download, and listed with the pages under a button at the top. Tried in a chat. In a task, here and on another computer: by test, not in a browser. 16 MB at most from another computer. |
+| Files the session sends you (SendUserFile) | works | partly | Pictures and file cards where they were sent, each to open or download, and listed with the pages under a button at the top. Tried in a chat. In a task, here and on another computer: by test, not in a browser. About 3 MB compressed at most from another computer, and the page says so (not tried in a browser). |
 | Interrupted marker | works | works | "You stopped this". |
 | Session recap after time away | works | works | Claude Code's recap line shows in the conversation (tried from a test record). |
 | Compaction | works | works | A marker where the conversation was summarized. |
@@ -238,7 +238,7 @@ they run is pull request 140, so it has no row.
 | 37 | Files Claude sends you | Pictures and file cards in the conversation, each to preview or download. | The same, in a chat; a click previews (markdown drawn, CSV as a table, PDF in the browser). In a task, here and on another computer: by test, not in a browser. | closed |
 | 38 | What a session has produced (Outputs) | A list of the artifacts and files sent. | A button at the top of a chat or task opens the same list. | closed |
 | 39 | Looking at an attachment | A picture or text file opens before and after sending. | Pictures, text, markdown, tables and PDFs open, before and after sending. | closed |
-| 40 | Reading and taking a file of the session | Markdown drawn, tables as tables. | The file view draws markdown and CSV (Source shows the text), downloads any file and opens a PDF, in a task on another computer too (about 3 MB compressed at most from there). Not tried on a PDF in a browser. | closed |
+| 40 | Reading and taking a file of the session | Markdown drawn, tables as tables. | The file view draws markdown and CSV (Source shows the text), downloads any file and opens a PDF, in a task on another computer too (about 3 MB compressed at most from there; over that, or on an older channels there, a line says why instead of a failed download). Not tried on a PDF in a browser. | closed |
 | 41 | Marking up a picture before sending | Annotate image. | Missing. | open |
 | 42 | A turn that ended on an error | Retry. | "Try again" sends the message again (not for sign-in, billing or limit errors, or a message with files); "Put my message back" stays. | closed |
 | 43 | The network gone and back, or the computer asleep | Says the connection was lost; tries again on request. | Says so, and opens its stream again by itself when the network is back or after a long sleep. Not tried on another device. | closed |

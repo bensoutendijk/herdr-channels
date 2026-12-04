@@ -46,6 +46,7 @@ import { QUEUE_ACTIONS, QUEUE_PROTOCOL, queueAction, queuedView } from './web-qu
 import { middle, startShell } from './shell.mjs';
 import { createShellRuns } from './web-shell.mjs';
 import { createPush } from './web-push.mjs';
+import { FAR } from './far.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
@@ -1073,6 +1074,50 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const at = doing.get(session) ?? null;
     for (const c of clients) if (c.threads.has(session)) event(c.res, 'progress', { session, ...(at ?? { phase: null }) });
   };
+  // A task on another computer has no events from this computer's host: while a page shows it and a turn is under
+  // way there, its computer is asked again and again for the words being written and what the turn is doing, and the
+  // pages are told as they are of a task here. Nothing is asked once no page shows it, or the turn has ended.
+  const turning = new Set(); // sessions being asked about
+  const turnRest = new Map(); // ref → not asked before then: its computer didn't answer, or is too old to be asked
+  const shown = (session) => !closed && [...clients].some((c) => c.threads.has(session));
+  const busyThere = (session, ref) => shown(session) && Boolean(far.hostOf(ref)?.state) && far.workingOf(ref) === true;
+  async function farTurn(session, ref) {
+    if (!far?.can('task-web') || turning.has(session) || Date.now() < (turnRest.get(ref) ?? 0) || !busyThere(session, ref)) return;
+    turning.add(session);
+    let had = '';
+    try {
+      while (busyThere(session, ref)) {
+        const from = Date.now();
+        const d = await far.turn(ref, { had });
+        if (!shown(session)) break;
+        const first = !had;
+        if (d.mark !== had) {
+          had = d.mark;
+          const words = `${d.partial ?? ''}`;
+          const was = partials.get(session) ?? '';
+          // A message that is done is in the transcript: that is read first, so the words never blink out.
+          if (was && !words.startsWith(was)) { await far.caughtUp(ref); await look(session); }
+          if (words) partials.set(session, words); else partials.delete(session);
+          // The first answer is told even when it is nothing: a page may still hold words from when it last looked.
+          if (first || words !== was) sayPartial(session);
+          if (d.doing?.phase) { doing.set(session, d.doing); sayProgress(session); } else if (doing.delete(session) || first) sayProgress(session);
+        }
+        // Over there, perhaps before the transcript here says so: not asked again until it has been read once more.
+        if (d.over) { turnRest.set(ref, Date.now() + FAR.syncMs); break; }
+        await new Promise((done) => setTimeout(done, Math.max(0, FAR.turnMs - (Date.now() - from))).unref?.());
+      }
+    } catch (err) {
+      // One on an older channels says so: the page shows its work as before, and it is asked again once it may have updated.
+      turnRest.set(ref, Date.now() + (/older channels/.test(err.message) ? FAR.oldMs : FAR.restMs));
+      log(`far turn of ${ref}: ${err.message}`);
+    } finally {
+      // Nothing of it is kept once it isn't being asked about; a page still showing it gets the transcript first.
+      if (shown(session) && partials.has(session)) { await far.caughtUp(ref); await look(session); }
+      if (partials.delete(session)) sayPartial(session);
+      if (doing.delete(session)) sayProgress(session);
+      turning.delete(session);
+    }
+  }
   function hostEvent(e) {
     if (e.type === 'progress') {
       const { type, id, ...at } = e;
@@ -1575,7 +1620,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   function look(session) {
     if (looks.has(session)) { again.add(session); return looks.get(session).then(() => looks.get(session)); }
     if (![...clients].some((c) => c.threads.has(session))) return Promise.resolve();
-    const p = conv(session).then((cv) => { for (const c of clients) tell(c, cv); }).catch((err) => log(`thread ${session}: ${err.message}`)).finally(() => { looks.delete(session); if (again.delete(session)) look(session); });
+    const p = conv(session).then((cv) => {
+      for (const c of clients) tell(c, cv);
+      if (cv.away) farTurn(session, cv.away.ref).catch((err) => log(`far turn ${session}: ${err.message}`));
+    }).catch((err) => log(`thread ${session}: ${err.message}`)).finally(() => { looks.delete(session); if (again.delete(session)) look(session); });
     looks.set(session, p);
     return p;
   }
@@ -1715,6 +1763,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       lookList({ all: true });
     }
     let out = r.body;
+    // A download over what one answer from there holds is said as that.
+    if (path === 'files/download' && r.code === 422 && /too big to show/.test(`${out}`)) out = Buffer.from(JSON.stringify({ error: `That file is too big to download from ${away.ref.split('/')[0]}: about 3 MB compressed is the most from another computer.` }));
     // What it says of "this computer" is that one. A downloaded file's bytes are left as they are.
     if (path !== 'files/download' && r.type.startsWith('application/json')) {
       try {
@@ -1828,7 +1878,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         at = into;
       }
       if (sendFile(res, at, { name, view: url.searchParams.has('view') })) return undefined;
-      return send(res, 404, { error: cv.away ? `That file isn’t on ${cv.away.machine} any more, or is over 16 MB.` : 'That file isn’t there any more.' });
+      return send(res, 404, { error: cv.away ? `That file isn’t on ${cv.away.machine} any more, or is too big to bring from there: about 3 MB compressed at most.` : 'That file isn’t there any more.' });
     }
     if (req.method === 'GET' && path.startsWith('files/')) {
       // The session's folder (bin/web-files.mjs): list it, find a file in it, read one. Only on this computer.

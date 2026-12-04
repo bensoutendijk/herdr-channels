@@ -191,11 +191,35 @@ async function post(path, data, { quiet = false } = {}) {
     return null;
   }
 }
-function trouble(text) {
+// A line over the chat's message box, or (`pan`) over the task's.
+function trouble(text, { pan = false } = {}) {
   S.trouble = text;
+  S.troublePan = pan;
   render();
   clearTimeout(trouble.timer);
   trouble.timer = setTimeout(() => { S.trouble = null; render(); }, 9000);
+}
+// A file of a task on another computer is brought whole before it is saved, so that when it can't be (too big, an
+// older channels there) the page says why, where it was asked for, instead of the browser reporting a failed download.
+function saveFar(link) {
+  const href = link.getAttribute('href') ?? '';
+  const sid = /^\/api\/(?:files\/download|sent)\?session=([^&]+)/.exec(href)?.[1];
+  if (!sid || !S.threads.get(decodeURIComponent(sid))?.away) return false;
+  const name = link.getAttribute('download');
+  const dialog = link.closest('.dlg, .lbx');
+  const pan = Boolean(link.closest('#pan'));
+  fetch(href).then(async (r) => {
+    if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? 'That file couldn’t be downloaded.');
+    const url = URL.createObjectURL(await r.blob());
+    Object.assign(document.createElement('a'), { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }).catch((err) => {
+    const why = err instanceof TypeError ? `Channels on ${where()} didn’t answer, so nothing was downloaded.` : err.message;
+    if (!dialog?.isConnected) { trouble(why, { pan }); return; }
+    dialog.querySelector(':scope > .trouble')?.remove();
+    dialog.firstElementChild.after(Object.assign(document.createElement('div'), { className: 'trouble', role: 'alert', textContent: why }));
+  });
+  return true;
 }
 const sessionsWanted = () => {
   const out = [];
@@ -1290,7 +1314,7 @@ function render() {
   shellCards($('#shells'), c ? `chat:${c.name}` : null, c?.chat?.session_id);
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
-  put('above', `${S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${warnHtml('say')}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}${queueHtml({ sid: c.chat?.session_id, box: 'say', info: S.data?.hosted?.[c.chat?.session_id] })}` : ''}`);
+  put('above', `${S.trouble && !S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${warnHtml('say')}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}${queueHtml({ sid: c.chat?.session_id, box: 'say', info: S.data?.hosted?.[c.chat?.session_id] })}` : ''}`);
   const box = $('#cmp');
   box.hidden = !c || Boolean(c.archived_at);
   if (c) {
@@ -1337,7 +1361,7 @@ function render() {
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
     shellCards($('#tshells'), inTask && t ? `task:${refOf(t)}` : null, t?.session_id);
-    put('pan-dock', inTask && t ? `${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
+    put('pan-dock', inTask && t ? `${S.trouble && S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     // After a reload, a task that was being read further back opens where it was.
@@ -3207,8 +3231,10 @@ function start() {
       if (a) { markSeen(a); if (S.route.pages) render(); }
       if (sideWindow(link.href)) { e.preventDefault(); if (S.overlay?.kind === 'pages') { S.overlay = null; render(); } return; }
     }
+    const down = e.target.closest('a[download]');
+    if (down && saveFar(down)) { e.preventDefault(); return; }
     const nav = e.target.closest('[data-nav]');
-    if (nav && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(nav.getAttribute('href')); return; }
+    if (nav &&!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(nav.getAttribute('href')); return; }
     const el = e.target.closest('[data-act]');
     if (el && ACTS[el.dataset.act]) { if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault(); ACTS[el.dataset.act](el, e); return; }
     if (S.overlay?.kind === 'pages') { S.overlay = null; render(); }

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { liveOutputs, plainOutput } from '../bin/live.mjs';
+import { liveOutputs, plainOutput, turnNow } from '../bin/live.mjs';
 import { parseThread } from '../bin/web.mjs';
 import { middle } from '../bin/shell.mjs';
 
@@ -67,4 +67,21 @@ test('another computer is answered with what each helper is on, read from its ow
   const said = outputOf(home, { id: SID });
   assert.match(said.jobs.abc123.doing, /wc -l math\.js/);
   assert.deepEqual(outputOf(home, { id: '../x' }), { calls: {}, jobs: {} });
+});
+
+test('a turn asked about from elsewhere is watched only while the call waits', async () => {
+  let open = 0;
+  const client = (events) => ({ watch: (on) => { open += 1; setImmediate(() => events.forEach(on)); return () => { open -= 1; }; } });
+  const hello = (state) => ({ type: 'hello', sessions: [{ id: SID, state, live: true }] });
+  const words = [hello('working'), { type: 'partial', id: SID, text: 'Half' }, { type: 'partial', id: 'another', text: 'no' }, { type: 'progress', id: SID, phase: 'writing', tokens: 3 }];
+  const first = await turnNow(client(words), SID, { wait: 1000, settleMs: 5 });
+  assert.deepEqual([first.partial, first.doing, first.over], ['Half', { phase: 'writing', tokens: 3 }, false]);
+  // Nothing new: it waits out the time asked, and says the same.
+  const same = await turnNow(client(words), SID, { had: first.mark, wait: 30, settleMs: 5 });
+  assert.equal(same.mark, first.mark);
+  assert.equal((await turnNow(client([hello('idle')]), SID, { wait: 1000, settleMs: 5 })).over, true);
+  // No host there to watch: there is no turn to ask about again.
+  const none = { watch: (_, { up }) => { setImmediate(() => up(false)); return () => {}; } };
+  assert.equal((await turnNow(none, SID, { wait: 1000 })).over, true);
+  assert.equal(open, 0);
 });

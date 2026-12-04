@@ -4,6 +4,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -42,11 +43,29 @@ function fakeHost(id) {
   const calls = [];
   const state = { session: { id, state: 'idle', live: true, mode: 'default', model: 'opus', context: { percentage: 12 }, requests: [], queued: [], suggestion: null, queue: [], waiting: 0 } };
   const did = (name, answer = () => ({ ok: true })) => async (...args) => { calls.push([name, ...args]); return answer(...args); };
+  const listeners = new Set();
+  const emit = (event) => { for (const f of listeners) f(event); };
+  // What the turn is writing and doing, changed as a runner changes it.
+  const turn = { partial: '', progress: null };
+  const work = ({ partial, progress }) => {
+    Object.assign(turn, { partial, progress });
+    if (state.session.state !== 'working') { state.session.state = 'working'; emit({ type: 'session', session: state.session }); }
+    emit({ type: 'partial', id, text: partial });
+    emit({ type: 'progress', id, ...progress });
+  };
+  const idle = () => {
+    Object.assign(turn, { partial: '', progress: null });
+    state.session.state = 'idle';
+    emit({ type: 'partial', id, text: '' });
+    emit({ type: 'session', session: state.session });
+  };
   const host = {
     draining: false,
     list: () => [state.session],
-    on: () => () => {},
-    partial: () => null,
+    // The server over the socket listens once, for every stream it serves.
+    on: (f) => { listeners.add(f); return () => listeners.delete(f); },
+    partial: () => turn.partial,
+    progress: () => turn.progress,
     register: did('register'),
     send: did('send'),
     takeBack: did('takeBack', () => ({ text: 'held words' })),
@@ -63,7 +82,7 @@ function fakeHost(id) {
     forget: did('forget'),
     rest: did('rest'),
   };
-  return { host, state, calls, said: (name) => calls.filter((c) => c[0] === name).map((c) => c.slice(1)) };
+  return { host, state, calls, work, idle, said: (name) => calls.filter((c) => c[0] === name).map((c) => c.slice(1)) };
 }
 
 function transcriptOf(cwd, sent) {
@@ -122,7 +141,18 @@ export default function createBackend({ machine }) {
   const waiting = new Map();
   let n = 0;
   createInterface({ input: worker.stdout }).on('line', (l) => { const m = JSON.parse(l); waiting.get(m.id)?.end(l); waiting.delete(m.id); });
-  const relay = createServer((s) => createInterface({ input: s }).once('line', (l) => { const m = JSON.parse(l); const id = ++n; waiting.set(id, s); worker.stdin.write(`${JSON.stringify({ ...m, id })}\n`); }));
+  // How often the other computer was asked what a turn is doing, and whether it answers as one on an older channels.
+  const turn = { asked: 0, older: false };
+  const relay = createServer((s) => createInterface({ input: s }).once('line', (l) => {
+    const m = JSON.parse(l);
+    if (m.op === 'web' && m.args.path === 'turn') {
+      turn.asked += 1;
+      if (turn.older) { s.end(JSON.stringify({ ok: false, error: 'This computer’s channels is too old to web.' })); return; }
+    }
+    const id = ++n;
+    waiting.set(id, s);
+    worker.stdin.write(`${JSON.stringify({ ...m, id })}\n`);
+  }));
   await new Promise((done) => relay.listen(relaySock, done));
 
   const run = (env) => (args, { input } = {}) => new Promise((done) => {
@@ -169,7 +199,7 @@ export default function createBackend({ machine }) {
   const get = async (path) => { const r = await fetch(`${at}/api/${path}`); const text = await r.text(); let body = text; if (`${r.headers.get('content-type')}`.startsWith('application/json')) body = JSON.parse(text); return { status: r.status, body, headers: r.headers }; };
   const post = async (path, data) => { const r = await fetch(`${at}/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: at }, body: JSON.stringify(data) }); return { status: r.status, body: await r.json() }; };
   Object.assign(rig, {
-    at, get, post,
+    at, get, post, turns: () => turn.asked, older: (is) => { turn.older = is; },
     kinds: [
       { kind: 'here', ref: `studio/${NEAR}`, id: NEAR, side: hub, h: hosts.near, where: 'studio', file: join(hub.home, '.claude', 'projects', 'p', `${NEAR}.jsonl`) },
       { kind: 'on another computer', ref: `far/${AWAY}`, id: AWAY, side: far, h: hosts.away, where: 'far', file: join(far.home, '.claude', 'projects', 'p', `${AWAY}.jsonl`) },
@@ -382,6 +412,101 @@ both('moved to another channel, it is still the same session', async (k) => {
   const n = k.h.said('send').length;
   assert.equal((await post('task-send', { ref: k.ref, text: 'still you' })).status, 200);
   assert.match((await until(async () => k.h.said('send')[n]))[1].text, /still you$/);
+});
+
+// The events a page is sent while it shows one conversation.
+async function watching(session) {
+  const stop = new AbortController();
+  const got = [];
+  const r = await fetch(`${rig.at}/api/events?thread=${session}`, { signal: stop.signal });
+  (async () => {
+    let buf = '';
+    for await (const chunk of r.body) {
+      buf += Buffer.from(chunk).toString('utf8');
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const lines = buf.slice(0, i).split('\n');
+        buf = buf.slice(i + 2);
+        const name = lines.find((l) => l.startsWith('event: '))?.slice(7);
+        const data = lines.find((l) => l.startsWith('data: '))?.slice(6);
+        if (name && data) got.push({ name, data: JSON.parse(data) });
+      }
+    }
+  })().catch(() => {});
+  const last = (name) => got.filter((e) => e.name === name && e.data.session === session).at(-1)?.data;
+  return { last, close: () => stop.abort() };
+}
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+const writing = (partial) => ({ partial, progress: { phase: 'writing', tokens: 1, thought: '', since: 1 } });
+
+both('while a page shows it, the reply being written, thinking, tokens and compacting are told as they happen', async (k) => {
+  const page = await watching(k.id);
+  try {
+    k.h.work({ partial: 'Half a rep', progress: { phase: 'thinking', tokens: 5, thought: 'Let me see.', since: 1 } });
+    await until(async () => page.last('partial')?.text === 'Half a rep' && page.last('progress')?.thought === 'Let me see.');
+    assert.equal(page.last('progress').tokens, 5);
+    k.h.work(writing('Half a reply, and'));
+    await until(async () => page.last('partial')?.text === 'Half a reply, and' && page.last('progress')?.phase === 'writing');
+    k.h.work({ partial: '', progress: { phase: 'compacting', tokens: 40, thought: '', since: 3 } });
+    await until(async () => page.last('partial')?.text === '' && page.last('progress')?.phase === 'compacting');
+    k.h.work(writing('The last words'));
+    await until(async () => page.last('partial')?.text === 'The last words');
+    k.h.idle();
+    await until(async () => page.last('partial')?.text === '' && page.last('progress')?.phase === null);
+  } finally { page.close(); k.h.idle(); }
+});
+
+test('another computer is asked what a turn is doing only while a page shows the task and it works', async () => {
+  const k = rig.kinds[1];
+  // How many more times it is asked over two seconds.
+  const asked = async () => { await pause(300); const n = rig.turns(); await pause(2000); return rig.turns() - n; };
+  // Not working: a page that shows it asks nothing.
+  let page = await watching(k.id);
+  assert.equal(await asked(), 0);
+  k.h.work(writing('Writing'));
+  await until(async () => page.last('partial')?.text === 'Writing');
+  // The turn ends: asking stops, and nothing watches the host there.
+  k.h.idle();
+  await until(async () => page.last('partial')?.text === '');
+  await pause(2000);
+  assert.equal(await asked(), 0);
+  // The page goes while it works: the call under way ends by itself, and no other follows.
+  k.h.work(writing('Writing again'));
+  await until(async () => page.last('partial')?.text === 'Writing again');
+  page.close();
+  await pause(100);
+  k.h.work(writing('Writing again, more'));
+  await pause(1500);
+  assert.equal(await asked(), 0);
+  // It ended unwatched: a page that comes back is not shown the old words.
+  k.h.idle();
+  page = await watching(k.id);
+  await pause(2000);
+  assert.ok(!page.last('partial')?.text);
+  page.close();
+});
+
+test('a computer on an older channels is asked once, and its task shows as it did', async () => {
+  const k = rig.kinds[1];
+  rig.older(true);
+  const before = rig.turns();
+  const page = await watching(k.id);
+  try {
+    k.h.work(writing('Unseen'));
+    await until(async () => rig.turns() > before);
+    await pause(2500);
+    assert.equal(rig.turns() - before, 1);
+    assert.equal(page.last('partial'), undefined);
+    assert.equal((await rig.get(`thread?session=${k.id}`)).body.working, true);
+  } finally { page.close(); k.h.idle(); rig.older(false); }
+});
+
+test('a download too big for one answer from another computer says so', async () => {
+  const k = rig.kinds[1];
+  writeFileSync(join(k.side.project, 'big.bin'), randomBytes(3_000_000));
+  const r = await rig.get(`files/download?${q({ session: k.id, path: 'big.bin' })}`);
+  assert.equal(r.status, 422);
+  assert.equal(r.body.error, 'That file is too big to download from far: about 3 MB compressed is the most from another computer.');
 });
 
 test('a computer or a session host that hasn’t updated is answered with a line, not with nothing', async () => {
