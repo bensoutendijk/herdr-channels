@@ -244,6 +244,11 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
       try { return { ...out, working: hosted.workingOf((await client.status()).sessions?.find((h) => h.id === a.id)) }; } catch { return out; } // no host: the transcript alone
     },
     file: async (a) => F.file(deps.home, a),
+    // What a task's commands, helpers and workflows are doing now: read where their files are.
+    output: async (a) => {
+      const { outputOf } = await import('./web.mjs');
+      return outputOf(deps.home, a);
+    },
     put: async (a) => F.put(join(dir, 'uploads'), a),
     shell: async (a) => (a.live ? live(a) : F.shell(deps.home, a)),
   };

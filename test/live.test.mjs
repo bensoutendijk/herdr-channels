@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { liveOutputs, outputsFor, plainOutput } from '../bin/live.mjs';
+import { liveOutputs, plainOutput } from '../bin/live.mjs';
 import { parseThread } from '../bin/web.mjs';
 import { middle } from '../bin/shell.mjs';
 
@@ -39,8 +39,6 @@ test('what a running command has printed is read from the file made for it, and 
   assert.deepEqual(liveOutputs(SID, [{ use: 'c1', at: started }], { base, taken: ['bold'] }), { c1: { out: 'code 48213\n100%\ndone\n' } });
   assert.deepEqual(liveOutputs(SID, [{ use: 'c1', at: new Date(Date.now() + 60_000).toISOString() }], { base }), {});
   assert.deepEqual(liveOutputs('../etc', [{ use: 'c1', at: started }], { base }), {});
-  const far = outputsFor(SID, { calls: [], jobs: [{ id: 'bold', path: join(dir, 'bold.output') }, { id: 'x', path: '/etc/passwd' }] }, { base });
-  assert.deepEqual(far.jobs, { bold: 'left running\n' });
 });
 
 test('long output keeps its start and more of its end', () => {
@@ -50,4 +48,23 @@ test('long output keeps its start and more of its end', () => {
   assert.match(cut, /characters left out/);
   assert.equal(middle('short', 1000), 'short');
   assert.equal(plainOutput('a\u001b]0;title\u0007b'), 'ab');
+});
+
+test('another computer is answered with what each helper is on, read from its own files', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'live-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, '.claude', 'projects', '-p');
+  mkdirSync(join(dir, SID, 'subagents'), { recursive: true });
+  const use = { type: 'tool_use', id: 'g1', name: 'Agent', input: { description: 'count lines' } };
+  writeFileSync(join(dir, `${SID}.jsonl`), [
+    asked('go'),
+    line({ type: 'assistant', uuid: 'a1', timestamp: at(), message: { content: [use] } }),
+    line({ type: 'user', uuid: 'r1', timestamp: at(), toolUseResult: { status: 'async_launched', isAsync: true, agentId: 'abc123' }, message: { content: [{ type: 'tool_result', tool_use_id: 'g1', content: 'ok' }] } }),
+  ].join('\n'));
+  writeFileSync(join(dir, SID, 'subagents', 'agent-abc123.meta.json'), '{"toolUseId":"g1"}');
+  writeFileSync(join(dir, SID, 'subagents', 'agent-abc123.jsonl'), [asked('count'), call('s1', { command: 'wc -l math.js' })].join('\n'));
+  const { outputOf } = await import('../bin/web.mjs');
+  const said = outputOf(home, { id: SID });
+  assert.match(said.jobs.abc123.doing, /wc -l math\.js/);
+  assert.deepEqual(outputOf(home, { id: '../x' }), { calls: {}, jobs: {} });
 });

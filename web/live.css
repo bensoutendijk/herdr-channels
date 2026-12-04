@@ -188,6 +188,7 @@ a.fact.pr:hover{background:var(--hover)}
 .work-row .n{white-space:nowrap;font-weight:500;overflow:hidden;text-overflow:ellipsis;max-width:46%}
 .work-row .d{color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
 .work-row .e{color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap}
+.work-row .k{flex:none;color:var(--mut);font-size:11.5px;border:1px solid var(--line);border-radius:5px;padding:0 5px}
 .work-open{padding:10px 14px 12px 38px;max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:7px;color:var(--tx)}
 .work-open .ln{color:var(--mut);display:flex;gap:8px;align-items:baseline}
 .work-open .ln.now{color:var(--tx)}

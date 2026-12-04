@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
-import { readLive } from './harness/claude.mjs';
+import { findTranscript, readLive } from './harness/claude.mjs';
 import { liveOutputs, plainOutput, tailOf } from './live.mjs';
 
 import * as P from './prompts.mjs';
@@ -669,6 +669,19 @@ export function jobsLive(file, thread, open = null) {
     }
   }
   return out;
+}
+
+// What a session on this computer has under way, for a page served elsewhere (the `task-output` far call): the output
+// of the calls it waits on, and each background job as `jobsLive` tells it.
+export function outputOf(home, { id, calls = [], taken = [], open = null }) {
+  const file = SESSION.test(`${id}`) ? findTranscript(home, id) : null;
+  if (!file) return { calls: {}, jobs: {} };
+  const th = parseThread(readFileSync(file, 'utf8'));
+  const was = new Set(th.jobs.filter((j) => j.state === 'running').map((j) => j.id));
+  settleJobs(th.jobs, runOf(home, id));
+  const jobs = jobsLive(file, th, open);
+  for (const j of th.jobs) if (was.has(j.id) && j.state !== 'running') jobs[j.id] = { ...jobs[j.id], state: j.state };
+  return { calls: liveOutputs(id, calls, { taken }), jobs };
 }
 
 // A request this server answers: one addressed to this computer by name, and, when a page sent it, by a page this
@@ -1444,18 +1457,18 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const waited = (th.running ?? []).filter((c) => c.tool === 'Bash' && !c.background).map(({ use, at }) => ({ use, at }));
       const taken = th.jobs.filter((j) => j.kind === 'command').map((j) => j.id);
       let calls = {};
+      let unseen = null;
       if (local) calls = liveOutputs(session, waited, { taken });
-      else if (far?.can('task-output')) {
-        const paths = th.jobs.filter((j) => j.kind === 'command' && j.state === 'running' && j.out).map((j) => ({ id: j.id, path: j.out }));
-        if (waited.length || paths.length) {
-          try {
-            const d = await far.output(cv.away.ref, { calls: waited, jobs: paths, taken });
-            calls = d.calls;
-            for (const [id, out] of Object.entries(d.jobs)) jobs[id] = { ...jobs[id], doing: oneLine(out.trimEnd().split('\n').pop() ?? '', 160), ...(url.searchParams.get('open') === id ? { out } : {}) };
-          } catch (err) { log(`far output of ${cv.away.ref}: ${err.message}`); }
-        }
+      else if (waited.length || was.size || url.searchParams.get('open')) {
+        // The files are on the task's computer: it is asked, and what can't be had is said, never left as "Starting".
+        try {
+          if (!far?.can('task-output')) throw new Error('its store has no task-output');
+          const d = await far.output(cv.away.ref, { calls: waited, taken, open: url.searchParams.get('open') });
+          calls = d.calls;
+          for (const [id, f] of Object.entries(d.jobs)) jobs[id] = { ...jobs[id], ...f };
+        } catch (err) { unseen = cv.away.machine; log(`far output of ${cv.away.ref}: ${err.message}`); }
       }
-      return send(res, 200, { session, jobs, calls, ...(!local && waited.length && !far?.can('task-output') ? { unseen: cv.away.machine } : {}) });
+      return send(res, 200, { session, jobs, calls, ...(unseen ? { unseen } : {}) });
     }
     if (req.method === 'POST' && path === 'job-stop') {
       // One command, helper or workflow left running, stopped: only the host that runs the session can.
