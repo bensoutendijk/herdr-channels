@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.1.1](https://github.com/bensoutendijk/herdr-channels/compare/v3.1.0...v3.1.1) (2026-12-04)
+
+### Bug Fixes
+
+* A task that runs without a terminal on another computer works in the web app like any task there ([#135](https://github.com/bensoutendijk/herdr-channels/issues/135)) ([b0a4ada](https://github.com/bensoutendijk/herdr-channels/commit/b0a4ada0419737fed48474dbf95be50d3cc26f91))
+
 ## [3.1.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.0.2...v3.1.0) (2026-12-03)
 
 ### Features
