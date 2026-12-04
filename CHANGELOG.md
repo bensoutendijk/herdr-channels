@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.4.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.3.0...v3.4.0) (2026-12-04)
+
+### Features
+
+* A backend can start, watch and serve tasks on other computers ([#141](https://github.com/bensoutendijk/herdr-channels/issues/141)) ([0f825ae](https://github.com/bensoutendijk/herdr-channels/commit/0f825ae82051d5cd31cd9d8138b5cfadd5e555e9))
+
 ## [3.3.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.2.0...v3.3.0) (2026-12-04)
 
 ### Features
