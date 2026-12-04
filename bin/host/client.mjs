@@ -5,9 +5,9 @@ import { socketPath } from './store.mjs';
 export class HostGone extends Error {}
 
 export function hostClient(dir, { socket = socketPath(dir), timeout = 30_000 } = {}) {
-  const call = (path, data) => new Promise((done, fail) => {
+  const call = (path, data, wait = timeout) => new Promise((done, fail) => {
     const body = data === undefined ? null : JSON.stringify(data);
-    const req = request({ socketPath: socket, path: `/${path}`, method: body === null ? 'GET' : 'POST', timeout, headers: body === null ? {} : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (res) => {
+    const req = request({ socketPath: socket, path: `/${path}`, method: body === null ? 'GET' : 'POST', timeout: wait, headers: body === null ? {} : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (res) => {
       let text = '';
       res.setEncoding('utf8');
       res.on('data', (d) => { text += d; });
@@ -81,6 +81,8 @@ export function hostClient(dir, { socket = socketPath(dir), timeout = 30_000 } =
     effort: (id, effort) => call('effort', { id, effort }),
     stopJob: (id, job) => call('stop-job', { id, job }),
     ask: (id, what) => call('ask', { id, what }).then((r) => r.answer),
+    // A model call: given as long as a reply may take.
+    side: (id, question, history = []) => call('side', { id, question, history }, 180_000),
     forget: (id, { force = false } = {}) => call('forget', { id, force }),
     rest: (id, since) => call('rest', { id, since }),
     watch,

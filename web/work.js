@@ -96,6 +96,11 @@ export function workHtml({ sid, th, live = {}, open = {}, unseen = null, cleared
     const row = toggle(j.id, shown, ' job', `${mark}<span class="who"><span class="top"><span class="n">${esc(j.name)}</span><span class="k">${KINDS[j.kind] ?? 'Job'}</span></span>${doing ? `<span class="d">${esc(doing)}</span>` : ''}</span>${time}`);
     out.push(!done && stoppable(j) ? `<div class="work-line">${row}<button type="button" class="ib work-stop" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(j.id)}" aria-label="Stop ${esc(j.name)}" title="Stop this"><span class="sq"></span></button></div>` : row);
     if (shown) out.push(openHtml(j, f, { unseen, md }));
+    // A helper's own background commands, under it.
+    if (!done) for (const s of f.subs ?? []) {
+      const sub = `<div class="work-row job sub">${st.w}<span class="who"><span class="top"><span class="n" title="${esc(s.command ?? s.name)}">${esc(s.name)}</span><span class="k">${KINDS.command}</span></span>${s.doing ? `<span class="d">${esc(s.doing)}</span>` : ''}</span>${s.at ? `<span class="e" data-since="${esc(s.at)}">${running(s.at, now)}</span>` : ''}</div>`;
+      out.push(`<div class="work-line sub">${sub}${stoppable(j) ? `<button type="button" class="ib work-stop" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(s.id)}" aria-label="Stop ${esc(s.name)}" title="Stop this"><span class="sq"></span></button>` : ''}</div>`);
+    }
   };
   if (going.length) {
     out.push(`<div class="work-cap">${headline(going)}</div>`);

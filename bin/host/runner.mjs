@@ -151,6 +151,12 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
     // How full the context is, from what the last reply used: no token counting, so it costs nothing.
     context: async () => (typeof q.getContextUsage === 'function' ? q.getContextUsage({ detail: 'summary' }) : null),
     stopTask: (id) => q.stopTask(id),
+    // A question aside (/btw): answered from what the session has in context, beside its turn, with no tools, and
+    // nothing of it is written into the conversation.
+    side: async (question, history) => {
+      if (typeof q.askSideQuestion !== 'function') throw new Error('This Agent SDK can’t ask a side question.');
+      return q.askSideQuestion(question, history?.length ? { history } : undefined);
+    },
     async close() {
       ending = true;
       wake?.();

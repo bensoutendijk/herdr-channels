@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
@@ -307,6 +307,22 @@ const STOP_TOOLS = new Set(['TaskStop', 'KillShell', 'KillBash']);
 const EARLIER_RUN = /previous session ended/i;
 const compactedWords = (tokens) => `Conversation compacted${Number(tokens) >= 1000 ? ` · from ${(tokens / 1000).toFixed(1)}K tokens` : ''}`;
 const tagOf = (s, n) => new RegExp(`<${n}>([\\s\\S]*?)</${n}>`).exec(s)?.[1]?.trim() ?? null;
+
+// The runs of work among `items` that hold `q` (already in small letters), by what a step says or opens onto.
+export function foundIn(items, q) {
+  const has = (v) => (typeof v === 'string' ? v.toLowerCase().includes(q) : Array.isArray(v) ? v.some(has) : Boolean(v) && typeof v === 'object' && Object.values(v).some(has));
+  return items.filter((i) => i.t === 'steps' && i.steps.some((s) => [s.what, s.detail?.file, s.detail?.command, s.detail?.out, s.detail?.before, s.detail?.after, s.detail?.edits, s.detail?.hunks].some(has))).map((i) => i.id).slice(0, 200);
+}
+
+// When a transcript begins: the first time written in it.
+export function startedIn(file) {
+  let fd = null;
+  try {
+    fd = openSync(file, 'r');
+    const buf = Buffer.alloc(65_536);
+    return /"timestamp":"([^"]+)"/.exec(buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0)))?.[1] ?? null;
+  } catch { return null; } finally { if (fd !== null) closeSync(fd); }
+}
 
 // `side` reads a helper's own transcript (every line of it is marked as a side conversation).
 export function parseThread(text, { keep = WEB.keep, detail = false, side = false } = {}) {
@@ -738,6 +754,9 @@ function helperRead(h, full) {
     const last = text.trimEnd().split('\n').pop() ?? '';
     try { const r = JSON.parse(last); ended = r.type === 'assistant' && Array.isArray(r.message?.content) && !r.message.content.some((b) => b?.type === 'tool_use') && Boolean(r.message.stop_reason); } catch { /* being written */ }
   }
+  // Commands it left running itself. While one is, it is waiting on it, whatever its last words were.
+  const subs = (t.jobs ?? []).filter((j) => j.kind === 'command' && j.state === 'running');
+  if (subs.length) ended = false;
   // What it reported: its last words, or what it handed back to the session that asked.
   let said = t.items.filter((i) => i.t === 'ai').pop()?.text ?? '';
   const at = text.lastIndexOf(`"name":"${HANDBACK}"`);
@@ -748,7 +767,7 @@ function helperRead(h, full) {
       said = Object.values(input).filter((v) => typeof v === 'string').sort((a, b) => b.length - a.length)[0] ?? said;
     } catch { /* being written */ }
   }
-  return { model: /"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1), brief: cutTo(t.items.find((i) => i.t === 'me')?.text ?? '', 2000), tokens: tokensOf(text) } : {}) };
+  return { model: /"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), subs, lines: lines.slice(-60), ...(full ? { items: t.items.slice(1), brief: cutTo(t.items.find((i) => i.t === 'me')?.text ?? '', 2000), tokens: tokensOf(text) } : {}) };
 }
 // The process a session runs in now, as Claude Code's own records have it: { alive, since } (when it started), or
 // null when this computer can't say (no records here at all: the session is another machine's).
@@ -770,6 +789,8 @@ export function settleJobs(jobs, run) {
   }
   return jobs;
 }
+// The end of what a command left running has printed, read only from Claude Code's own output files.
+const commandTail = (job, max) => (job.out && /\/tasks\/[\w-]+\.output$/.test(job.out) ? plainOutput(tailOf(job.out, max)) : '');
 export function jobsLive(file, thread, open = null) {
   const base = join(dirname(file), basename(file, '.jsonl'));
   const helpers = helpersIn(join(base, 'subagents'));
@@ -781,10 +802,10 @@ export function jobsLive(file, thread, open = null) {
       const h = helpers.find((x) => x.id === job.id || x.meta.toolUseId === job.use);
       if (!h) { out[job.id] = {}; continue; }
       const f = helperFacts(h, full);
-      out[job.id] = { doing: f.doing, steps: f.steps, model: f.model ?? (typeof h.meta.model === 'string' ? h.meta.model : null), ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said, brief: f.brief, tokens: f.tokens } : {}) };
+      const subs = (f.subs ?? []).map((s) => ({ id: s.id, name: s.name, at: s.at, command: s.command, doing: oneLine(commandTail(s, 2000).trimEnd().split('\n').pop() ?? '', 160) }));
+      out[job.id] = { ...(subs.length && !f.ended ? { subs } : {}), doing: f.doing, steps: f.steps, model: f.model ?? (typeof h.meta.model === 'string' ? h.meta.model : null), ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said, brief: f.brief, tokens: f.tokens } : {}) };
     } else if (job.kind === 'command') {
-      const ok = job.out && /\/tasks\/[\w-]+\.output$/.test(job.out);
-      const tail = ok ? plainOutput(tailOf(job.out, full ? OUT_MAX : 2000)) : '';
+      const tail = commandTail(job, full ? OUT_MAX : 2000);
       out[job.id] = { doing: oneLine(tail.trimEnd().split('\n').pop() ?? '', 160), ...(full ? { command: job.command, out: tail } : {}) };
     } else if (job.kind === 'workflow' && /^wf_[\w-]+$/.test(job.run ?? '')) {
       let state = null;
@@ -812,8 +833,8 @@ export function outputOf(home, { id, calls = [], taken = [], open = null }) {
 
 // What a page asks about a task that is answered by this same code on the task's computer (`task-web`, bin/far.mjs).
 export const FAR_WEB = {
-  GET: ['files/list', 'files/find', 'files/read', 'files/raw', 'steps', 'changes', 'commands', 'mcp', 'claude', 'context'],
-  POST: ['task-send', 'task-stop', 'task-model', 'session-set', 'job-stop', 'chat-answer', 'claude-permission', 'claude-memory', 'claude-plugin'],
+  GET: ['files/list', 'files/find', 'files/read', 'files/raw', 'steps', 'changes', 'commands', 'mcp', 'claude', 'context', 'session-usage'],
+  POST: ['task-send', 'task-stop', 'task-model', 'session-set', 'job-stop', 'side', 'chat-answer', 'claude-permission', 'claude-memory', 'claude-plugin'],
 };
 
 // A request this server answers: one addressed to this computer by name, and, when a page sent it, by a page this
@@ -1956,7 +1977,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
           try { const a = JSON.parse(auth.out); account = { signedIn: Boolean(a.loggedIn), how: a.subscriptionType ?? a.authMethod ?? null, email: a.email ?? null, org: a.orgName ?? null }; } catch { /* it couldn't say */ }
           const facts = s.session_id ? (await conv(s.session_id)).th?.facts() ?? {} : {};
           const mode = (s.hosted ? hosted.get(s.session_id)?.mode : null) ?? permissions(s.cwd, home).find((f) => f.mode)?.mode ?? 'default';
-          return send(res, 200, { cwd: s.cwd, version: version.out.trim().split(' ')[0] || null, account, session_id: s.session_id, model: facts.model ?? null, mode, hosted: s.hosted });
+          const file = s.session_id ? (await conv(s.session_id)).file : null;
+          return send(res, 200, { cwd: s.cwd, version: version.out.trim().split(' ')[0] || null, account, session_id: s.session_id, model: facts.model ?? null, effort: (s.hosted ? hosted.get(s.session_id)?.effort : null) ?? facts.effort ?? null, started: file ? startedIn(file) : null, mode, hosted: s.hosted });
         }
         return send(res, 404, { error: 'No such view.' });
       } catch (err) {
@@ -1978,6 +2000,39 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         const rows = (a?.categories ?? []).filter((c) => c.kind !== 'deferred' && c.tokens > 0).map((c) => ({ name: `${c.name}`, tokens: c.tokens, kind: c.kind ?? 'used' }));
         return send(res, 200, { percentage: Math.round(a?.percentage ?? 0), total: a?.totalTokens ?? 0, max: a?.maxTokens ?? 0, rows });
       } catch (err) { return send(res, 200, { error: err.message }); }
+    }
+    if (req.method === 'GET' && path === 'session-usage') {
+      // What the session itself has used: its cost, time, lines and tokens, as Claude Code counts them.
+      const s = await sessionOf({ channel: url.searchParams.get('channel'), ref: url.searchParams.get('ref') });
+      const sid = s.task ? s.task.session_id : s.channel.chat?.session_id;
+      if (!s.hosted || !sid) return send(res, 200, { error: !sid ? 'Nothing used yet: your first message starts the session.' : 'Only a session this computer’s host runs says what it has used.' });
+      try { return send(res, 200, { session: (await host.ask(sid, 'usage'))?.session ?? null }); } catch (err) { return send(res, 200, { error: err.message }); }
+    }
+    if (req.method === 'GET' && path === 'find') {
+      // Which folded runs of work hold the words looked for: their commands, output and edits aren't on the page
+      // until a run is opened.
+      const session = url.searchParams.get('session') ?? '';
+      const q = (url.searchParams.get('q') ?? '').slice(0, 200).toLowerCase();
+      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      const { file } = await conv(session);
+      if (!file || q.trim().length < 2) return send(res, 200, { runs: [] });
+      const reader = threadReader({ detail: true });
+      await readLines(file, 0, (line) => reader.line(line));
+      return send(res, 200, { runs: foundIn(reader.result().items, q) });
+    }
+    if (req.method === 'POST' && path === 'side') {
+      // A question aside (/btw): the session answers from what it has, and its conversation is left as it was.
+      const data = await body(req);
+      const question = `${data.question ?? ''}`.trim();
+      if (!question || question.length > 8000) return send(res, 400, { error: question ? 'That is too long to ask aside.' : 'Nothing to ask.' });
+      const there = await farTask(data.ref);
+      if (there) return onward(res, there, 'POST', path, {}, data);
+      const s = await sessionOf(data.ref ? { ref: data.ref } : { channel: data.channel });
+      const sid = s.task ? s.task.session_id : s.channel.chat?.session_id;
+      if (!sid) return send(res, 422, { error: 'There is no session yet to ask about: send it a message first.' });
+      if (!s.hosted) return send(res, 422, { error: s.why ?? 'A side question needs a session this computer’s host runs.' });
+      const history = (Array.isArray(data.history) ? data.history : []).slice(-12).filter((h) => typeof h?.question === 'string' && typeof h?.response === 'string').map(({ question: q, response }) => ({ question: q, response }));
+      try { return send(res, 200, await host.side(sid, question, history)); } catch (err) { return send(res, 422, { error: err.message === 'The host has no such call.' ? OLD_HOST : err.message }); }
     }
     if (req.method === 'GET' && path === 'describe') {
       const channel = url.searchParams.get('channel') ?? '';

@@ -9,6 +9,8 @@ const FENCE = /^\s*(`{3,}|~{3,})/;
 // Whether `line` closes the fence `open` started: the same mark, at least as many, and nothing after.
 const closes = (open, line) => { const m = /^\s*(`{3,}|~{3,})\s*$/.exec(line); return Boolean(m) && m[1][0] === open[0] && m[1].length >= open.length; };
 const RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
+// Four spaces or a tab in: code, where it doesn't carry on a paragraph or a list.
+const INDENTED = /^( {4}|\t)/;
 const indentOf = (line) => /^\s*/.exec(line)[0].replace(/\t/g, '    ').length;
 
 // The blocks a message is made of, each its own bubble: paragraphs, and a list, table or code block whole. A
@@ -30,6 +32,8 @@ export function blocksOf(text) {
       let j = i + 1;
       while (j < lines.length && !lines[j].trim()) j++;
       if (inList() && j < lines.length && (ITEM.test(lines[j]) || indentOf(lines[j]) >= 2)) { cur.push(''); continue; }
+      // Indented code goes on through its own blank lines.
+      if (cur.length && INDENTED.test(cur[0]) && !inList() && j < lines.length && INDENTED.test(lines[j])) { cur.push(''); continue; }
       flush();
       continue;
     }
@@ -222,6 +226,14 @@ export function blockHtml(block, links) {
     }
     if (para.length && /^\s{0,3}(=+|-{3,})\s*$/.test(line)) { const title = para.pop(); flushPara(); const tag = line.trim()[0] === '=' ? 'h3' : 'h4'; html.push(`<${tag}>${inline(title, links)}</${tag}>`); i++; continue; }
     if (RULE.test(line)) { flushPara(); html.push('<hr>'); i++; continue; }
+    if (!para.length && INDENTED.test(line) && line.trim() && (i === 0 || !lines[i - 1].trim() || /^#{1,6}\s/.test(lines[i - 1]))) {
+      const body = [];
+      while (i < lines.length && (INDENTED.test(lines[i]) || !lines[i].trim())) body.push(lines[i++].replace(INDENTED, ''));
+      while (body.length && !body[body.length - 1].trim()) body.pop();
+      html.push(codeHtml(body.join('\n')));
+      wide = true;
+      continue;
+    }
     if (ITEM.test(line)) {
       flushPara();
       const l = list(lines, i, links);

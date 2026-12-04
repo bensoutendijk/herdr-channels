@@ -18,6 +18,9 @@ import { channelKey, finished, hitRows, markOf, neighbour, pinnedFirst, taskKey 
 import * as NT from './newtask.js';
 import { createFiles, dialogHtml, rawSrc } from './files.js';
 import { createFind } from './find.js';
+import { copyReport, sessionHtml, statusHtml, statusSections } from './info.js';
+import { createPins, createReader } from './marks.js';
+import { createSide } from './side.js';
 import { createPreview, fileCard, outputsHtml, previewHtml, sentHtml } from './preview.js';
 import { mentionAt, mentionHtml, mentionPut } from './mention.js';
 import { canQueue, laterOf, queueHint, queueHtml, suggestionOf, unreadCap, unreadOf } from './queue.js';
@@ -671,7 +674,7 @@ function stepHtml(s) {
   // The change as it was made, numbered; one not made (waiting, or refused) as it was asked for, unnumbered.
   const asked = d.edits ?? (d.before != null || d.after != null ? [d] : []);
   const hunks = d.hunks ?? asked.flatMap((e) => hunksOf(e.before, e.after));
-  if (hunks.length) body.push(diffHtml(hunks));
+  if (hunks.length) body.push(diffHtml(hunks, { file: d.file ?? s.path ?? '' }));
   else if (d.hunks) body.push('<span class="mut">No lines changed.</span>');
   if (d.cut) body.push(`<span class="mut">${d.cut} more lines not shown.</span>`);
   // A change that went through says nothing worth reading; one that failed says why.
@@ -724,7 +727,7 @@ function diffViewHtml(o) {
   const tab = git ? o.tab ?? (git.length || !edited.length ? 'git' : 'edits') : 'edits';
   const files = tab === 'git' ? git : edited;
   const total = sum(files);
-  const section = (f) => `<details class="dfile"${files.length <= 5 || o.file === f.full ? ' open' : ''}><summary><span class="n">${esc(f.file)}</span>${f.made ? '<span class="tag">new</span>' : f.gone ? '<span class="tag">deleted</span>' : ''}${countHtml(f)}</summary>${f.binary ? '<span class="help">Not text, or too large to show.</span>' : diffHtml(f.hunks) || '<span class="help">No lines changed.</span>'}${f.cut ? `<span class="help">${f.cut} more lines not shown.</span>` : ''}</details>`;
+  const section = (f) => `<details class="dfile"${files.length <= 5 || o.file === f.full ? ' open' : ''}><summary><span class="n">${esc(f.file)}</span>${f.made ? '<span class="tag">new</span>' : f.gone ? '<span class="tag">deleted</span>' : ''}${countHtml(f)}</summary>${f.binary ? '<span class="help">Not text, or too large to show.</span>' : diffHtml(f.hunks, { file: f.full }) ||'<span class="help">No lines changed.</span>'}${f.cut ? `<span class="help">${f.cut} more lines not shown.</span>` : ''}</details>`;
   const note = !d ? '' : tab === 'git' ? `What differs in the folder from ${esc(d.git.base)}.${d.git.more ? ` ${d.git.more} more files not shown.` : ''}` : o.runs ? 'What was edited in this turn.' : `The edits made in this conversation. Changes made by commands aren’t among them.${d.git?.why ? ` ${esc(d.git.why)}` : ''}`;
   const tabs = git ? `<div class="dtabs" role="tablist">${[['git', 'In the folder'], ['edits', 'Edited here']].map(([k, label]) => `<button type="button" class="btn${tab === k ? ' on' : ''}" role="tab" aria-selected="${tab === k}" data-act="diff-tab" data-tab="${k}">${label}</button>`).join('')}</div>` : '';
   return `<div class="scrim" data-act="close-overlay"><div class="dlg diff-dlg" role="dialog" aria-label="Changes"><div class="dlg-hd"><span style="flex:1">Changes ${files.length ? `<span class="mut">${files.length} file${files.length === 1 ? '' : 's'}</span> ${countHtml(total)}` : ''}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="dlg-bd">${tabs}${o.loading ? '<span class="help">Reading the changes…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : `<span class="help">${note}</span>${files.map(section).join('') || '<span class="help">No changes.</span>'}`}</div></div></div>`;
@@ -744,7 +747,16 @@ const picsHtml = (session, pics) => `<div class="thumbs left">${pics.map((p) => 
 // A message's own buttons, shown while the pointer is on it. Its menu has the rest.
 // When a message was said: with its buttons, so it shows while the pointer is on it.
 const whenHtml = (at) => (Number.isFinite(Date.parse(at ?? '')) ? `<time class="when" datetime="${esc(at)}" title="${esc(new Date(at).toLocaleString())}">${esc(dayLine(at))}</time>` : '');
-const actbar = (at) => `<div class="acts">${whenHtml(at)}<button class="ib sm" data-act="msg-reply" aria-label="Reply" title="Reply">${ic('reply', 15)}</button><button class="ib sm" data-act="msg-copy" aria-label="Copy" title="Copy">${ic('copy', 14)}</button><button class="ib sm" data-act="msg-more" aria-label="More" title="More">${ic('more', 15)}</button></div>`;
+const pins = createPins(localStorage);
+const reader = createReader(window, () => render());
+// Pin and, on a reply, read aloud: for a message the conversation has a name for.
+function markButtons({ sid, id, ai = false } = {}) {
+  if (!sid || !id) return '';
+  const btn = (act, icon, on, label) => `<button class="ib sm${on ? ' on' : ''}" data-act="${act}" data-sid="${esc(sid)}" aria-pressed="${on}" aria-label="${label}" title="${label}">${ic(icon, 14)}</button>`;
+  const pinned = Boolean(pins.get(sid, id));
+  return `${btn('msg-pin', 'pin', pinned, pinned ? 'Unpin' : 'Pin as a chapter')}${ai ? btn('msg-speak', 'speak', reader.now === id, reader.now === id ? 'Stop reading' : 'Read aloud') : ''}`;
+}
+const actbar = (at, mark) => `<div class="acts">${whenHtml(at)}${markButtons(mark)}<button class="ib sm" data-act="msg-reply" aria-label="Reply" title="Reply">${ic('reply', 15)}</button><button class="ib sm" data-act="msg-copy" aria-label="Copy" title="Copy">${ic('copy', 14)}</button><button class="ib sm" data-act="msg-more" aria-label="More" title="More">${ic('more', 15)}</button></div>`;
 // The files that went with a message: pictures as thumbnails that open large, the rest as files to open.
 function filesHtml(files = []) {
   const shown = files.filter((f) => f.kind === 'image' && fileUrl(f));
@@ -752,11 +764,12 @@ function filesHtml(files = []) {
   return `${shown.length ? `<div class="thumbs">${shown.map((f) => `<button class="thumb" data-act="zoom" data-url="${esc(fileUrl(f))}" data-name="${esc(f.name)}" aria-label="Open ${esc(f.name)}"><img src="${esc(fileUrl(f))}" alt="${esc(f.name)}"></button>`).join('')}</div>` : ''}${rest.length ? `<div class="fcards">${rest.map((f) => (fileUrl(f) ? fileCard({ name: f.name, url: fileUrl(f) }) : `<span class="att sent"><span class="th">${ic('file', 16)}</span><span class="an">${esc(f.name)}</span></span>`)).join('')}</div>` : ''}`;
 }
 // One of the person's own messages: what it replies to, its files, its words.
-function mineHtml(it, { cls = '', attrs = '', cap = '', bar = true } = {}) {
+function mineHtml(it, { cls = '', attrs = '', cap = '', bar = true, sid = null } = {}) {
+  const acts = bar ? actbar(it.at, { sid, id: it.id }) : '';
   const { quote, text } = quoted(it.text);
   // A slash command reads as one: its name as it was typed, then its arguments.
-  if (it.cmd) return `<div class="msg me${cls}" ${attrs} data-kind="me"><div class="bub"><p><span class="sl">/${esc(it.cmd.name)}</span>${it.cmd.args ? ` ${esc(it.cmd.args)}` : ''}</p></div>${cap}${bar ? actbar(it.at) : ''}</div>`;
-  return `<div class="msg me${cls}" ${attrs} data-kind="me">${quote ? `<div class="quote"><span class="bar"></span>${ic('reply', 12)}<span class="qt">${esc(quote)}</span></div>` : ''}${filesHtml(it.files)}${text ? `<div class="bub">${bubbles(text, (s) => s).map((b) => b.html).join('')}</div>` : ''}${cap}${bar ? actbar(it.at) : ''}</div>`;
+  if (it.cmd) return `<div class="msg me${cls}" ${attrs} data-kind="me"><div class="bub"><p><span class="sl">/${esc(it.cmd.name)}</span>${it.cmd.args ? ` ${esc(it.cmd.args)}` : ''}</p></div>${cap}${acts}</div>`;
+  return `<div class="msg me${cls}" ${attrs} data-kind="me">${quote ? `<div class="quote"><span class="bar"></span>${ic('reply', 12)}<span class="qt">${esc(quote)}</span></div>` : ''}${filesHtml(it.files)}${text ? `<div class="bub">${bubbles(text, (s) => s).map((b) => b.html).join('')}</div>` : ''}${cap}${acts}</div>`;
 }
 
 // What to do about an error that ends a turn, where there is something to do.
@@ -793,6 +806,8 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   let lastSeen = [];
   const items = th?.items ?? [];
   const first = task && th?.brief ? items.findIndex((i) => i.id === th.brief) : -1;
+  const marked = th?.session ? pins.of(th.session).length : 0;
+  if (marked) out.push(`<div class="pins-at"><button type="button" class="btn" data-act="pins" data-sid="${esc(th.session)}" aria-haspopup="menu">${ic('pin', 13)}${marked} pinned</button></div>`);
   if (th?.more) out.push(`<div class="older">${st.w}<span>Earlier messages</span></div>`);
   // The edits of the turn being walked: listed under its reply, when the next message begins another.
   let edits = [];
@@ -804,15 +819,17 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     if (Number.isFinite(at)) lastAt = at;
     const mark = `id="m-${esc(it.id)}"`;
     const hl = S.route.m === it.id ? ' hl' : '';
+    const pinned = th.session ? pins.get(th.session, it.id) : null;
+    if (pinned) out.push(`<div class="chapter">${ic('pin', 13)}<span>${esc(pinned.title)}</span></div>`);
     if (it.t === 'me') {
       if (idx === first) { out.push(`<div class="brief" ${mark}><span style="display:flex;gap:8px;align-items:center">${ic('file', 14)}<b>Brief</b></span><span>${bubbles(it.text, links).map((b) => b.html).join('')}</span></div>`); return; }
-      out.push(mineHtml(it, { cls: hl, attrs: `${mark} data-mid="${esc(it.id)}"` }));
+      out.push(mineHtml(it, { cls: hl, attrs: `${mark} data-mid="${esc(it.id)}"`, sid: th.session }));
     } else if (it.t === 'relay') {
       // What you typed into the task is your message, plain. What the chat passed on says so.
-      out.push(mineHtml(it, { cls: `${it.via === 'panel' ? '' : ' relay'}${hl}`, attrs: `${mark} data-mid="${esc(it.id)}"`, cap: it.via === 'panel' ? '' : `<span class="cap">${ic('chat', 12)}You, passed on by ${it.channel ? `the #${esc(it.channel)} chat` : 'the chat'}</span>` }));
+      out.push(mineHtml(it, { sid: th.session, cls: `${it.via === 'panel' ? '' : ' relay'}${hl}`,attrs: `${mark} data-mid="${esc(it.id)}"`, cap: it.via === 'panel' ? '' : `<span class="cap">${ic('chat', 12)}You, passed on by ${it.channel ? `the #${esc(it.channel)} chat` : 'the chat'}</span>` }));
     } else if (it.t === 'ai') {
       seen.clear();
-      for (const b of bubbles(it.text, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="ai"><div class="bub">${b.html}</div>${actbar(it.at)}</div>`);
+      for (const b of bubbles(it.text, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="ai"><div class="bub">${b.html}</div>${actbar(it.at, { sid: th.session, id: it.id, ai: true })}</div>`);
       lastSeen = [...seen];
     } else if (it.t === 'steps') {
       const open = S.open.has(it.id);
@@ -1362,6 +1379,7 @@ function render() {
   if (c && !document.hidden) S.fresh.delete(c.name);
   files.draw();
   find.refresh();
+  side.refresh();
   drawJump('feed', 'col', c?.id ?? null);
   drawJump('tfeed', 'tcol', S.route.task ?? null);
   if (S.layer?.kind === 'switch') drawLayer();
@@ -1772,6 +1790,8 @@ function msgItems(msg, target) {
     sel && { sep: true },
     write && plain && { icon: 'reply', label: 'Reply to this message', run: () => replyTo(box, who, plain) },
     plain && { icon: 'copy', label: 'Copy message', run: () => copy(plain) },
+    it && th.session && { icon: 'pin', label: pins.get(th.session, id) ? 'Unpin' : 'Pin as a chapter', run: () => pinMessage(th.session, msg) },
+    !mine && it?.text && { icon: 'speak', label: reader.now === id ? 'Stop reading' : 'Read aloud', run: () => readAloud(msg) },
     !mine && it?.text && it.text.trim() !== plain && { icon: 'file', label: 'Copy as Markdown', run: () => copy(it.text) },
     !inTask && id && { icon: 'link', label: 'Copy link to message', run: () => copy(location.origin + href({ m: id }), 'Link copied') },
     inTask && { icon: 'link', label: 'Copy link to task', run: () => copy(location.origin + href({ pane: 'tasks', task: S.route.task }), 'Link copied') },
@@ -2346,7 +2366,7 @@ function pickSlash(box, c) {
 function openForm(box, form, arg = '') {
   const q = box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`;
   if (VIEWS.some(([v]) => v === form)) { openClaude(box === 'say' ? { channel: current()?.name } : { ref: S.route.task }, form, arg); return true; }
-  if (['copy', 'export', 'help', 'skills', 'rename', 'tasks'].includes(form)) { pageDo(box, { what: form, args: arg }); return true; }
+  if (['btw', 'copy', 'export', 'help', 'skills', 'rename', 'tasks'].includes(form)){ pageDo(box, { what: form, args: arg }); return true; }
   if (form === 'diff') { openDiff(box === 'say' ? current()?.chat?.session_id ?? null : taskByRef(S.route.task)?.session_id ?? null); return true; }
   if (form === 'model') { if (!canPick(box) && !canControl(box)) return false; openCtl(box, 'model'); return true; }
   if (form === 'mcp') {
@@ -2356,9 +2376,13 @@ function openForm(box, form, arg = '') {
     return true;
   }
   if (form === 'usage') {
-    S.overlay = { kind: 'usage', loading: true, limits: [] };
+    const o = { kind: 'usage', loading: true, limits: [], use: { loading: true } };
+    S.overlay = o;
     render();
-    fetch('/api/usage').then((r) => r.json()).then((d) => { if (S.overlay?.kind === 'usage') { S.overlay = { kind: 'usage', loading: false, limits: d.limits ?? [], error: d.error ?? null }; render(); } }).catch(() => { if (S.overlay?.kind === 'usage') { S.overlay = { kind: 'usage', loading: false, limits: [], error: 'No answer.' }; render(); } });
+    // The plan's limits and the session's own figures, each shown as it arrives.
+    const got = (patch) => { Object.assign(o, patch); if (S.overlay === o) render(); };
+    fetch('/api/usage').then((r) => r.json()).then((d) => got({ loading: false, limits: d.limits ?? [], error: d.error ?? null }), () => got({ loading: false, error: 'No answer.' }));
+    fetch(`/api/session-usage?${q}`).then((r) => r.json()).then((d) => got({ use: { session: d.session ?? null, why: d.error ?? null } }), () => got({ use: { why: 'No answer.' } }));
     return true;
   }
   return false;
@@ -2377,6 +2401,7 @@ async function pageDo(box, { what, args }) {
   const sid = inTask ? t?.session_id : c?.chat?.session_id;
   const title = inTask ? t?.name || 'Task' : c?.everything ? 'Everything' : `#${c?.name}`;
   if (what === 'usage') { openForm(box, 'usage'); return; }
+  if (what === 'btw') { openSide(box, args); return; }
   if (what === 'copy') {
     const text = replyAt(S.threads.get(sid)?.items, args ? Number(args) : 1);
     if (text == null) trouble(args ? `There is no reply number ${args}, counting back from the latest.` : 'There is no reply to copy yet.');
@@ -2527,7 +2552,7 @@ function drawControls(box) {
 const SERVER_WORDS = { connected: (s) => `${s.tools} tool${s.tools === 1 ? '' : 's'}`, pending: () => 'Connecting…', off: () => 'Off', 'sign-in': (s) => (s.where === 'claude.ai' ? 'Needs sign-in on claude.ai' : 'Needs sign-in, from a terminal'), failed: (s) => s.error || 'Didn’t connect' };
 function formsHtml(o) {
   if (o.kind === 'usage') {
-    return `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:440px" role="dialog" aria-label="Usage"><div class="dlg-hd"><span style="flex:1">Usage</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="dlg-bd">${o.loading ? '<span class="help">Asking Claude Code…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : o.limits.length ? C.limitsHtml(o.limits) : '<span class="help">Claude Code gave no limits for this account.</span>'}</div></div></div>`;
+    return `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:480px;max-height:86vh" role="dialog" aria-label="Usage"><div class="dlg-hd"><span style="flex:1">Usage</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="dlg-bd inf-bd">${o.loading || o.use.loading ? '' : copyReport({ limits: o.limits, session: o.use.session })}${o.loading ? '<span class="help">Asking Claude Code…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : o.limits.length ? C.limitsHtml(o.limits) : '<span class="help">Claude Code gave no limits for this account.</span>'}${sessionHtml(o.use)}</div></div></div>`;
   }
   const act = o.how === 'full';
   const what = o.box === 'say' ? 'chat' : 'task';
@@ -2573,7 +2598,66 @@ async function loadAll(sid) {
   }
   return false;
 }
-const find = createFind({ target: findTarget, loadAll, busy: () => Boolean(S.overlay || S.layer || S.lightbox) });
+// ⌘F opens the folded work that holds the words, and folds it again when the search is over.
+const foundOpen = new Set();
+async function revealFound(sid, q) {
+  const d = q.trim().length > 1 ? await fetch(`/api/find?session=${sid}&q=${encodeURIComponent(q)}`).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
+  const want = new Set(d?.runs ?? []);
+  let changed = false;
+  for (const id of foundOpen) if (!want.has(id)) { foundOpen.delete(id); S.open.delete(id); changed = true; }
+  for (const id of want) if (!S.open.has(id)) { foundOpen.add(id); S.open.add(id); changed = true; }
+  if (changed) render();
+}
+function foldFound() {
+  if (!foundOpen.size) return;
+  for (const id of foundOpen) S.open.delete(id);
+  foundOpen.clear();
+  render();
+}
+const find = createFind({ target: findTarget, loadAll, busy: () => Boolean(S.overlay || S.layer || S.lightbox), reveal: revealFound, done: foldFound });
+
+// ---------- pins and reading aloud (web/marks.js) ----------
+const msgItem = (msg) => {
+  const sid = msg.closest('#tfeed') ? taskByRef(S.route.task)?.session_id : current()?.chat?.session_id;
+  return (sid ? S.threads.get(sid)?.items.find((i) => i.id === msg.dataset.mid) : null) ?? null;
+};
+function pinMessage(sid, msg) {
+  const it = msgItem(msg);
+  if (!it) return;
+  pins.toggle(sid, { id: it.id, text: it.cmd ? `/${it.cmd.name}` : it.text ?? it.command ?? '', at: it.at });
+  render();
+}
+function readAloud(msg) {
+  const r = reader.toggle(msg.dataset.mid, msgItem(msg)?.text ?? '');
+  if (r !== 'reading' && r !== 'stopped') trouble(r);
+}
+async function jumpToPin(sid, id) {
+  const there = () => [...document.querySelectorAll(`#col [data-mid="${CSS.escape(id)}"], #tcol [data-mid="${CSS.escape(id)}"]`)].find((el) => el.offsetParent);
+  if (!there()) await loadAll(sid);
+  const el = there();
+  if (el) el.scrollIntoView({ block: 'center' });
+  else trouble('That message couldn’t be found in the conversation.');
+}
+
+// ---------- the side chat (web/side.js) ----------
+function sideTarget(box) {
+  if (box === 'tsay') {
+    const t = S.route.pane === 'tasks' && S.route.task ? taskByRef(S.route.task) : null;
+    return t?.session_id ? { sid: t.session_id, who: { ref: S.route.task }, name: t.name || 'Task' } : null;
+  }
+  const c = S.route.pages ? null : current();
+  return c?.chat?.session_id ? { sid: c.chat.session_id, who: { channel: c.name }, name: c.everything ? 'Everything' : `#${c.name}` } : null;
+}
+const side = createSide({
+  target: sideTarget,
+  shown: () => ['say', 'tsay'].map((box) => sideTarget(box)?.sid).filter(Boolean),
+  ask: (body) => post('side', body, { quiet: true }),
+  md: (text) => bubbles(text, (x) => x).map((b) => b.html).join(''),
+  host: () => $('#app'),
+});
+function openSide(box, question = '') {
+  if (!side.open(box, question)) trouble('There is no session here to ask beside: send it a message first.');
+}
 
 // ---------- going anywhere: the switcher, and the keys ----------
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -2581,6 +2665,7 @@ const MOD = MAC ? '⌘' : 'Ctrl ';
 const KEYS = [
   ['Go to a channel, task or page', `${MOD}K`],
   ['Find in the conversation', `${MOD}F`],
+  ['Ask something aside (also /btw)', `${MOD};`],
   ['In Pages: move, open, find', 'arrows, Enter, type'],
   ['Send; while it works, into the turn', 'Enter'],
   ['While it works: queue for after the turn', `${MOD}↵`],
@@ -2733,6 +2818,12 @@ async function loadClaude(extra = {}) {
   if (now?.kind !== 'claude' || now.view !== o.view) return;
   S.overlay = { ...now, loading: false, d: d.error ? null : d, error: d.error ?? null, saved: now.saved };
   render();
+  // The MCP servers take a while to say: the rest of /status doesn't wait for them.
+  if (o.view === 'status' && !d.error) {
+    const who = new URLSearchParams(o.who.ref ? { ref: o.who.ref } : { channel: o.who.channel });
+    fetch(`/api/mcp?${who}`).then((r) => r.json()).then((m) => (m.error ? { error: m.error } : { servers: m.servers ?? [] }), () => ({ error: 'No answer.' }))
+      .then((mcp) => { if (S.overlay?.kind === 'claude' && S.overlay.view === 'status') { S.overlay = { ...S.overlay, mcp }; render(); } });
+  }
   if (now.addDir) $('#cc-value')?.focus();
 }
 async function claudeDo(path, data) {
@@ -2746,8 +2837,7 @@ const kv = (k, v) => (v ? `<span class="help">${esc(k)}</span><span>${esc(v)}</s
 function claudeBody(o) {
   const d = o.d;
   if (o.view === 'status') {
-    const a = d.account;
-    return `<div class="cc-kv">${kv('Claude Code', d.version ?? 'not found')}${kv('Model', d.model ?? 'not said yet')}${kv('Folder', d.cwd)}${kv('Permission mode', d.mode)}${kv('Signed in', !a ? 'Claude Code didn’t say' : !a.signedIn ? 'No: run claude there and sign in' : [a.how, a.email, a.org && !(a.email && a.org.includes(a.email)) ? a.org : null].filter(Boolean).join(' · '))}${kv('Runs', d.hosted ? `On ${where()}, with no terminal` : d.session_id ? 'In a terminal' : 'Not started yet: your first message starts it')}${kv('Session', d.session_id)}</div><span class="help">MCP servers are under /mcp, plan limits under /usage.</span>`;
+    return `${statusHtml(statusSections(d, o.mcp, where()))}<span class="help">Plan limits and what this session has used are under /usage.</span>`;
   }
   if (o.view === 'permissions') {
     const LIST = { allow: 'allow', ask: 'ask', deny: 'deny', additionalDirectories: 'folder' };
@@ -2970,6 +3060,10 @@ const ACTS = {
   mics: (el) => micMenu(el),
   'msg-reply': (el) => { const msg = el.closest('.msg'); msgItems(msg, msg).find((i) => i && i.label === 'Reply to this message')?.run(); },
   'msg-copy': (el) => { copy(wordsOf(el.closest('.msg'))); },
+  'msg-pin': (el) => pinMessage(el.dataset.sid, el.closest('.msg')),
+  'msg-speak': (el) => readAloud(el.closest('.msg')),
+  pins: (el) => { const { sid } = el.dataset; const r = el.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, pins.of(sid).map((p) => ({ icon: 'pin', label: p.title, run: () => jumpToPin(sid, p.id) }))); },
+  'inf-copy': (el) => { copy(el.dataset.text); },
   'msg-more': (el) => { const msg = el.closest('.msg'); const r = el.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, msgItems(msg, msg)); },
   zoom: (el) => {
     const all = [...el.closest('.msg').querySelectorAll('.thumb')].map((b) => ({ url: b.dataset.url, name: b.dataset.name }));
@@ -3409,6 +3503,7 @@ function start() {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
       if (e.key === 'k') { e.preventDefault(); if (S.layer?.kind === 'switch') closeLayer(); else if (!S.overlay && !S.lightbox) openLayer('switch'); return; }
       if (e.key === '/') { e.preventDefault(); if (S.layer?.kind === 'keys') closeLayer(); else if (!S.overlay && !S.lightbox) openLayer('keys'); return; }
+      if (e.key === ';' && !S.overlay && !S.layer && !S.lightbox) { e.preventDefault(); if (side.isOpen) side.close(); else openSide(boxFor(e.target)); return; }
       if (e.key === '.' && current() && !S.overlay && !S.layer) { e.preventDefault(); go({ pane: S.route.pane === 'tasks' ? null : 'tasks' }); return; }
     }
     if (e.key === 'Escape' && e.target.matches?.('#say, #tsay') && !S.overlay && !S.menu && !S.voice && !S.lightbox && !$(`#${e.target.id === 'say' ? 'stop' : 'tstop'}`).hidden) { e.preventDefault(); $(`#${e.target.id === 'say' ? 'stop' : 'tstop'}`).click(); return; }

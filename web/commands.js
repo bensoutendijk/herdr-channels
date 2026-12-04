@@ -3,7 +3,7 @@
 import { esc } from './text.js';
 
 // The command → what the page does for it. None of these reaches the session.
-const PAGE_COMMANDS = { copy: 'copy', export: 'export', help: 'help', skills: 'skills', rename: 'rename', tasks: 'tasks', bashes: 'tasks', cost: 'usage', stats: 'usage' };
+const PAGE_COMMANDS = { btw: 'btw', copy: 'copy', export: 'export', help: 'help', skills: 'skills', rename: 'rename', tasks: 'tasks', bashes: 'tasks', cost: 'usage', stats: 'usage' };
 // { what, name, args } for words that are one of them, else null. `own` says whether a name is a command or skill of
 // the person's own, which is left to run as theirs.
 export function pageCommand(text, own = () => false) {
