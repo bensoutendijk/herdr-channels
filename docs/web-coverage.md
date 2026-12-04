@@ -17,7 +17,7 @@ what couldn't be set up there; things that are the page's own (paste, copy, dict
 host doesn't run (Codex, or a computer where the host can't run) lacks what the host adds. "Design limit" below is from
 before the terminal parts were removed.
 
-151 rows. In a chat: 80 work, 35 partly, 24 missing, 0 silent, 12 n/a. In a task: 79 work, 36 partly, 24 missing, 0 silent, 12 n/a.
+151 rows. In a chat: 83 work, 34 partly, 22 missing, 0 silent, 12 n/a. In a task: 82 work, 35 partly, 22 missing, 0 silent, 12 n/a.
 
 | What | Chat | Task | In the web app |
 | --- | --- | --- | --- |
@@ -195,7 +195,7 @@ beside the web app in a sandbox with a throwaway chat and task on the session ho
 and limit walls, attaching files, artifacts, voice, the desktop app's own window. `!` commands showing their output as
 they run is pull request 140, so it has no row.
 
-**open**: not done. **partly**: some of it. **closed**: matches or betters it. 50 rows: 4 open, 3 partly, 43 closed.
+**open**: not done. **partly**: some of it. **closed**: matches or betters it. 61 rows: 2 open, 2 partly, 57 closed.
 
 | # | What | The Claude app | The web app | State |
 | --- | --- | --- | --- | --- |
