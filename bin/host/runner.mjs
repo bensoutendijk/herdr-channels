@@ -18,7 +18,7 @@ export async function loadSdk() {
 export const kindOf = (tool, input) => (tool === 'AskUserQuestion' && Array.isArray(input?.questions) ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'permission');
 
 // `options`: the SDK's options without the callbacks. `on`: { init, state, lifecycle, partial, background, info,
-// request, requestGone, result, exit, mode, limit }, each optional.
+// request, requestGone, result, exit, mode, limit, suggestion }, each optional.
 const denied = (message) => ({ behavior: 'deny', message });
 
 export function createRunner({ query, options, on = {}, autoAllow = () => false }) {
@@ -58,6 +58,8 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
     options: {
       ...options,
       includePartialMessages: true,
+      // The next message it guesses the person will write (none where their settings turn suggestions off).
+      promptSuggestions: true,
       stderr: (d) => { errTail = `${errTail}${d}`.slice(-TAIL); },
       // The pid is kept so that a later host can find this process, should this one die.
       spawnClaudeCodeProcess: ({ command, args, cwd, env, signal }) => {
@@ -94,6 +96,7 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
     }
     // Written to the transcript now: what was streamed of it is not shown twice.
     if (m.type === 'assistant' && !m.parent_tool_use_id && partial) { partial = ''; call('partial', ''); return undefined; }
+    if (m.type === 'prompt_suggestion') return call('suggestion', `${m.suggestion ?? ''}`.trim().slice(0, 500) || null);
     if (m.type === 'rate_limit_event') return call('limit', m.rate_limit_info);
     if (m.type === 'command_lifecycle') return call('lifecycle', m.command_uuid, m.state);
     if (m.type === 'result') { partial = ''; call('partial', ''); return call('result', { ok: m.subtype === 'success' && !m.is_error, text: typeof m.result === 'string' ? m.result : null }); }
@@ -132,6 +135,8 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
       return true;
     },
     interrupt: () => q.interrupt(),
+    cancel: (uuid) => q.cancelAsyncMessage(uuid),
+    background: (use) => q.backgroundTasks(use),
     setModel: (model) => q.setModel(model),
     setPermissionMode: (mode) => q.setPermissionMode(mode),
     // `null` goes back to the model's own default.

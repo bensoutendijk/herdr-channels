@@ -9,7 +9,8 @@
 // has taken it. A host that starts again ends what the old one left, resumes each session that had something under
 // way, tells it what happened, and sends again what its transcript doesn't have.
 //
-// Whose words: a message from the person goes at once, mid-turn too (it steers the turn). Anything else (a task's
+// Whose words: a message from the person goes at once, mid-turn too (it steers the turn), unless they asked for it
+// to wait for the turn's end (`later`). Anything else (a task's
 // notice, a routine) waits until the session is idle, because mid-turn the session reads any message as the person's.
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -23,7 +24,7 @@ import { readJournal, writeJournal } from './store.mjs';
 export const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, heldForMs: 3_600_000, protocol: 2 };
+export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, heldForMs: 3_600_000, backgroundMs: 4000, protocol: 3 };
 
 // What a session that was cut off is told. The words are the host's, never the person's.
 export const RESUMED = '[from channels, not the user] This session was restarted while a turn was running. Nobody has sent anything new. Check what was already done before repeating any step, then finish the work.';
@@ -44,7 +45,7 @@ const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const FROM = new Set(['person', 'other', 'host']);
 const COMMAND = /^\/[A-Za-z0-9_][\w:.-]*(\s|$)/;
 
-export function createHost({ dir, home, env = () => process.env, query, log = () => {}, runner = createRunner, againMs = HOST.againMs, heldMs = HOST.heldMs, heldForMs = HOST.heldForMs, live = readLive, kill = killLeft }) {
+export function createHost({ dir, home, env = () => process.env, query, log = () => {}, runner = createRunner, againMs = HOST.againMs, backgroundMs = HOST.backgroundMs, heldMs = HOST.heldMs, heldForMs = HOST.heldForMs, live = readLive, kill = killLeft }) {
   const journal = readJournal(dir);
   const run = new Map(); // id → what isn't journalled: the runner, what was pushed to it, whether its spec moved on
   const listeners = new Set();
@@ -56,7 +57,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
   const emit = (event) => { for (const f of listeners) { try { f(event); } catch { /* a client gone */ } } };
   const rt = (id) => {
     let x = run.get(id);
-    if (!x) run.set(id, x = { runner: null, opening: null, closing: null, pushed: new Set(), started: new Set(), stale: false, blocked: null, error: null, notice: null, model: null, mode: null, limit: null, heldSince: null });
+    if (!x) run.set(id, x = { runner: null, opening: null, closing: null, pushed: new Set(), started: new Set(), stale: false, blocked: null, error: null, notice: null, model: null, mode: null, limit: null, heldSince: null, suggestion: null });
     return x;
   };
   const record = (id) => {
@@ -72,10 +73,13 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
       id, name: r.name, tag: r.tag ?? null, state: r.state, live: Boolean(x.runner), model: x.model, mode: (x.runner ? x.mode : null) ?? r.mode ?? r.spec?.permissionMode ?? null,
       picked: r.model ?? null, effort: r.effort ?? null, context: r.context ?? null, limit: x.limit,
       requests: x.runner?.requests() ?? [], background: r.background, waiting: r.queue.filter((i) => !x.pushed.has(i.uuid)).length,
-      queue: r.queue.map((i) => ({ uuid: i.uuid, from: i.from })), failed: r.failed ?? null, stalled: Boolean(r.stalled), off: Boolean(r.off), blocked: x.blocked, error: x.error, notice: x.notice, draining,
+      queue: r.queue.map((i) => ({ uuid: i.uuid, from: i.from })), queued: unread(r, x), suggestion: r.state === 'idle' ? x.suggestion : null, failed: r.failed ?? null, stalled: Boolean(r.stalled), off: Boolean(r.off), blocked: x.blocked, error: x.error, notice: x.notice, draining,
     };
   };
   const changed = (id) => emit({ type: 'session', session: summary(id) });
+  // The person's own messages the session hasn't read yet: those can still be taken back, or sent now.
+  const unread = (r, x) => r.queue.filter((i) => i.from === 'person' && !x.started.has(i.uuid)).map((i) => ({ uuid: i.uuid, at: i.at, later: Boolean(i.later), text: i.text.slice(0, 8000) }));
+  const READ = 'It has already been read.';
   // The mode a session is in, kept only while it differs from what its spec asks for, so a restart comes back in it.
   const keepMode = (r, mode) => { if (mode === (r.spec?.permissionMode ?? 'default')) delete r.mode; else r.mode = mode; };
   // How full its context is, asked of the session after each turn.
@@ -196,6 +200,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
           info: current((info) => { x.notice = { ...info, at: Date.now() }; changed(id); }),
           request: current(() => { r.state = 'waiting'; r.requests = made.requests(); save(); changed(id); }),
           requestGone: current(() => { r.requests = made.requests(); save(); changed(id); }),
+          suggestion: current((text) => { x.suggestion = text; changed(id); }),
           result: current((res) => { x.notice = null; if (res.ok) { r.recoveries = 0; r.stalled = false; save(); } measure(id); emit({ type: 'result', id, ...res }); }),
           exit: (end) => { if (x.runner === made) onExit(id, end); },
         },
@@ -243,7 +248,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     const due = () => {
       const now = [];
       for (const item of waiting()) {
-        if (item.from === 'other') continue;
+        if (item.from === 'other' || item.later) continue;
         // A slash command is only run as a message of its own, between turns; what was said after it waits behind it.
         if (COMMAND.test(item.text)) {
           if (!now.length && free()) return [item];
@@ -252,7 +257,12 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
         now.push(item);
       }
       if (now.length) return now;
-      return free() ? waiting().slice(0, 1) : [];
+      if (!free()) return [];
+      // What the person left for the turn's end goes next, together, up to a slash command; then anything else.
+      const later = waiting().filter((i) => i.later);
+      const cut = later.findIndex((i) => COMMAND.test(i.text));
+      if (later.length) return cut < 0 ? later : later.slice(0, Math.max(cut, 1));
+      return waiting().filter((i) => i.from === 'other').slice(0, 1);
     };
     if (!due().length) return;
     let live_;
@@ -302,7 +312,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
   function onState(id, state) {
     const r = record(id);
     r.state = state;
-    if (state === 'running') r.stalled = false;
+    if (state === 'running') { r.stalled = false; rt(id).suggestion = null; }
     if (state === 'idle') { drop(id, new Set(rt(id).started)); r.endedAt = new Date().toISOString(); r.requests = []; }
     save();
     changed(id);
@@ -312,7 +322,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
   function onLifecycle(id, uuid, state) {
     const x = rt(id);
     if (!record(id).queue.some((i) => i.uuid === uuid)) return;
-    if (state === 'started') { x.started.add(uuid); return; }
+    if (state === 'started') { x.started.add(uuid); changed(id); return; }
     if (state === 'queued') return;
     drop(id, new Set([uuid]));
     save();
@@ -424,7 +434,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     },
 
     // One message for a session. The same uuid twice is once.
-    send(id, { uuid = randomUUID(), text, from = 'person' }) {
+    send(id, { uuid = randomUUID(), text, from = 'person', later = false }) {
       const r = record(id);
       if (typeof text !== 'string' || !text.trim()) throw new HostError('Nothing to send.');
       if (!FROM.has(from)) throw new HostError('A message is from the person or from something else.');
@@ -436,7 +446,8 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
           else if (set && EFFORTS.includes(set[2])) r.effort = set[2];
           else if (set?.[2] === 'auto') delete r.effort;
         }
-        r.queue.push({ uuid, text, from, at: new Date().toISOString() });
+        r.queue.push({ uuid, text, from, at: new Date().toISOString(), ...(later && from === 'person' ? { later: true } : {}) });
+        rt(id).suggestion = null;
         // The person writing again is a new try at a session that had been given up.
         if (from === 'person') { r.failed = null; r.recoveries = 0; r.stalled = false; r.off = false; rt(id).heldSince = null; }
         save();
@@ -455,6 +466,50 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
       if (x.runner) await x.runner.interrupt();
       changed(id);
       return summary(id);
+    },
+
+    // A message the session hasn't read yet, taken out again. Answers its words.
+    async takeBack(id, uuid) {
+      const r = record(id);
+      const x = rt(id);
+      const item = r.queue.find((i) => i.uuid === uuid && i.from === 'person');
+      if (!item || x.started.has(uuid)) throw new HostError(READ);
+      // One already handed to the session is withdrawn from its own queue, while it still can be.
+      if (x.pushed.has(uuid) && x.runner && !(await x.runner.cancel(uuid))) throw new HostError(READ);
+      drop(id, new Set([uuid]));
+      save();
+      changed(id);
+      settle(id);
+      return { ok: true, text: item.text };
+    },
+
+    // A message that waits, read now: the turn under way ends, as with Stop, and the message is the next one.
+    async sendNow(id, uuid) {
+      const r = record(id);
+      const x = rt(id);
+      const item = r.queue.find((i) => i.uuid === uuid && i.from === 'person');
+      if (!item || x.started.has(uuid)) throw new HostError(READ);
+      delete item.later;
+      save();
+      if (x.runner && r.state !== 'idle') await this.interrupt(id);
+      settle(id);
+      return { ok: true };
+    },
+
+    // A command or helper the turn is waiting on, left running beside it (Ctrl+B in a terminal), so the turn goes on.
+    // Claude Code takes a command only once it has run a moment: asked again until then.
+    async background(id, use) {
+      record(id);
+      const until = Date.now() + backgroundMs;
+      for (;;) {
+        const x = rt(id);
+        if (!x.runner) throw new HostError('Nothing of that session is running.');
+        let done = false;
+        try { done = await x.runner.background(use); } catch (err) { throw new HostError(plain(err.message)); }
+        if (done) return { ok: true };
+        if (Date.now() >= until) throw new HostError('That has already finished, or can’t run in the background.');
+        await new Promise((go) => setTimeout(go, Math.min(500, backgroundMs)));
+      }
     },
 
     answer(id, request, result) {

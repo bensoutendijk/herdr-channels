@@ -42,7 +42,7 @@ const gitFiles = (root) => new Promise((done) => {
   execFile('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { maxBuffer: 16 * 1024 * 1024, timeout: 10_000 }, (err, out) => done(err ? null : out.split('\0').filter(Boolean)));
 });
 // Every file under the folder: what git knows of it, else a walk (which leaves symlinked folders alone).
-async function allFiles(root) {
+export async function allFiles(root) {
   const known = await gitFiles(root);
   if (known?.length) return known;
   const out = [];

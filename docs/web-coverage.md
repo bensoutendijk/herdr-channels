@@ -24,18 +24,18 @@ before the terminal parts were removed.
 | **Open gaps, most painful first** | | | |
 | Dialogs at a session's start: folder trust, .mcp.json or CLAUDE.md import approval | partly | partly | A session the host runs shows no dialogs: a task starts only in a folder you have already trusted in Claude Code (else it says so), and a folder's .mcp.json servers connect without their own approval (CLAUDE.md import approval not tried). A session still in a terminal: answer them once there; the page may say nothing (not tried). |
 | Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | A session the host runs has no terminal screens to get stuck on; an MCP server asking for input gets its form, or its link (not tried with a real server). A session still in a terminal: the page says it is waiting there and it can’t be answered from the page. |
-| @ completion of files, folders and agents | missing | missing | No list pops up while typing @. |
+| @ completion of files, folders and agents | works | works | Typing @ lists the files and folders of the session’s folder, and its agents; ↑ ↓ and Enter or Tab pick. Nothing outside the folder is listed, and a task on another computer says to type the path. Tried in a chat; not tried in a task. |
 | Context left, and how close to a usage limit | works | works | A percentage and a usage ring by the message box, each opening to its breakdown, and a line above the box when either is nearly gone (not tried live). |
 | Thinking | missing | missing | Never shown, not even collapsed. |
 | Retrying an API request, a stalled reply | partly | partly | A line says it is retrying (not tried). |
 | "Yes, and don't ask again" on a permission prompt | works | works | "Always allow", for this session only, with the rule it adds. Not on a task on another computer or a session in a terminal (not tried live). |
-| A queued message | partly | partly | It reads it mid-turn. It can’t be taken back. |
+| A queued message | works | works | ⌘Enter (Ctrl+Enter) holds it for the end of the turn, in a bar above the box with Send now, Edit and Remove. On a session this computer’s host runs. Tried in a chat; not tried in a task. |
 | Seeing all changes (/diff) | works | works | A Changes view: the folder’s diff and the conversation’s edits (not tried). |
 | Syntax highlighting in code | missing | missing | Plain monospace. |
 | Mode indicator (auto, plan, accept edits) | works | works | Shown by the message box and switchable there (not tried live). |
 | **Writing and sending** | | | |
 | Send a message | works | works | Enter sends. |
-| A message sent while it is working | works | works | It reads it mid-turn, as yours. |
+| A message sent while it is working | works | works | It reads it mid-turn, as yours. Until it has, it is marked unread, with Send now (stops what runs) and Take back (tried in a chat; not tried in a task). |
 | Multi-line message | works | works | Shift+Enter. \+Enter and Ctrl+J are terminal habits and not needed. |
 | ! shell command: its output as it is printed | works | works | Seen line by line from the first byte, for as long as it runs: stdout and stderr, a question without a new line, a progress bar redrawn in place, colour codes dropped. The session gets the command, what it printed and a failing exit code when it ends. Tried: a line then 30 s of waiting, in a chat and a task. A task on another computer needs a store with `task-shell-live`; without it the page says the output shows when the command ends. |
 | ! command: stop it | works | works | Stop on its card interrupts it, and kills it if it carries on. The session is told it was stopped. Tried in a chat. |
@@ -56,12 +56,12 @@ before the terminal parts were removed.
 | Clear the box (Esc Esc), undo typing, line editing keys | works | works | The browser's own editing keys. |
 | Draft kept while you look elsewhere (Ctrl+S stash) | partly | partly | No stash; a message being written is not set aside for another. |
 | Edit the message in an outside editor (Ctrl+G) | n/a | n/a | A page has its own text box. |
-| Prompt suggestions (grey next prompt) | missing | missing | Not offered. |
+| Prompt suggestions (grey next prompt) | works | works | When Claude Code offers one after a turn, it is the box’s grey text; Tab or → writes it in. On a session this computer’s host runs. Tried in a chat; not tried in a task. |
 | Spell check | works | works | The browser's. |
 | Emoji shortcodes (:tada:) | missing | missing | Sent as typed; the system's emoji picker works. |
 | Vim editing mode | n/a | n/a | A browser text box; /vim is answered as terminal only. |
-| Send a queued message now (Ctrl+Enter) | missing | missing | It goes when the turn reaches it. |
-| Move a command to the background (Ctrl+B) | missing | missing | No button; ask in words. |
+| Send a queued message now (Ctrl+Enter) | works | works | Send now on it, or ⌘Enter with the box empty: the turn is stopped and it goes. On a session this computer’s host runs. Tried in a chat; not tried in a task. |
+| Move a command to the background (Ctrl+B) | works | works | Run in background on a command or helper under way; the turn goes on. On a session this computer’s host runs. Tried both in a chat; not tried in a task. |
 | The ultracode keyword | partly | partly | Works as words; not highlighted. |
 | /server:prompt commands from MCP servers | partly | partly | Run in a chat if listed; not tried with a server that has prompts. |
 | **What you see while it works** | | | |
@@ -214,8 +214,8 @@ they run is pull request 140, so it has no row.
 | 13 | A helper (subagent) | Its name, model and how long it took. | Its kind, model and time taken on its step; its model on its line while it runs. Not tried in a browser. | closed |
 | 14 | Permission mode | Shown by the message box, and switchable (Auto, Manual, Accept edits, Plan). | The same four by the message box, on a session this computer’s host runs (not tried live). | closed |
 | 15 | Effort | Shown beside the model, in the same menu. | Shown beside the model and set in the same menu, on a session this computer’s host runs (not tried live). | closed |
-| 16 | A message sent while it works | Shown as queued, apart from steering now. | Looks sent; can't be taken back. | open |
-| 17 | @ in the message box | A list of files, folders and agents to pick from. | Nothing appears. | open |
+| 16 | A message sent while it works | Shown as queued, apart from steering now. | Enter steers, marked unread with Send now and Take back; ⌘Enter queues, in a bar with Send now, Edit and Remove. Tried in a chat; not tried in a task. | closed |
+| 17 | @ in the message box | A list of files, folders and agents to pick from. | The same list. Tried in a chat; not tried in a task. | closed |
 | 18 | A path in a reply (math.js:3) | A link that opens the file. | A link that opens the file at the line; a name several files share asks which. Not tried in a browser. | closed |
 | 19 | Reading a file of the session | A file view and a file tree. | A Files button on a chat and a task: tree, find by name, the file with line numbers, never outside the session’s folder; a task on another computer says it can’t. Not tried in a browser. | closed |
 | 20 | A checklist in a reply | Drawn as ticked boxes. | Drawn as boxes, ticked or not. Not tried in a browser. | closed |
@@ -225,7 +225,7 @@ they run is pull request 140, so it has no row.
 | 24 | Saying why when you deny | "Add note" on the prompt. | "Add note" on a permission or plan prompt; Deny sends it. | closed |
 | 25 | Answering a prompt from the keyboard | ⌘↵ allows or goes on; number keys pick. | ⌘↵ allows or goes on and 1 to 9 pick a question’s option, never while something is typed in a box. | closed |
 | 26 | Skipping a question | A Skip button. | A Skip button on each question. | closed |
-| 27 | Moving a running command to the background | One click, and the turn goes on. | Missing. | open |
+| 27 | Moving a running command to the background | One click, and the turn goes on. | Run in background on the command or helper under way. Tried in a chat; not tried in a task. | closed |
 | 28 | Finished background work | Counted and listed ("2 finished"), with its output. | Leaves the strip; its output is gone from view. | open |
 | 29 | Thinking | Shown as it happens, folded. | Never shown. | open |
 | 30 | When a message was said | Each message shows its time. | Each message shows its time while the pointer is on it. Not tried in a browser. | closed |
@@ -233,7 +233,7 @@ they run is pull request 140, so it has no row.
 | 32 | Asking aside without disturbing the turn (side chat) | A side chat (⌘;). | Missing. | open |
 | 33 | Find in the conversation | ⌘F over the whole conversation. | ⌘F loads the older messages and finds in the whole conversation (not inside folded work). Not tried in a browser. | closed |
 | 34 | Notified when the page is closed | Phone and desktop push. | Only while a page is open. | open |
-| 35 | A suggested next prompt | Offered in grey. | Missing. | open |
+| 35 | A suggested next prompt | Offered in grey. | Offered as the box’s grey text; Tab or → takes it. Tried in a chat; not tried in a task. | closed |
 | 36 | Fork from a message | A button on each message. | Missing (a channel is one conversation; a task could start from here). | open |
 | 37 | Files Claude sends you | Pictures and file cards in the conversation, each to preview or download. | The same, in a chat; a click previews (markdown drawn, CSV as a table, PDF in the browser). A task not tried live. | closed |
 | 38 | What a session has produced (Outputs) | A list of the artifacts and files sent. | A button at the top of a chat or task opens the same list. | closed |

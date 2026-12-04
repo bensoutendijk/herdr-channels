@@ -37,7 +37,10 @@ export function serveHost({ host, socket, about = {}, partialMs = 80, log = () =
   const routes = {
     status: () => ({ ...about, protocol: HOST.protocol, pid: process.pid, draining: host.draining, sessions: host.list() }),
     register: ({ id, name, tag, spec }) => host.register(id, { name, tag, spec }),
-    send: ({ id, uuid, text, from }) => host.send(id, { uuid, text, from }),
+    send: ({ id, uuid, text, from, later }) => host.send(id, { uuid, text, from, later: later === true }),
+    'take-back': ({ id, uuid }) => host.takeBack(id, uuid),
+    'send-now': ({ id, uuid }) => host.sendNow(id, uuid),
+    background: ({ id, use }) => host.background(id, use),
     interrupt: ({ id }) => host.interrupt(id),
     answer: ({ id, request, result }) => host.answer(id, request, result),
     model: ({ id, model }) => host.setModel(id, model),

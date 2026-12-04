@@ -36,7 +36,9 @@ import { createCatalog } from './catalog.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
 import { hostClient } from './host/client.mjs';
-import { workingOf } from './hosted.mjs';
+import { OLD_HOST, workingOf } from './hosted.mjs';
+import { mentionList } from './web-mention.mjs';
+import { QUEUE_ACTIONS, QUEUE_PROTOCOL, queueAction, queuedView } from './web-queue.mjs';
 import { middle, startShell } from './shell.mjs';
 import { createShellRuns } from './web-shell.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
@@ -613,7 +615,7 @@ export function threadReader({ detail = false, side = false } = {}) {
         calls.set(b.id, step);
         if (!side) {
           step.running = true;
-          open.set(b.id, { use: b.id, tool: b.name, verb: step.verb, what: step.what, at, ...(b.name === 'Bash' ? { command: cutTo(b.input?.command, 2000), ...(b.input?.run_in_background ? { background: true } : {}) } : {}) });
+          open.set(b.id, { use: b.id, tool: b.name, verb: step.verb, what: step.what, at, ...(b.name === 'Bash' ? { command: cutTo(b.input?.command, 2000) } : {}), ...(b.input?.run_in_background ? { background: true } : {}) });
         }
         if (b.name === 'Agent' || b.name === 'Task') {
           const job = { id: b.id, use: b.id, kind: 'agent', name: oneLine(b.input?.description, 80) || 'A helper', at, state: 'running', fg: true, seq: seq++ };
@@ -814,7 +816,7 @@ const plain = (s) => `${s}`.replace(/^-+/, '');
 // What the page may ask for, as the `channels` words it becomes. Each takes the request's JSON and answers
 // { args, input? }, or throws with words for the person.
 export const ACTIONS = {
-  'task-send': ({ ref, text }) => ({ args: ['send', need(ref, REF, 'a task'), '--by', 'user', '-'], input: words(text) }),
+  'task-send': ({ ref, text, later }) => ({ args: ['send', need(ref, REF, 'a task'), '--by', 'user', ...(later === true ? ['--later'] : []), '-'], input: words(text) }),
   'task-approve': ({ ref, decision, note }) => ({ args: ['approve', need(ref, REF, 'a task'), decision === 'allow' ? 'allow' : 'deny', ...(note ? ['--note', `${note}`.slice(0, 2000)] : [])] }),
   'task-dismiss': ({ ref }) => ({ args: ['dismiss', need(ref, REF, 'a task'), '--by', 'user'] }),
   'task-seen': ({ ref }) => ({ args: ['seen', need(ref, REF, 'a task')] }),
@@ -941,6 +943,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const hostedChats = new Set();
   const partials = new Map(); // session id → the words being written now
   let hostUp = false;
+  let hostProtocol = null; // what the running host speaks: one from before an update can do less
   let stopWatch = null;
   let listSoon = null;
   async function hostNow() {
@@ -949,13 +952,16 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const st = await host.status();
       hosted.clear();
       for (const h of st.sessions ?? []) hosted.set(h.id, h);
+      hostProtocol = st.protocol ?? null;
       hostUp = true;
     } catch { hosted.clear(); hostUp = false; }
   }
+  const messageParts = { relayOf, attachments, upload: UPLOAD };
   const hostedView = (h) => (!h ? { down: true } : {
     mode: h.mode ?? null, model: h.model ?? null, picked: h.picked ?? null, effort: h.effort ?? null, context: h.context ?? null, limit: h.limit ?? null,
     state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
     notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
+    ...(hostProtocol >= QUEUE_PROTOCOL ? { queued: queuedView(h, messageParts), suggestion: h.suggestion ?? null } : {}),
   });
   const hostChanged = (session) => {
     if (session) look(session);
@@ -965,7 +971,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     for (const c of clients) if (c.threads.has(session)) event(c.res, 'partial', { session, text: partials.get(session) ?? '' });
   };
   function hostEvent(e) {
-    if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) hosted.set(h.id, h); hostUp = true; for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
+    if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) hosted.set(h.id, h); hostProtocol = e.protocol ?? null; hostUp = true; for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
     if (e.type === 'partial') {
       if (e.text) { partials.set(e.id, e.text); sayPartial(e.id); return; }
       partials.delete(e.id);
@@ -1474,9 +1480,11 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       await hostNow();
     }
     let text = words(data.text);
+    // Kept for the turn's end: a host from before queueing would send it at once.
+    if (data.later === true && !(hostProtocol >= QUEUE_PROTOCOL)) return done({ error: OLD_HOST }, 422);
     const note = moved ? { note: 'This chat runs without a terminal now.' } : {};
     const give = async (what) => {
-      await host.send(session, { uuid: randomUUID(), text: what, from: 'person' });
+      await host.send(session, { uuid: randomUUID(), text: what, from: 'person', ...(data.later === true && !command ? { later: true } : {}) });
       hostChanged(session);
       lookList();
     };
@@ -1664,6 +1672,17 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const git = cv.away ? { why: `The folder is on ${cv.away.machine}: only the edits made here are listed.` } : cwd && existsSync(cwd) ? await gitChanges(cwd) : { why: 'The folder it worked in is gone.' };
       return send(res, 200, { session, cwd, edits, git });
     }
+    if (req.method === 'GET' && path === 'mention') {
+      // What "@" offers in a message box.
+      const s = await sessionOf(url.searchParams.has('ref') ? { ref: url.searchParams.get('ref') } : { channel: url.searchParams.get('channel') }).catch((err) => ({ how: 'none', why: err.message }));
+      if (s.how === 'none' || !s.cwd) return send(res, 200, { items: [], error: s.task?.machine && s.how === 'none' ? `This task runs on ${s.task.machine}, so its files can’t be listed from here. Type the path.` : s.why ?? 'There’s no folder for this conversation on this computer yet.' });
+      // Its agents are Claude Code's to say, asked the first time: the files don't wait long for them.
+      const about = await Promise.race([Promise.resolve(whatIn(s.cwd)).catch(() => null), new Promise((done) => { setTimeout(() => done(null), 1500).unref?.(); })]);
+      try { return send(res, 200, await mentionList(s.cwd, url.searchParams.get('q'), { agents: about?.agents, home })); } catch (err) {
+        if (!(err instanceof BrowseError)) log(`mention: ${err.message}`);
+        return send(res, 200, { items: [], error: err instanceof BrowseError ? err.message : 'The folder couldn’t be read.' });
+      }
+    }
     if (req.method === 'GET' && path === 'jobs') {
       // What runs beside a conversation, as it is now; `open` asks for one of them in full.
       const session = url.searchParams.get('session') ?? '';
@@ -1827,6 +1846,12 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       return send(res, 200, { id, name, size, kind: PICTURES[extname(id).toLowerCase()] ? 'image' : 'file' });
     }
     const data = await body(req);
+    if (QUEUE_ACTIONS.has(path)) {
+      await hostNow();
+      const r = await queueAction(path, data, { host, hosted, protocol: hostProtocol, parts: messageParts });
+      lookList({ all: true });
+      return send(res, r.code, r.body);
+    }
     // A running command: typed to, stopped, handed over again, or put away.
     if (path === 'shell-input' || path === 'shell-stop' || path === 'shell-retry' || path === 'shell-dismiss') {
       const id = `${data.id ?? ''}`;
@@ -1924,7 +1949,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         }
         const typed = `${data.text ?? ''}`.trim();
         const command = commandOf(typed);
-        const give = giveTask(s.ref, ['--as-typed']);
+        const give = giveTask(s.ref, ['--as-typed', ...(data.later === true && !command ? ['--later'] : [])]);
         // A shell command is run here, seen as it goes, and the task handed what it printed when it ends.
         if (command) {
           if (!s.cwd) return send(res, 422, { error: 'The task’s folder isn’t there, so the command wasn’t run.' });
