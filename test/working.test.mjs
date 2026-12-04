@@ -107,4 +107,6 @@ test('thinking that has words is a folded step, and a compaction says from how m
   assert.equal(t.items[1].steps[0].detail.out, 'Add them up.');
   assert.equal(parseThread(text).items[1].steps[0].detail, undefined);
   assert.equal(t.items[3].text, 'Conversation compacted · from 112.2K tokens');
+  const typed = [text, line({ type: 'user', uuid: 'u', message: { role: 'user', content: '<command-name>/compact</command-name>' } }), line({ type: 'user', uuid: 'v', message: { role: 'user', content: '<local-command-stdout>Compacted </local-command-stdout>' } })].join('\n');
+  assert.equal(parseThread(typed).items.at(-1).text, 'Conversation compacted · from 112.2K tokens');
 });

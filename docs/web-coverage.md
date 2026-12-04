@@ -26,7 +26,7 @@ before the terminal parts were removed.
 | Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | A session the host runs has no terminal screens to get stuck on; an MCP server asking for input gets its form, or its link (not tried with a real server). A session still in a terminal: the page says it is waiting there and it can’t be answered from the page. |
 | @ completion of files, folders and agents | works | works | Typing @ lists the files and folders of the session’s folder, and its agents; ↑ ↓ and Enter or Tab pick. Nothing outside the folder is listed, and a task on another computer says to type the path. Tried in a chat; not tried in a task. |
 | Context left, and how close to a usage limit | works | works | A percentage and a usage ring by the message box, each opening to its breakdown, and a line above the box when either is nearly gone (not tried live). |
-| Thinking | missing | missing | Never shown, not even collapsed. |
+| Thinking | works | works | Shown as it happens, folded on the line under the turn, and kept as a “Thought” step of the work, on a session the host runs (tried in a chat; a task not tried; a task on another computer: the step only). |
 | Retrying an API request, a stalled reply | partly | partly | A line says it is retrying (not tried). |
 | "Yes, and don't ask again" on a permission prompt | works | works | "Always allow", for this session only, with the rule it adds. Not on a task on another computer or a session in a terminal (not tried live). |
 | A queued message | works | works | ⌘Enter (Ctrl+Enter) holds it for the end of the turn, in a bar above the box with Send now, Edit and Remove. On a session this computer’s host runs. Tried in a chat; not tried in a task. |
@@ -71,7 +71,7 @@ before the terminal parts were removed.
 | Tool calls, folded | works | works | One line, opens to commands, output and edits. |
 | Pictures a tool made or read (screenshots, charts) | works | works | Thumbnails under the work, which open large. A subagent's pictures are not shown. |
 | Notification when it needs you or finishes | partly | partly | A browser notification while the page is open but not in front (permission asked at your first message). Nothing once the page is closed; no phone push. |
-| Working indicator | partly | partly | Each call under way and how long for, else how long the turn has run; no token count. |
+| Working indicator | works | works | Each call under way and how long for, else Thinking, Writing, Working or Compacting with the turn’s time and tokens; “Needs your input” while it waits on you (the last not tried). Another computer’s task: Working and the calls only. |
 | To-do list | works | works | Drawn as it changes. |
 | Subagents | works | works | In the strip, each marked Helper, with what it is on, its steps and how long it has run; opens to its work. Also for a task on another computer. |
 | Background commands | works | works | In the strip until they end. |
@@ -202,7 +202,7 @@ they run is pull request 140, so it has no row.
 | 1 | A command Claude is running | Its output as it arrives ("View live output"). | Its output right under the working line as it arrives, without a click, in a chat and a task here. A task on another computer once its store has `task-output`. | closed |
 | 2 | Long output of a command | Scrolls, with the end in view. | Keeps the start and more of the end, up to 40,000 characters, scrolled to the end while it runs. | closed |
 | 3 | A step under way | "Running a command · 28s". | "Running … 28s". | closed |
-| 4 | The turn under way | Elapsed time, tokens, "Thinking", "Needs your input". | Each call under way with its time, else "Working" with the turn’s time. No token count or "Thinking". | partly |
+| 4 | The turn under way | Elapsed time, tokens, "Thinking", "Needs your input". | The same, each turn timed from its own message, on a session this computer’s host runs (tried in a chat; "Needs your input" not tried). | closed |
 | 5 | Stopping one background command, helper or workflow | A stop button on each. | A stop button on each, on a session this computer’s host runs (tried on a command in a chat; helpers and workflows not tried). | closed |
 | 6 | How full the context is | A percentage, and what fills it. | A percentage by the message box after each turn, opening to what fills it, with Compact (not tried live). | closed |
 | 7 | How close to a usage limit | A ring by the message box; the weekly share and when it resets. A warning near it. | A ring by the message box opening to each limit and when it resets; a line above the box from 80% or when the session says so (not tried live). | closed |
@@ -226,8 +226,8 @@ they run is pull request 140, so it has no row.
 | 25 | Answering a prompt from the keyboard | ⌘↵ allows or goes on; number keys pick. | ⌘↵ allows or goes on and 1 to 9 pick a question’s option, never while something is typed in a box. | closed |
 | 26 | Skipping a question | A Skip button. | A Skip button on each question. | closed |
 | 27 | Moving a running command to the background | One click, and the turn goes on. | Run in background on the command or helper under way. Tried in a chat; not tried in a task. | closed |
-| 28 | Finished background work | Counted and listed ("2 finished"), with its output. | Leaves the strip; its output is gone from view. | open |
-| 29 | Thinking | Shown as it happens, folded. | Never shown. | open |
+| 28 | Finished background work | Counted and listed ("2 finished"), with its output. | "N finished" in the strip, each with how long it took, opening to its output, or a helper’s brief, steps, report and tokens; Clear puts them away. Kept 12 hours. Tried in a chat. | closed |
+| 29 | Thinking | Shown as it happens, folded. | Shown as it happens, folded, and kept as a step of the work (tried in a chat). | closed |
 | 30 | When a message was said | Each message shows its time. | Each message shows its time while the pointer is on it. Not tried in a browser. | closed |
 | 31 | Copying a code block's command or a step's output | A copy button on each. | Code blocks, and a step’s command and output. Not tried in a browser. | closed |
 | 32 | Asking aside without disturbing the turn (side chat) | A side chat (⌘;). | Missing. | open |
@@ -245,3 +245,7 @@ they run is pull request 140, so it has no row.
 | 44 | A reload | The message being written is kept. | Drafts are kept, and the chat and a task open where they were being read (the task not tried). | closed |
 | 45 | A conversation still loading | A loading state. | "Opening the conversation…" instead of the empty channel’s greeting. Not tried in a browser. | closed |
 | 46 | Told while away that a turn failed, and how much waits | Push notifications for finished responses and questions. | The notification says "stopped on an error"; the installed app’s icon carries the count of what needs you. Not tried. Only while a page is open (row 34). | partly |
+| 47 | A reply as it is written | Words come in evenly, and the markdown never shows half-typed. | Paced onto the page word by word; an open bold, code or link and a table not yet begun are tidied (tried in a chat). | closed |
+| 48 | The list of helpers and commands | "Running N" with each one’s name, time and stop; a helper’s own sub-jobs nested under it. | A count of what is working, each with its name, kind, what it is on, time and stop. A helper’s own background commands are not listed under it. | partly |
+| 49 | Compacting | "Compacting session" while it runs, then how many tokens it compacted from. | The same two lines (tried in a chat). | closed |
+| 50 | After a reply, with work still running | A line saying what is still working, and no turn indicator. | The strip says it, and no "Working" line under the reply. | closed |

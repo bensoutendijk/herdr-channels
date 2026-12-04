@@ -533,3 +533,5 @@ button.live:hover{background:var(--hover);color:var(--tx)}
 .work-open .rep{overflow-wrap:anywhere}
 .work-open .rep p{margin:0 0 6px}
 .work-open .ft{color:var(--mut);font-size:12px}
+.work-open>*{flex:none}
+.work-open .code pre{padding:10px 12px;color:var(--tx)}

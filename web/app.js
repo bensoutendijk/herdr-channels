@@ -924,9 +924,12 @@ function progressed({ session, ...at }) {
   if (!lines.length || (had?.phase ?? null) !== (at.phase ?? null) || Boolean(had?.thought) !== Boolean(at.thought)) { render(); return; }
   for (const el of lines) el.querySelector('[data-tokens]').textContent = at.tokens ? `· ${tokenWords(at.tokens)}` : '';
   for (const el of document.querySelectorAll(`[data-thought="${session}"]`)) {
+    const feed = el.closest('#col') ? $('#feed') : $('#tfeed');
+    const follow = nearBottom(feed);
     const stick = nearBottom(el);
     el.textContent = at.thought ?? '';
     if (stick) el.scrollTop = el.scrollHeight;
+    if (follow && !S.route.m) feed.scrollTop = feed.scrollHeight;
   }
 }
 function liveHtml(th, sid) {

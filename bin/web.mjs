@@ -439,7 +439,7 @@ export function threadReader({ detail = false, side = false } = {}) {
       const cmd = ranCmd?.name ?? null;
       let words = out[2].replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').replace(/[ \t]*\((?:ctrl|shift|alt|esc)[^)\n]*\)/gi, '').replace(/\s+$/, '').replace(/^\n+/, '');
       if (words === '(no content)') words = '';
-      if (cmd === 'compact' && /^Compacted\b/.test(words)) words = 'Conversation compacted';
+      if (cmd === 'compact' && /^Compacted\b/.test(words)) words = compacted?.text ?? 'Conversation compacted';
       if (cmd === 'clear' && !words) words = 'New conversation started';
       const set = /^Set model to `?([^`\n]+?)`?(?: (?:for|and) |$)/.exec(words);
       if (set) model = set[1];
