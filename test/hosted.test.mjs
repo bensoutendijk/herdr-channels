@@ -222,7 +222,7 @@ test('what channels itself said to a chat is a notice or a plain line, never the
   assert.equal(items[0].task, 'studio/0f4a3c1e');
 });
 
-async function web(t, { host, move, features = null }) {
+async function web(t, { host, move, features = null, tasks = [] }) {
   const home = mkdtempSync(join(tmpdir(), 'hosted-web-'));
   const dir = join(home, 'store');
   mkdirSync(join(home, 'web'), { recursive: true });
@@ -233,7 +233,7 @@ async function web(t, { host, move, features = null }) {
     ran.push(args);
     if (args[0] === 'host') { if (move.hosted) chat = { session_id: SID, runs_on: 'host' }; return { code: 0, out: `${JSON.stringify(move)}\n`, err: '' }; }
     if (args[0] === 'chat') return { code: 0, out: '{"address":"t7","started":false}\n', err: '' };
-    return { code: 0, out: JSON.stringify({ machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat, tasks: [] }] }), err: '' };
+    return { code: 0, out: JSON.stringify({ machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat, tasks }] }), err: '' };
   };
   const typed = [];
   const hc = async (args) => { typed.push(args); return { code: 0, out: '❯ \n', err: '' }; };
@@ -305,3 +305,11 @@ test('a store with its own command: hosted chats go through the host, and the pa
   assert.deepEqual(terminal.typed.at(-1), ['send', 't7', '--', 'Hello']);
   assert.deepEqual(other.calls, []);
 });
+
+test('a task another machine’s host runs is not asked of this one', async (t) => {
+  const tasks = [{ machine: 'laptop', session_id: 'far-1', runs_on: 'host' }, { machine: 'studio', session_id: 'near-1', runs_on: 'host' }];
+  const { state } = await web(t, { host: fakeHost(), features: ['session-host'], tasks });
+  const { hosted } = await state();
+  assert.deepEqual([Object.keys(hosted).includes('near-1'), Object.keys(hosted).includes('far-1')], [true, false]);
+});
+

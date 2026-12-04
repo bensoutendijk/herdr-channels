@@ -80,6 +80,8 @@ const can = (f) => !S.data?.web || S.data.web.features.includes(f);
 const readable = (t) => Boolean(t) && (t.machine === S.data?.machine || Boolean(S.data?.web?.far && t.machine !== 'cloud'));
 // Whether the page was opened on the computer that serves it, or from another one (through a server's own address).
 const HERE = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+// The host this page talks to is the server's own: a task on another machine is never its.
+const hostedHere = (t) => t?.runs_on === 'host' && (!S.data?.machine || t.machine === S.data.machine);
 const where = () => (HERE ? 'this computer' : S.data?.machine || 'the server');
 const liveTasks = (c) => (c?.tasks ?? []).filter((t) => !t.dismissed && !t.superseded_by);
 const needs = (t) => t.standing === 'needs';
@@ -1084,14 +1086,14 @@ function render() {
     if (put('pan-top', inTask ? taskHtml() : listHtml()) && !inTask && $('#pan-top .pan-body')) $('#pan-top .pan-body').scrollTop = at;
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
-    put('pan-dock', inTask && t ? `${t.runs_on === 'host' && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${S.data?.chat_prompts?.[t.session_id]?.kind === 'elicitation' ? elicitationHtml(S.data.chat_prompts[t.session_id]) : promptHtml(t, S.reads.get(refOf(t))?.summary)}` : '');
+    put('pan-dock', inTask && t ? `${hostedHere(t) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${S.data?.chat_prompts?.[t.session_id]?.kind === 'elicitation' ? elicitationHtml(S.data.chat_prompts[t.session_id]) : promptHtml(t, S.reads.get(refOf(t))?.summary)}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     S.panKey = S.route.task;
     $('#pan-cmp').hidden = !t || !readable(t);
     const tth = t?.session_id ? S.threads.get(t.session_id) : null;
     drawModel('tsay', tth?.model);
-    $('#tstop').hidden = !(t && (t.terminal || t.runs_on === 'host') && !t.dismissed && t.standing === 'working');
+    $('#tstop').hidden = !(t && (t.terminal || hostedHere(t)) && !t.dismissed && t.standing === 'working');
     $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && t.standing === 'working'));
     if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : needs(t) ? 'Or answer in your own words' : 'Message this task';
   }
