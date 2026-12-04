@@ -257,9 +257,10 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
       const t = mirrored(dir, a.id);
       if (!t || !hosted.isHostedTask(t)) return out;
       const { farHost } = await import('./web.mjs');
-      let h = null;
-      try { h = (await client.status()).sessions?.find((x) => x.id === a.id) ?? null; } catch { return { ...out, host: farHost(null) }; } // no host: the transcript alone
-      return { ...out, working: hosted.workingOf(h), host: farHost(h) };
+      let st = null;
+      try { st = await client.status(); } catch { return { ...out, host: farHost(null) }; } // no host: the transcript alone
+      const h = st.sessions?.find((x) => x.id === a.id) ?? null;
+      return { ...out, working: hosted.workingOf(h), host: farHost(h, st.protocol) };
     },
     // One of the app's requests about a task here: { code, type, gz }.
     web: async (a) => {

@@ -117,6 +117,8 @@ const HERE = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 // One on another computer counts once that computer has said how its host holds it.
 const farHosted = (t) => (t?.session_id && S.data?.machine && t.machine !== S.data.machine ? S.data.hosted?.[t.session_id] ?? null : null);
 const hostedHere = (t) => t?.runs_on === 'host' && (!S.data?.machine || t.machine === S.data.machine || Boolean(farHosted(t) && !farHosted(t).old));
+// For a task on another computer, its host there says whether it is working, sooner than the list does.
+const taskBusy = (t) => { const h = farHosted(t); return h && !h.old && !h.down ? Boolean(h.working) : t?.standing === 'working'; };
 const where = () => (HERE ? 'this computer' : S.data?.machine || 'the server');
 const liveTasks = (c) => (c?.tasks ?? []).filter((t) => !t.dismissed && !t.superseded_by);
 const needs = (t) => t.standing === 'needs';
@@ -1347,10 +1349,9 @@ function render() {
     S.panKey = S.route.task;
     $('#pan-cmp').hidden = !t || !readable(t);
     if (t) drawControls('tsay');
-    // For one on another computer, its host there says whether it is working, sooner than the list does.
-    $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && (farHosted(t) ? farHosted(t).working : t.standing === 'working'));
-    $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && t.standing === 'working'));
-    if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : taskAsk(t)?.kind === 'permission' || taskAsk(t)?.plan ? 'Or say what to do instead' : needs(t) ? 'Or answer in your own words' : boxWords('tsay', t.standing === 'working') ?? 'Message this task';
+    $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && taskBusy(t));
+    $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && taskBusy(t)));
+    if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : taskAsk(t)?.kind === 'permission' || taskAsk(t)?.plan ? 'Or say what to do instead' : needs(t) ? 'Or answer in your own words' : boxWords('tsay', taskBusy(t)) ?? 'Message this task';
   }
   for (const box of ['say', 'tsay', ...(S.nt ? ['nsay'] : [])]) {
     put(`${box}-top`, topHtml(box));
@@ -2440,7 +2441,7 @@ function pageCommandHtml(o) {
   if (o.what === 'tasks') {
     const th = o.sid ? S.threads.get(o.sid) : null;
     const h = S.data?.hosted?.[o.sid];
-    return jobsDialog({ sid: o.sid, jobs: th?.jobs ?? [], running: new Set(th ? runningOf(o.sid, th).map((j) => j.id) : []), stoppable: Boolean(h && !h.down), age });
+    return jobsDialog({ sid: o.sid, jobs: th?.jobs ?? [], running: new Set(th ? runningOf(o.sid, th).map((j) => j.id) : []), stoppable: Boolean(h && !h.down && !h.old), age });
   }
   const d = S.cmds.get(keyOf(o.box));
   return commandsDialog({ box: o.box, only: o.what, commands: d?.commands ?? [], loading: !d || d.loading, keys: KEYS.filter(([what]) => /Send|new line|commands|shell|Talk|last message|Stop/.test(what)) });
@@ -2448,7 +2449,7 @@ function pageCommandHtml(o) {
 
 // ---------- the controls by a message box: mode, model and effort, context, usage limits (web/controls.js) ----------
 const boxThread = (box) => { const sid = box === 'say' ? current()?.chat?.session_id : taskByRef(S.route.task)?.session_id; return sid ? S.threads.get(sid) ?? null : null; };
-const boxBusy = (box) => (box === 'say' ? Boolean(boxThread(box)?.working) : taskByRef(S.route.task)?.standing === 'working');
+const boxBusy = (box) => (box === 'say' ? Boolean(boxThread(box)?.working) : taskBusy(taskByRef(S.route.task)));
 const canPick = (box) => { const d = S.cmds.get(keyOf(box)); return d?.how === 'full' && d.models.length > 0; };
 const boxWhat = (box) => (box === 'say' ? 'chat' : 'task');
 const boxTarget = (box) => (box === 'say' ? { channel: current()?.name } : { ref: S.route.task });
@@ -2837,7 +2838,8 @@ const kv = (k, v) => (v ? `<span class="help">${esc(k)}</span><span>${esc(v)}</s
 function claudeBody(o) {
   const d = o.d;
   if (o.view === 'status') {
-    return `${statusHtml(statusSections(d, o.mcp, where()))}<span class="help">Plan limits and what this session has used are under /usage.</span>`;
+    const t = o.who.ref ? taskByRef(o.who.ref) : null;
+    return `${statusHtml(statusSections(d, o.mcp, t && t.machine !== S.data?.machine ? t.machine : where()))}<span class="help">Plan limits and what this session has used are under /usage.</span>`;
   }
   if (o.view === 'permissions') {
     const LIST = { allow: 'allow', ask: 'ask', deny: 'deny', additionalDirectories: 'folder' };

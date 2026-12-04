@@ -39,6 +39,7 @@ export function sentPath(text, use, n) {
 }
 
 const plain = (name) => `${name}`.replace(/[^\x20-\x7e]|["\\]/g, '_');
+export const disposition = (name, inline) => `${inline ? 'inline' : 'attachment'}; filename="${plain(name)}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 
 // A file's bytes. A picture is drawn as itself, and a PDF too when the page asks to see it (`view`); anything else is
 // a download under its own name. False when there is no such file.
@@ -54,7 +55,7 @@ export function sendFile(res, path, { name = basename(path), view = false, cache
     'cache-control': cache,
     'x-content-type-options': 'nosniff',
     'cross-origin-resource-policy': 'same-origin',
-    'content-disposition': `${type ? 'inline' : 'attachment'}; filename="${plain(name)}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+    'content-disposition': disposition(name, type),
   });
   createReadStream(path).on('error', () => res.destroy()).pipe(res);
   return true;
