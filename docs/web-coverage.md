@@ -25,14 +25,14 @@ before the terminal parts were removed.
 | Dialogs at a session's start: folder trust, .mcp.json or CLAUDE.md import approval | partly | partly | A session the host runs shows no dialogs: a task starts only in a folder you have already trusted in Claude Code (else it says so), and a folder's .mcp.json servers connect without their own approval (CLAUDE.md import approval not tried). A session still in a terminal: answer them once there; the page may say nothing (not tried). |
 | Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | A session the host runs has no terminal screens to get stuck on; an MCP server asking for input gets its form, or its link (not tried with a real server). A session still in a terminal: the page says it is waiting there and it can’t be answered from the page. |
 | @ completion of files, folders and agents | works | works | Typing @ lists the files and folders of the session’s folder, and its agents; ↑ ↓ and Enter or Tab pick. Nothing outside the folder is listed, and a task on another computer says to type the path. Tried in a chat; not tried in a task. |
-| Context left, and how close to a usage limit | works | works | A percentage and a usage ring by the message box, each opening to its breakdown, and a line above the box when either is nearly gone (not tried live). |
+| Context left, and how close to a usage limit | works | works | A percentage and a usage ring by the message box, each opening to its breakdown, and a line above the box when either is nearly gone (not tried live). Also for a task on another computer (not tried live). |
 | Thinking | works | works | Shown as it happens, folded on the line under the turn, and kept as a “Thought” step of the work, on a session the host runs (tried in a chat; a task not tried; a task on another computer: the step only). |
 | Retrying an API request, a stalled reply | partly | partly | A line says it is retrying (not tried). |
-| "Yes, and don't ask again" on a permission prompt | works | works | "Always allow", for this session only, with the rule it adds. Not on a task on another computer or a session in a terminal (not tried live). |
+| "Yes, and don't ask again" on a permission prompt | works | works | "Always allow", for this session only, with the rule it adds. Also on a task on another computer. Not on a session in a terminal (not tried live). |
 | A queued message | works | works | ⌘Enter (Ctrl+Enter) holds it for the end of the turn, in a bar above the box with Send now, Edit and Remove. On a session this computer’s host runs. Tried in a chat; not tried in a task. |
-| Seeing all changes (/diff) | works | works | A Changes view: the folder’s diff and the conversation’s edits (not tried). |
+| Seeing all changes (/diff) | works | works | A Changes view: the folder’s diff and the conversation’s edits (not tried). Also for a task on another computer (not tried live). |
 | Syntax highlighting in code | missing | missing | Plain monospace. |
-| Mode indicator (auto, plan, accept edits) | works | works | Shown by the message box and switchable there (not tried live). |
+| Mode indicator (auto, plan, accept edits) | works | works | Shown by the message box and switchable there (not tried live). Also for a task on another computer (not tried live). |
 | **Writing and sending** | | | |
 | Send a message | works | works | Enter sends. |
 | A message sent while it is working | works | works | It reads it mid-turn, as yours. Until it has, it is marked unread, with Send now (stops what runs) and Take back (tried in a chat; not tried in a task). |
@@ -52,7 +52,7 @@ before the terminal parts were removed.
 | Dictation | works | works | The microphone button, or hold Space. The arrow beside it picks the microphone (Chrome; Safari only listens to the system’s default, and says so; Edge not tried), and one that gives no sound is named. |
 | Recall sent messages (↑ ↓) | works | works | Walks back and forward through what you sent here. |
 | Search past prompts (Ctrl+R) | missing | missing | No history search. |
-| Stop the turn (Esc) | works | works | Esc or the Stop button. |
+| Stop the turn (Esc) | works | works | Esc or the Stop button. Also for a task on another computer (not tried live). |
 | Clear the box (Esc Esc), undo typing, line editing keys | works | works | The browser's own editing keys. |
 | Draft kept while you look elsewhere (Ctrl+S stash) | partly | partly | No stash; a message being written is not set aside for another. |
 | Edit the message in an outside editor (Ctrl+G) | n/a | n/a | A page has its own text box. |
@@ -75,7 +75,7 @@ before the terminal parts were removed.
 | To-do list | works | works | Drawn as it changes. |
 | Subagents | works | works | In the strip, each marked Helper, with what it is on, its steps and how long it has run; opens to its work. Also for a task on another computer. |
 | Background commands | works | works | In the strip until they end. |
-| Stop one background command, helper or workflow | works | works | A stop button on its line in the strip (tried on a command in a chat; helpers and workflows not tried). Not on a task on another computer. |
+| Stop one background command, helper or workflow | works | works | A stop button on its line in the strip (tried on a command in a chat; helpers and workflows not tried). Also for a task on another computer (not tried live). |
 | Claude’s own commands: output while one runs | works | works | Under the working line as it is printed, and in the strip for one left running. A task on another computer once its store has `task-output`. |
 | Workflows | partly | partly | Progress shown; no pause, stop or save (/workflows). |
 | Agent teams and messages between sessions | partly | partly | Not tried; teammates have no view of their own. |
@@ -97,8 +97,8 @@ before the terminal parts were removed.
 | **Prompts and dialogs it asks you** | | | |
 | Permission prompt | works | works | Allow once, Always allow or Deny with a note; the command or change whole; ⌘↵ allows. Typed words say what to do instead. |
 | A subagent's permission prompt | works | works | Comes up the same way (tried in a chat). |
-| A question (AskUserQuestion) | works | works | Options with their previews and number keys, one or several choices, several questions with Back, your own words, Skip. |
-| Plan approval | works | works | The plan whole; start it as the session was, accepting edits, or asking before edits; or keep planning with a note. |
+| A question (AskUserQuestion) | works | works | Options with their previews and number keys, one or several choices, several questions with Back, your own words, Skip. Also for a task on another computer (not tried live). |
+| Plan approval | works | works | The plan whole; start it as the session was, accepting edits, or asking before edits; or keep planning with a note. Also for a task on another computer (not tried live). |
 | Auto mode blocking something | partly | partly | The session says so in its reply; no "Recently blocked" list or retry. |
 | Sandbox network and workflow launch prompts | partly | partly | Not tried; they would show as a plain permission prompt if the hook gets them. |
 | Model change, usage credits, stale-resume and autocompact questions | partly | partly | Same as the first row: said, not answerable. Not tried. |
@@ -109,13 +109,13 @@ before the terminal parts were removed.
 | Context full, attachment too large, model unavailable, safety refusal | partly | partly | Shown if written as an error or a reply; not tried. |
 | Session ended or crashed | works | works | A chat or task comes back by itself, also after a restart of the computer, and finishes the turn it was in. |
 | **Slash commands: work** | | | |
-| `/ menu` | works | works | The session's own commands and skills, with filtering. |
+| `/ menu` | works | works | The session's own commands and skills, with filtering. Also for a task on another computer (not tried live). |
 | `skills (/code-review, /deep-research, /loop …)` | works | works | Run in both. |
-| Built-in commands in a task (/context, /compact, /model …) | works | works | They run as typed. A task on another machine still can’t. |
+| Built-in commands in a task (/context, /compact, /model …) | works | works | They run as typed, in a task on another computer too (not tried live). |
 | `/compact` | works | works | Marker in the conversation. |
 | `/context` | works | works | Table in the conversation. |
 | `/recap` | works | works | Recap in the conversation. |
-| `/model <name>` | works | works | Also a picker by the message box. |
+| `/model <name>` | works | works | Also a picker by the message box. Also for a task on another computer (not tried live). |
 | `/effort <level>` | works | works | Says what it set. |
 | `/fast on\|off` | works | works | Says what it set (off tried). |
 | `/config key=value` | works | works | Says what it set. |
@@ -142,7 +142,7 @@ before the terminal parts were removed.
 | `/help` | works | works | A view of what the message box takes and this session’s skills and commands, each a click from the box (tried in a chat). |
 | `/status` | works | works | A view: version, model, folder, permission mode, account, session. |
 | `/cost, /stats` | partly | partly | Open the /usage view: the plan’s limits; no cost or token breakdown of the session (tried in a chat). |
-| `/permissions, /allowed-tools` | works | works | A view of the rules by the settings file they are in; add and remove them. A running session follows a new rule (tried in a chat). On this computer’s own store only. |
+| `/permissions, /allowed-tools` | works | works | A view of the rules by the settings file they are in; add and remove them. A running session follows a new rule (tried in a chat). A task on another computer shows and changes the files there (not tried live); another store’s command can’t. |
 | `/memory` | works | works | Reads and edits the CLAUDE.md files and what is remembered for the folder. On this computer’s own store only. |
 | `/hooks` | partly | partly | Lists the settings files’ hooks, read only. A plugin’s own hooks aren’t listed. |
 | `/skills` | partly | partly | Lists your own and your plugins’ skills, each a click from the box; no turning on or off (tried in a chat). |
@@ -209,7 +209,7 @@ they run is pull request 140, so it has no row.
 | 8 | An edit waiting for permission | The diff, highlighted, before you allow it. | The command whole, or the file with the lines taken out and put in, before you allow it, in a chat and a task here. No syntax colours. | closed |
 | 9 | A change to a file | Line numbers, only the changed lines marked, a +N −N count. | Line numbers, only the changed lines marked (a rewritten file too), +N −N on the step. Not tried in a browser. | closed |
 | 10 | What a turn changed | A line per file with +N −N under the reply, opening its diff. | A line per changed file with +N −N under the turn’s reply, opening its diff. A helper’s edits are not among them. Not tried in a browser. | closed |
-| 11 | All changes (/diff) | A Changes view. | /diff, a file line under a reply, or Changes beside a task’s folder opens a Changes view: what git has in the folder, and the edits made in the conversation. A task on another computer: the edits only. Not tried in a browser. | closed |
+| 11 | All changes (/diff) | A Changes view. | /diff, a file line under a reply, or Changes beside a task’s folder opens a Changes view: what git has in the folder, and the edits made in the conversation. A task on another computer: the same, from git there; the edits only while that computer is on an older channels. Not tried in a browser. | closed |
 | 12 | The folded work line | Names the file ("read math.js") and counts lines changed. | Names the one file read, edited or written (else counts files) and shows lines changed. Not tried in a browser. | closed |
 | 13 | A helper (subagent) | Its name, model and how long it took. | Its kind, model and time taken on its step; its model on its line while it runs. Not tried in a browser. | closed |
 | 14 | Permission mode | Shown by the message box, and switchable (Auto, Manual, Accept edits, Plan). | The same four by the message box, on a session this computer’s host runs (not tried live). | closed |
@@ -217,7 +217,7 @@ they run is pull request 140, so it has no row.
 | 16 | A message sent while it works | Shown as queued, apart from steering now. | Enter steers, marked unread with Send now and Take back; ⌘Enter queues, in a bar with Send now, Edit and Remove. Tried in a chat; not tried in a task. | closed |
 | 17 | @ in the message box | A list of files, folders and agents to pick from. | The same list. Tried in a chat; not tried in a task. | closed |
 | 18 | A path in a reply (math.js:3) | A link that opens the file. | A link that opens the file at the line; a name several files share asks which. Not tried in a browser. | closed |
-| 19 | Reading a file of the session | A file view and a file tree. | A Files button on a chat and a task: tree, find by name, the file with line numbers, never outside the session’s folder; a task on another computer says it can’t. Not tried in a browser. | closed |
+| 19 | Reading a file of the session | A file view and a file tree. | A Files button on a chat and a task: tree, find by name, the file with line numbers, never outside the session’s folder; a task on another computer lists and reads its folder there. Not tried in a browser. | closed |
 | 20 | A checklist in a reply | Drawn as ticked boxes. | Drawn as boxes, ticked or not. Not tried in a browser. | closed |
 | 21 | Code in replies, diffs and commands | Syntax colours. | Colours in code blocks, step commands and the file view; diffs are still red and green only. Not tried in a browser. | partly |
 | 22 | A wide table | Wraps to fit. | Wraps to fit; one too wide even so scrolls. Not tried in a browser. | closed |

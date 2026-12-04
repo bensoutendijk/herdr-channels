@@ -25,6 +25,11 @@
 //                What the task has under way, as it is now. The JSON on stdin asks: { calls: [{ use, at }] the
 //                commands it waits on, taken: [ids] output files already spoken for, open: a job asked for in full }.
 //                bin/web.mjs `outputOf` is the answer, run on the task's machine.
+//   task-web     <command> task-web <task> -              → { code, type, gz }
+//                One of the app's own requests about the task, answered by the app's code on the task's machine: the
+//                JSON on stdin is { method, path, query, data }, bin/web.mjs `FAR_WEB` names the paths. So stopping
+//                it, answering what it asks, its commands, settings, files and changes are what they are here. With
+//                `task-web`, a `transcript` answer also has `host`: how the session host there says it stands.
 //
 // A transcript is mirrored: kept as a file in the store's `far` folder and brought up to date by its new bytes
 // only, so everything that reads a transcript on this computer reads the mirror the same way. This module names no
@@ -36,7 +41,9 @@ import { gunzipSync } from 'node:zlib';
 import { StringDecoder } from 'node:string_decoder';
 
 export const FAR = { syncMs: 1500, restMs: 20_000, rounds: 400, putMax: 2 * 1024 * 1024, fileMax: 16 * 1024 * 1024, waitMs: 10_000, retryMs: 2000, retries: 8 };
-export const FAR_FEATURES = ['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live', 'task-output'];
+export const FAR_FEATURES = ['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live', 'task-output', 'task-web'];
+// What the task's computer said of its host stands this long: after that it may have been answered or ended there.
+const HOST_MS = 30_000;
 const REF = /^(\w[\w.-]*)\/([0-9a-f][0-9a-f-]{7,63})$/i;
 const oneLine = (s, n = 200) => { const t = `${s ?? ''}`.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const lastJson = (out) => { try { return JSON.parse(`${out ?? ''}`.trim().split('\n').pop()); } catch { return null; } };
@@ -61,6 +68,7 @@ export function createFar({ dir, run, features = [], log = () => {}, now = Date.
       const d = r.code === 0 ? lastJson(r.out) : null;
       if (!d || !Number.isInteger(d.from) || !Number.isInteger(d.to)) throw new Error(oneLine(r.err || r.out || 'no answer'));
       of(ref).working = typeof d.working === 'boolean' ? d.working : undefined;
+      of(ref).host = d.host && typeof d.host === 'object' ? d.host : undefined;
       const bytes = unzip(d.gz);
       if (d.from === 0 && (have > 0 || bytes.length)) { mkdirSync(dirname(file), { recursive: true, mode: 0o700 }); writeFileSync(file, bytes, { mode: 0o600 }); }
       else if (d.from === have && bytes.length) appendFileSync(file, bytes);
@@ -76,6 +84,27 @@ export function createFar({ dir, run, features = [], log = () => {}, now = Date.
     // The mirror, if there is one yet.
     // Whether a turn is under way there, when the task's machine said at the last pass.
     workingOf: (ref) => state.get(ref)?.working,
+    // How the session host there said the task stands at the last pass (bin/web.mjs `farHost`), while that is fresh;
+    // { old: true } for a computer whose channels says only whether it is working; null when there is nothing to say.
+    hostOf(ref) {
+      const s = state.get(ref);
+      if (!s || s.trouble || !(now() - s.at < HOST_MS)) return null;
+      return s.host ?? (typeof s.working === 'boolean' && can('task-web') ? { old: true } : null);
+    },
+    // The task that asks the request with this id.
+    askedBy: (id) => [...state].find(([, s]) => s.host?.prompt?.id === id)?.[0] ?? null,
+    // One of the app's requests about the task, answered on its computer: { code, type, body }.
+    async web(ref, what) {
+      const machine = REF.exec(ref)?.[1] ?? 'Its computer';
+      if (!can('task-web')) throw new Error('This can’t be done for a task on another computer here.');
+      const r = await run(['task-web', ref, '-'], { input: JSON.stringify(what) });
+      const d = r.code === 0 ? lastJson(r.out) : null;
+      if (!Number.isInteger(d?.code)) {
+        const why = oneLine(r.err || r.out || 'no answer', 300);
+        throw new Error(/too old to web/.test(why) ? `${machine} runs an older channels, so this can’t be done from here until it updates.` : why);
+      }
+      return { code: d.code, type: `${d.type}`, body: unzip(d.gz) };
+    },
     have: (ref) => { const f = fileOf(ref); return f && existsSync(f) ? f : null; },
     troubleOf: (ref) => state.get(ref)?.trouble ?? null,
     // Brings a task's mirror up to date: at most once every `ms`, and one pass at a time. Never throws: what went

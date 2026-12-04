@@ -14,6 +14,7 @@
 // The server answers only requests addressed to this computer (the Host and Origin headers are checked, which
 // stops another site's page from reaching it through the browser) and listens on 127.0.0.1.
 import { spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -806,6 +807,12 @@ export function outputOf(home, { id, calls = [], taken = [], open = null }) {
   return { calls: liveOutputs(id, calls, { taken }), jobs };
 }
 
+// What a page asks about a task that is answered by this same code on the task's computer (`task-web`, bin/far.mjs).
+export const FAR_WEB = {
+  GET: ['files/list', 'files/find', 'files/read', 'files/raw', 'steps', 'changes', 'commands', 'mcp', 'claude', 'context'],
+  POST: ['task-send', 'task-stop', 'task-model', 'session-set', 'job-stop', 'chat-answer', 'claude-permission', 'claude-memory', 'claude-plugin'],
+};
+
 // A request this server answers: one addressed to this computer by name, and, when a page sent it, by a page this
 // server served. Anything else is another site reaching in through the browser.
 // `origins` are the other addresses it is reached at, through a forward that only the person's own computers can
@@ -903,6 +910,22 @@ export function promptView(p) {
   };
 }
 
+// A session as its host tells it, for a page: how it stands, or that its host isn't there.
+export function hostedView(h) {
+  return !h ? { down: true } : {
+    mode: h.mode ?? null, model: h.model ?? null, picked: h.picked ?? null, effort: h.effort ?? null, context: h.context ?? null, limit: h.limit ?? null,
+    state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
+    notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
+  };
+}
+// The oldest request a hosted session holds, as the page draws it: the next one shows once it is answered.
+const firstAsk = (h) => { const first = h?.requests?.[0]; return first ? { ...requestView(first, h.mode), ...(h.requests.length > 1 ? { more: h.requests.length - 1 } : {}) } : null; };
+// What a task's computer says of its host, for a page served elsewhere.
+export function farHost(h) {
+  const prompt = firstAsk(h);
+  return { ...hostedView(h), ...(prompt ? { prompt } : {}) };
+}
+
 // A request the session host holds, as the page draws it: the same, with what only the host knows of it. `mode` is
 // the session's permission mode.
 export function requestView(r, mode = null) {
@@ -982,12 +1005,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     } catch { hosted.clear(); hostUp = false; }
   }
   const messageParts = { relayOf, attachments, upload: UPLOAD };
-  const hostedView = (h) => (!h ? { down: true } : {
-    mode: h.mode ?? null, model: h.model ?? null, picked: h.picked ?? null, effort: h.effort ?? null, context: h.context ?? null, limit: h.limit ?? null,
-    state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
-    notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
-    ...(hostProtocol >= QUEUE_PROTOCOL ? { queued: queuedView(h, messageParts), suggestion: h.suggestion ?? null } : {}),
-  });
+  // As `hostedView`, with what only this computer’s host offers the page: its queue and its suggestion.
+  const viewHere = (h) => ({ ...hostedView(h), ...(h && hostProtocol >= QUEUE_PROTOCOL ? { queued: queuedView(h, messageParts), suggestion: h.suggestion ?? null } : {}) });
   const hostChanged = (session) => {
     if (session) look(session);
     listSoon ??= setTimeout(() => { listSoon = null; if (clients.size) lookList(); }, 60);
@@ -1350,12 +1369,23 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       data.chat_prompts = Object.fromEntries(held.filter((p) => chats.has(p.session_id)).map((p) => [p.session_id, promptView(p)]));
     }
     if (hostedIds.size) {
-      data.hosted = Object.fromEntries([...hostedIds].map((id) => [id, hostedView(hosted.get(id))]));
+      data.hosted = Object.fromEntries([...hostedIds].map((id) => [id, viewHere(hosted.get(id))]));
       for (const id of hostedIds) {
         // A chat's or a task's, the oldest first: the next one shows once it is answered.
         const h = hosted.get(id);
-        const first = h?.requests?.[0];
-        if (first) data.chat_prompts = { ...data.chat_prompts, [id]: { ...requestView(first, h.mode), ...(h.requests.length > 1 ? { more: h.requests.length - 1 } : {}) } };
+        const first = firstAsk(h);
+        if (first) data.chat_prompts = { ...data.chat_prompts, [id]: first };
+      }
+    }
+    // A task on another computer: what its host there said with the last of its transcript.
+    if (far?.hostOf) {
+      for (const t of (data.channels ?? []).flatMap((c) => c.tasks ?? [])) {
+        if (!t.session_id || !t.machine || t.machine === data.machine || t.dismissed) continue;
+        const there = far.hostOf(`${t.machine}/${t.session_id}`);
+        if (!there) continue;
+        const { prompt, ...view } = there;
+        data.hosted = { ...data.hosted, [t.session_id]: { ...view, where: t.machine } };
+        if (prompt) data.chat_prompts = { ...data.chat_prompts, [t.session_id]: prompt };
       }
     }
     // A store with a command of its own: what that command can do, and whether tasks on its other machines read here.
@@ -1574,6 +1604,21 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     return null;
   }
 
+  // The task on another computer a request is about, when that computer can be asked: by its session or ref.
+  const farTask = async (named) => (far?.can('task-web') && typeof named === 'string' ? awayOf(named.split('/').pop()) : null);
+  // Asks it there, and answers the page with what it said. What was changed there is read back at once.
+  async function onward(res, away, method, path, query, data) {
+    const r = await far.web(away.ref, { method, path, query, data });
+    if (method === 'POST') {
+      const session = away.ref.split('/').pop();
+      await far.sync(away.ref, { ms: 0 });
+      look(session);
+      lookList({ all: true });
+    }
+    send(res, r.code, r.body, r.type, { 'cross-origin-resource-policy': 'same-origin' });
+    return r.code;
+  }
+
   async function body(req) {
     let size = 0;
     const parts = [];
@@ -1586,6 +1631,18 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const path = url.pathname.slice('/api/'.length);
     if (req.method === 'GET' && path === 'state') return send(res, 200, await fresh());
     if (req.method === 'GET' && path === 'version') return send(res, 200, hello());
+    let farTrouble = null;
+    if (req.method === 'GET' && FAR_WEB.GET.includes(path)) {
+      const away = await farTask(url.searchParams.get('ref') ?? url.searchParams.get('session'));
+      if (away) {
+        try { return await onward(res, away, 'GET', path, Object.fromEntries(url.searchParams), null); } catch (err) {
+          log(`far ${path} of ${away.ref}: ${err.message}`);
+          // Its folded steps and its edits are in the transcript kept here too: those are still shown, below.
+          if (path !== 'steps' && path !== 'changes') return send(res, path.startsWith('files/') ? 422 : 200, { error: err.message, how: 'none', why: err.message, commands: [], models: [], servers: [] });
+          farTrouble = err.message;
+        }
+      }
+    }
     if (req.method === 'GET' && (path === 'routine-preview' || path === 'routine-runs')) {
       // For the Routines dialog: a schedule's next times, and one routine's runs, newest first.
       let args;
@@ -1705,7 +1762,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (!cv.file) return send(res, 200, { session, cwd: null, edits: [], git: { why: 'Nothing has been done here yet.' } });
       const cwd = cv.th.facts().cwd;
       const edits = await editsIn(cv.file);
-      const git = cv.away ? { why: `The folder is on ${cv.away.machine}: only the edits made here are listed.` } : cwd && existsSync(cwd) ? await gitChanges(cwd) : { why: 'The folder it worked in is gone.' };
+      const git = cv.away ? { why: farTrouble ? `${farTrouble} Only the edits made in the conversation are listed.` : `The folder is on ${cv.away.machine}: only the edits made here are listed.` } : cwd && existsSync(cwd) ? await gitChanges(cwd) : { why: 'The folder it worked in is gone.' };
       return send(res, 200, { session, cwd, edits, git });
     }
     if (req.method === 'GET' && path === 'mention') {
@@ -1755,6 +1812,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const session = `${data.session ?? ''}`;
       const job = `${data.job ?? ''}`;
       if (!SESSION.test(session) || !/^[\w-]{1,64}$/.test(job)) return send(res, 400, { error: 'No such background job.' });
+      const there = await farTask(session);
+      if (there) return onward(res, there, 'POST', path, {}, data);
       if (!host || !hosted.has(session)) return send(res, 422, { error: 'This one can only be stopped where it runs.' });
       try { await host.stopJob(session, job); } catch (err) { return send(res, 422, { error: err.message }); }
       return send(res, 200, { ok: true });
@@ -1919,6 +1978,18 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     // The person wrote first: nothing is sent for them later.
     if (path === 'chat-send' && typeof data.channel === 'string') waits.cancel(`chat:${data.channel}`);
     if (path === 'task-send' && typeof data.ref === 'string') waits.cancel(`task:${data.ref}`);
+    // For a task on another computer, these are done there: by this code, with its host and its folder.
+    if (['task-stop', 'task-model', 'session-set', 'claude-permission', 'claude-memory', 'claude-plugin'].includes(path)
+      || (path === 'task-send' && !data.files?.length && slashOf(`${data.text ?? ''}`))) {
+      const there = await farTask(data.ref);
+      if (there) return onward(res, there, 'POST', path, {}, data);
+    }
+    const asker = path === 'chat-answer' && typeof data.id === 'string' ? far?.askedBy?.(data.id) : null;
+    if (asker) {
+      // Its question was news for its channel here too: that is taken back.
+      if (await onward(res, { ref: asker }, 'POST', path, {}, data) === 200 && !features) await run(['answered', asker]).catch((err) => log(err.message));
+      return undefined;
+    }
     if (Array.isArray(data.files) && data.files.length) {
       if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
       // A task on another machine reads the file there: it is put on that machine first, under the same name.
@@ -2173,6 +2244,23 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   app.on('listening', () => { if (warm) { timers(); warmUp(); } });
   app.once('close', () => { closed = true; shells.close(); stopWatch?.(); clearTimeout(listSoon); clearInterval(codeTimer); clearInterval(waitTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); });
   app.lookCode = lookCode; // one look, as the timer takes (tests)
+  // One request answered without listening, for another computer's page (`worker serve`): { code, type, body }.
+  app.answer = async ({ method = 'GET', path, query = {}, data = null }) => {
+    const url = new URL(`http://127.0.0.1/api/${path}?${new URLSearchParams(query)}`);
+    const req = Object.assign(Readable.from(data ? [Buffer.from(JSON.stringify(data))] : []), { method, headers: {} });
+    const out = { code: 500, type: 'application/json', body: Buffer.alloc(0) };
+    const res = { writeHead: (code, headers) => { out.code = code; out.type = headers['content-type']; res.headersSent = true; }, end: (body) => { out.body = Buffer.from(body ?? ''); } };
+    try {
+      // The list and the host as they are now: the one kept may be from long ago.
+      listAt = 0;
+      await fresh();
+      await api(req, res, url);
+    } catch (err) {
+      log(`${method} ${path}: ${err.message}`);
+      if (!res.headersSent) send(res, 400, { error: err.message });
+    }
+    return out;
+  };
   return app;
 }
 

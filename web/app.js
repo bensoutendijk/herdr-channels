@@ -104,7 +104,9 @@ const readable = (t) => Boolean(t) && (t.machine === S.data?.machine || Boolean(
 // Whether the page was opened on the computer that serves it, or from another one (through a server's own address).
 const HERE = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 // The host this page talks to is the server's own: a task on another machine is never its.
-const hostedHere = (t) => t?.runs_on === 'host' && (!S.data?.machine || t.machine === S.data.machine);
+// One on another computer counts once that computer has said how its host holds it.
+const farHosted = (t) => (t?.session_id && S.data?.machine && t.machine !== S.data.machine ? S.data.hosted?.[t.session_id] ?? null : null);
+const hostedHere = (t) => t?.runs_on === 'host' && (!S.data?.machine || t.machine === S.data.machine || Boolean(farHosted(t) && !farHosted(t).old));
 const where = () => (HERE ? 'this computer' : S.data?.machine || 'the server');
 const liveTasks = (c) => (c?.tasks ?? []).filter((t) => !t.dismissed && !t.superseded_by);
 const needs = (t) => t.standing === 'needs';
@@ -1091,7 +1093,8 @@ const hostedHtml = (c) => hostLinesHtml(c.chat?.session_id, 'chat', S.note?.chan
 function hostLinesHtml(sid, what, said = null) {
   const h = S.data?.hosted?.[sid];
   const lines = [];
-  if (h?.down) lines.push(['bad', `The session host isn’t running on this computer, so this ${what} can’t answer. Installing channels again (node install.mjs) starts it.`]);
+  if (h?.down) lines.push(['bad', `The session host isn’t running on ${h.where ?? 'this computer'}, so this ${what} can’t answer. Installing channels again${h.where ? ' there' : ''} (node install.mjs) starts it.`]);
+  else if (h?.old) lines.push(['', `${h.where} runs an older channels: stopping it, its model and mode, and its full prompts wait until it updates.`]);
   else if (h?.failed) lines.push(['bad', h.failed]);
   else if (h?.blocked) lines.push(['', h.blocked]);
   else if (h?.error && !h.working) lines.push(['', `Its Claude Code ended: ${h.error}`]);
@@ -1306,7 +1309,7 @@ function render() {
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
     shellCards($('#tshells'), inTask && t ? `task:${refOf(t)}` : null, t?.session_id);
-    put('pan-dock', inTask && t ? `${hostedHere(t) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
+    put('pan-dock', inTask && t ? `${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     // After a reload, a task that was being read further back opens where it was.
@@ -1318,7 +1321,8 @@ function render() {
     S.panKey = S.route.task;
     $('#pan-cmp').hidden = !t || !readable(t);
     if (t) drawControls('tsay');
-    $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && t.standing === 'working');
+    // For one on another computer, its host there says whether it is working, sooner than the list does.
+    $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && (farHosted(t) ? farHosted(t).working : t.standing === 'working'));
     $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && t.standing === 'working'));
     if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : taskAsk(t)?.kind === 'permission' || taskAsk(t)?.plan ? 'Or say what to do instead' : needs(t) ? 'Or answer in your own words' : boxWords('tsay', t.standing === 'working') ?? 'Message this task';
   }
@@ -1997,7 +2001,7 @@ const elapsed = (at) => running(at);
 const clearedAt = (sid) => { try { return Number(localStorage.getItem(`cleared:${sid}`)) || 0; } catch { return 0; } };
 function workHtml(sid, th) {
   // The host that runs a session can end one of these; one running anywhere else is stopped there.
-  const here = S.data?.hosted?.[sid] && !S.data.hosted[sid].down;
+  const here = S.data?.hosted?.[sid] && !S.data.hosted[sid].down && !S.data.hosted[sid].old;
   return stripHtml({ sid, th, live: S.live.get(sid) ?? {}, open: S.workOpen, unseen: S.unseen.get(sid) ?? null, cleared: clearedAt(sid), stoppable: (j) => Boolean(here) && !j.fg, md: (text) => bubbles(text, (x) => x).map((b) => b.html).join('') });
 }
 // The conversations on screen that have something running are asked how it is going: every second for a command the

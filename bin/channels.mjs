@@ -3353,10 +3353,10 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       await remote.serveWorker({ dir, deps });
       return 0;
     }
-    if (['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live', 'task-output'].includes(sub)) {
+    if (['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live', 'task-output', 'task-web'].includes(sub)) {
       // A far task's own files, for the web app (bin/far.mjs asks, one line of JSON each).
-      const usage = { transcript: 'transcript <task> [--from <byte>]', 'task-file': 'task-file <task> <path>', 'task-put': 'task-put <task> <name>   (the file on stdin)', 'task-shell': 'task-shell <task> -   (the command on stdin)', 'task-shell-live': 'task-shell-live <task> -   (one call about a running command, JSON on stdin)', 'task-output': 'task-output <task> -   (what its running work prints and does, asked as JSON on stdin)' }[sub];
-      if (pos.length !== (sub === 'transcript' ? 1 : 2) || ((sub.startsWith('task-shell') || sub === 'task-output') && pos[1] !== '-')) fail(`channels ${usage}`);
+      const usage = { transcript: 'transcript <task> [--from <byte>]', 'task-file': 'task-file <task> <path>', 'task-put': 'task-put <task> <name>   (the file on stdin)', 'task-shell': 'task-shell <task> -   (the command on stdin)', 'task-shell-live': 'task-shell-live <task> -   (one call about a running command, JSON on stdin)', 'task-output': 'task-output <task> -   (what its running work prints and does, asked as JSON on stdin)', 'task-web': 'task-web <task> -   (one request of the web app about it, as JSON on stdin)' }[sub];
+      if (pos.length !== (sub === 'transcript' ? 1 : 2) || ((sub.startsWith('task-shell') || sub === 'task-output' || sub === 'task-web') && pos[1] !== '-')) fail(`channels ${usage}`);
       const r = parseSessionRef(pos[0], await othersFor(deps, dir, pos[0]));
       if (!r.remote) fail(`channels ${sub} is for a task on another computer: this one's files are here.`);
       const stdin = () => readFileSync(0);
@@ -3367,10 +3367,10 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       else if (sub === 'task-file') [op, args] = ['file', { id, path: pos[1] }];
       else if (sub === 'task-put') [op, args] = ['put', { name: pos[1], data: stdin().toString('base64') }];
       else if (sub === 'task-shell') [op, args] = ['shell', { id, command: stdin().toString('utf8') }];
-      else if (sub === 'task-output') {
+      else if (sub === 'task-output' || sub === 'task-web') {
         let what = null;
         try { what = JSON.parse(stdin().toString('utf8')); } catch { fail(`channels ${usage}`); }
-        [op, args] = ['output', { ...what, id }];
+        [op, args] = [sub === 'task-web' ? 'web' : 'output', { ...what, id }];
       }
       else {
         let live = null;

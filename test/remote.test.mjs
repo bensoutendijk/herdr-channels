@@ -12,6 +12,7 @@ import { gunzipSync } from 'node:zlib';
 import { createFar, FAR_FEATURES } from '../bin/far.mjs';
 import { createApp } from '../bin/web.mjs';
 import { mirrorTask, workerOps } from '../bin/remote.mjs';
+import { LOCAL } from '../bin/channels.mjs';
 
 const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
 const ID = '7d1f3c2a-5b6e-4f80-9a1b-2c3d4e5f6a7b';
@@ -93,6 +94,10 @@ test('a task on another computer is filed, listed where it stands, read, and its
   assert.ok(put.path.startsWith(far.dir));
   const sh = JSON.parse(ok(['task-shell', `far/${ID}`, '-'], 'echo from $PWD'));
   assert.equal(sh.out.trim(), `from ${join(far.home, 'projects')}`);
+  // One of the web app's own requests, answered there by the app's code over its mirror.
+  writeFileSync(join(far.home, 'projects', 'notes.txt'), 'twelve\n');
+  const web = JSON.parse(ok(['task-web', `far/${ID}`, '-'], JSON.stringify({ method: 'GET', path: 'files/read', query: { session: ID, path: 'notes.txt' } })));
+  assert.equal(JSON.parse(gunzipSync(Buffer.from(web.gz, 'base64'))).text, 'twelve\n');
 
   // The far store is a mirror of that task alone.
   const mirror = JSON.parse(readFileSync(join(far.dir, 'channels.json'), 'utf8'));
@@ -181,4 +186,82 @@ test('a session-host task’s transcript comes with whether it is working, as it
   assert.equal((await ops.transcript({ id: ID, from: 0 })).working, false);
   state = 'busy';
   assert.equal((await ops.transcript({ id: ID, from: 0 })).working, true);
+});
+
+test('what is done to a task on another computer is done by this code there: stop, answers, settings, commands, files', async (t) => {
+  const { hub, far, job } = setup(t);
+  job({ state: 'done', detail: 'counted', output: { result: 'There are 12 files.' } });
+  writeFileSync(join(far.home, 'projects', 'notes.txt'), 'twelve\n');
+  mirrorTask(far.dir, { id: 'c1', name: 'storefront' }, { session_id: ID, runs_on: 'host', name: 'Count files' });
+  const did = [];
+  const held = [{ id: 'req-1', kind: 'permission', tool: 'Bash', input: { command: 'rm -rf build' }, asked_at: new Date().toISOString(), suggestions: [{ type: 'addRules', behavior: 'allow', rules: [{ toolName: 'Bash', ruleContent: 'rm:*' }] }] }];
+  const session = { id: ID, state: 'running', queue: [], mode: 'default', requests: held };
+  const client = {
+    running: async () => true,
+    status: async () => ({ protocol: 2, sessions: [session] }),
+    interrupt: async (id) => { did.push(['interrupt', id]); },
+    answer: async (id, request, result) => { did.push(['answer', request, result.behavior, result.updatedPermissions?.[0]?.destination]); held.length = 0; },
+    mode: async (id, mode) => { did.push(['mode', mode]); session.mode = mode; },
+    stopJob: async (id, j) => { did.push(['stop-job', j]); },
+    ask: async () => ({ percentage: 40, totalTokens: 80_000, maxTokens: 200_000, categories: [] }),
+  };
+  const env = { ...process.env, ...far.env, CHANNELS_MACHINE: LOCAL };
+  const deps = { home: far.home, projects: join(far.home, 'projects'), claude: 'claude', run: async (_cmd, args) => { const r = spawnSync(process.execPath, args, { encoding: 'utf8', env, timeout: 30_000 }); return { code: r.status, out: r.stdout, err: r.stderr }; } };
+  const ops = workerOps({ dir: far.dir, deps, client, log: () => {} });
+
+  // This end: a store that lists the task, and a command that carries the calls to the far end.
+  let old = false;
+  const list = { machine: 'studio', channels: [{ id: 'c1', name: 'storefront', chat: null, tasks: [{ id: `far/${ID}`, machine: 'far', session_id: ID, name: 'Count files', runs_on: 'host', standing: 'working' }] }] };
+  const answer = (o) => ({ code: 0, out: JSON.stringify(o), err: '' });
+  const run = async (args, { input } = {}) => {
+    if (args[0] === 'list') return answer(list);
+    if (args[0] === 'transcript') { const out = await ops.transcript({ id: ID, from: Number(args[3]) }); if (old) delete out.host; return answer(out); }
+    if (args[0] === 'task-web') {
+      if (old) return { code: 1, out: '', err: 'This computer’s channels is too old to web.' };
+      return answer(await ops.web({ ...JSON.parse(input), id: ID }));
+    }
+    return { code: 2, out: '', err: `unknown ${args[0]}` };
+  };
+  const probe = createServer();
+  await new Promise((done) => probe.listen(0, '127.0.0.1', done));
+  const { port } = probe.address();
+  await new Promise((done) => probe.close(done));
+  mkdirSync(hub.dir, { recursive: true });
+  const app = createApp({ dir: hub.dir, home: hub.home, port, far: createFar({ dir: hub.dir, run, features: FAR_FEATURES }), run, log: () => {} });
+  await new Promise((done) => app.listen(port, '127.0.0.1', done));
+  t.after(() => { app.closeAllConnections(); app.close(); });
+  const at = `http://127.0.0.1:${port}`;
+  const get = async (path) => (await fetch(`${at}/api/${path}`)).json();
+  const post = (path, data) => fetch(`${at}/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: at }, body: JSON.stringify(data) });
+
+  // Opened, it brings how its host holds it and the whole of what it asks.
+  await get(`thread?session=${ID}`);
+  const state = await get('state');
+  assert.equal(state.hosted[ID].where, 'far');
+  assert.equal(state.hosted[ID].mode, 'default');
+  assert.deepEqual([state.chat_prompts[ID].command, state.chat_prompts[ID].always], ['rm -rf build', ['Bash(rm:*)']]);
+
+  assert.equal((await post('chat-answer', { id: 'req-1', decision: 'always' })).status, 200);
+  assert.equal((await post('task-stop', { ref: `far/${ID}` })).status, 200);
+  assert.equal((await post('job-stop', { session: ID, job: 'b1' })).status, 200);
+  assert.equal((await post('session-set', { ref: `far/${ID}`, mode: 'plan' })).status, 200);
+  assert.deepEqual(did, [['answer', 'req-1', 'allow', 'session'], ['interrupt', ID], ['stop-job', 'b1'], ['mode', 'plan']]);
+  assert.equal((await get('state')).hosted[ID].mode, 'plan');
+
+  assert.equal((await get(`context?ref=far/${ID}`)).percentage, 40);
+  assert.equal((await get(`commands?ref=far/${ID}`)).how, 'full');
+  assert.equal((await get(`files/read?session=${ID}&path=notes.txt`)).text, 'twelve\n');
+  assert.match((await get(`files/read?session=${ID}&path=../../../etc/hosts`)).error, /outside|There’s no/);
+  assert.equal((await get(`changes?session=${ID}`)).git.why, 'This folder isn’t a git repository.');
+
+  // A computer on an older channels is answered in words, and its edits are still listed from the conversation.
+  old = true;
+  const no = await post('task-stop', { ref: `far/${ID}` });
+  assert.ok(no.status >= 400);
+  assert.match((await no.json()).error, /far runs an older channels/);
+  assert.match((await get(`files/list?session=${ID}`)).error, /older channels/);
+  assert.match((await get(`commands?ref=far/${ID}`)).why, /older channels/);
+  const changes = await get(`changes?session=${ID}`);
+  assert.match(changes.git.why, /older channels/);
+  assert.deepEqual(changes.edits, []);
 });
