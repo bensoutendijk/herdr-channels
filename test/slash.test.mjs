@@ -301,6 +301,9 @@ test('the model is switched from the page, for sessions the host runs', async (t
   assert.deepEqual(host.calls.at(-1), ['model', CHAT, 'haiku']);
   assert.equal((await post('task-model', { ref: `studio/${HOSTED}`, model: 'Haiku 5.5' })).ok, true);
   assert.deepEqual(host.calls.at(-1), ['model', HOSTED, 'haiku']);
+  // What the picker sends is the model's value.
+  assert.equal((await post('chat-model', { channel: 'ops', model: 'haiku' })).ok, true);
+  assert.deepEqual(host.calls.at(-1), ['model', CHAT, 'haiku']);
   assert.match((await post('chat-model', { channel: 'ops', model: 'GPT' })).error, /isn’t a model this session offers/);
   assert.equal((await post('task-model', { ref: `studio/${TASK}`, model: 'Haiku 5.5' })).status, 422);
 });

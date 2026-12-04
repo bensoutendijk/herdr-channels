@@ -12,7 +12,7 @@
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { byFile, countHtml, diffHtml, hunksOf } from './diff.js';
-import { commandsDialog, exportName, jobsDialog, pageCommand, replyAt, transcriptMarkdown } from './commands.js';
+import { commandRank, commandsDialog, exportName, jobsDialog, pageCommand, replyAt, transcriptMarkdown } from './commands.js';
 import * as C from './controls.js';
 import { channelKey, finished, hitRows, markOf, neighbour, pinnedFirst, taskKey } from './finding.js';
 import * as NT from './newtask.js';
@@ -20,8 +20,9 @@ import { createFiles, dialogHtml, rawSrc } from './files.js';
 import { createFind } from './find.js';
 import { copyReport, sessionHtml, statusHtml, statusSections } from './info.js';
 import { createPins, createReader } from './marks.js';
+import { markedName, openMarkup } from './markup.js';
 import { createSide } from './side.js';
-import { createPreview, fileCard, outputsHtml, previewHtml, sentHtml } from './preview.js';
+import { createPreview, fileCard, outputsHtml, previewHtml, sentFor, sentHtml, sentUrl } from './preview.js';
 import { mentionAt, mentionHtml, mentionPut } from './mention.js';
 import { canQueue, laterOf, queueHint, queueHtml, suggestionOf, unreadCap, unreadOf } from './queue.js';
 import { drawPush, loadPush, pushActs, pushOn, startPush } from './push.js';
@@ -2046,7 +2047,7 @@ function drawLightbox() {
   if (!L) { el.innerHTML = ''; return; }
   const f = L.list[L.i];
   const many = L.list.length > 1;
-  el.innerHTML = `<div class="lbx" role="dialog" aria-modal="true" aria-label="${esc(f.name)}${many ? `, ${L.i + 1} of ${L.list.length}` : ''}" data-act="zoom-close"><div class="lbx-hd"><span>${esc(f.name)}</span>${many ? `<span class="n">${L.i + 1} of ${L.list.length}</span>` : ''}<span class="sp"></span>${many ? `<button class="ib" data-act="zoom-step" data-d="-1" aria-label="Previous" title="Previous (←)">${ic('left', 17)}</button><button class="ib" data-act="zoom-step" data-d="1" aria-label="Next" title="Next (→)">${ic('right', 17)}</button>` : ''}<a class="ib" href="${esc(f.url)}" download="${esc(f.name)}" aria-label="Download" title="Download">${ic('dl', 16)}</a><button class="ib" data-act="zoom-close" data-force aria-label="Close" title="Close (esc)">${ic('x', 17)}</button></div><div class="lbx-bd" data-ground><img src="${esc(f.url)}" alt="${esc(f.name)}"></div></div>`;
+  el.innerHTML = `<div class="lbx" role="dialog" aria-modal="true" aria-label="${esc(f.name)}${many ? `, ${L.i + 1} of ${L.list.length}` : ''}" data-act="zoom-close"><div class="lbx-hd"><span>${esc(f.name)}</span>${many ? `<span class="n">${L.i + 1} of ${L.list.length}</span>` : ''}<span class="sp"></span>${f.mark ? '<button class="mk-b" data-act="zoom-mark">Mark up</button>' : ''}${many ? `<button class="ib" data-act="zoom-step" data-d="-1" aria-label="Previous" title="Previous (←)">${ic('left', 17)}</button><button class="ib" data-act="zoom-step" data-d="1" aria-label="Next" title="Next (→)">${ic('right', 17)}</button>` : ''}<a class="ib" href="${esc(f.url)}" download="${esc(f.name)}" aria-label="Download" title="Download">${ic('dl', 16)}</a><button class="ib" data-act="zoom-close" data-force aria-label="Close" title="Close (esc)">${ic('x', 17)}</button></div><div class="lbx-bd" data-ground><img src="${esc(f.url)}" alt="${esc(f.name)}"></div></div>`;
   el.querySelector('[data-force]').focus();
 }
 function zoomStep(d) {
@@ -2322,7 +2323,7 @@ function slashMatches(box) {
   if (!sl || sl.box !== box) return null;
   const q = sl.q.toLowerCase();
   const data = S.cmds.get(keyOf(box)) ?? null;
-  const rank = (c) => { const n = c.name.toLowerCase(); return n.startsWith(q) ? 0 : c.aliases.some((a) => a.toLowerCase().startsWith(q)) ? 1 : n.includes(q) ? 2 : q.length > 2 && c.about.toLowerCase().includes(q) ? 3 : -1; };
+  const rank = (c) => commandRank(c, q);
   const all = (data?.commands ?? []).map((c, at) => ({ c, at, r: q ? rank(c) : c.own ? 0 : 1 })).filter((x) => x.r >= 0);
   all.sort((a, b) => a.r - b.r || (q ? Number(b.c.own) - Number(a.c.own) : 0) || a.at - b.at);
   return { q, data, list: all.map((x) => x.c) };
@@ -2472,7 +2473,7 @@ function pageCommandHtml(o) {
   if (o.what === 'tasks') {
     const th = o.sid ? S.threads.get(o.sid) : null;
     const h = S.data?.hosted?.[o.sid];
-    return jobsDialog({ sid: o.sid, jobs: th?.jobs ?? [], running: new Set(th ? runningOf(o.sid, th).map((j) => j.id) : []), stoppable: Boolean(h && !h.down && !h.old), age });
+    return jobsDialog({ sid: o.sid, jobs: th?.jobs ?? [], running: new Set(jobsOf(th, S.live.get(o.sid) ?? {}).running.map((j) => j.id)), stoppable: Boolean(h && !h.down && !h.old), age });
   }
   const d = S.cmds.get(keyOf(o.box));
   return commandsDialog({ box: o.box, only: o.what, commands: d?.commands ?? [], loading: !d || d.loading, keys: KEYS.filter(([what]) => /Send|new line|commands|shell|Talk|last message|Stop/.test(what)) });
@@ -2597,7 +2598,14 @@ function formsHtml(o) {
 }
 
 // ---------- a session's files, and finding in a conversation ----------
-const files = createFiles({ S, render, copy });
+const files = createFiles({ S, render, copy, instead: (session, path) => {
+  const f = sentFor(S.threads.get(session)?.made, path);
+  if (!f) return false;
+  S.overlay = null;
+  preview.open({ name: f.name, url: sentUrl(session, f.use, f.n), size: f.size, image: f.kind === 'image' });
+  render();
+  return true;
+} });
 const preview = createPreview({ S, render, copy, picture: (f) => { S.lightbox = { list: [f], i: 0, from: document.activeElement }; drawLightbox(); } });
 // The files of the chat shown, or of the task beside it; where there is no folder to read, the dialog says why.
 function openFiles(inTask, path = null, line = null) {
@@ -3086,7 +3094,30 @@ const ACTS = {
     const a = (S.atts.get(keyOf(el.dataset.box)) ?? []).find((x) => x.key === el.dataset.key);
     if (!a) return;
     const name = a.name === 'Pasted text' ? 'pasted-text.txt' : a.name;
-    preview.open({ name, blob: a.blob ?? null, url: a.blob ? null : fileUrl(a), image: a.kind === 'image' });
+    // A picture that hasn't gone yet can be marked up where it is looked at.
+    if (a.kind === 'image') { S.lightbox = { list: [{ name, url: a.url ?? fileUrl(a), mark: { box: el.dataset.box, key: a.key } }], i: 0, from: document.activeElement }; drawLightbox(); return; }
+    preview.open({ name, blob: a.blob ?? null, url: a.blob ? null : fileUrl(a), image: false });
+  },
+  // The marked picture takes the place of the one it was drawn on.
+  'zoom-mark': () => {
+    const f = S.lightbox?.list[S.lightbox.i];
+    if (!f?.mark) return;
+    const { box, key } = f.mark;
+    const from = S.lightbox.from;
+    openMarkup({
+      host: $('#lightbox'),
+      url: f.url,
+      name: f.name,
+      done: (blob) => {
+        const k = keyOf(box);
+        const list = S.atts.get(k) ?? [];
+        const at = list.findIndex((x) => x.key === key);
+        if (at < 0 || !blob) return;
+        S.atts.set(k, list.filter((x) => x.key !== key));
+        addFiles(box, [new File([blob], markedName(f.name), { type: 'image/png' })]);
+      },
+      close: () => { S.lightbox = null; drawLightbox(); from?.focus?.(); },
+    });
   },
   outputs: (el) => { S.overlay = { kind: 'outputs', session: el.dataset.session }; render(); },
   'att-remove': (el) => { const key = keyOf(el.dataset.box); const list = (S.atts.get(key) ?? []).filter((a) => a.key !== el.dataset.key); if (list.length) S.atts.set(key, list); else S.atts.delete(key); render(); },
@@ -3234,9 +3265,9 @@ function start() {
     const down = e.target.closest('a[download]');
     if (down && saveFar(down)) { e.preventDefault(); return; }
     const nav = e.target.closest('[data-nav]');
-    if (nav &&!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(nav.getAttribute('href')); return; }
+    if (nav && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(nav.getAttribute('href')); return; }
     const el = e.target.closest('[data-act]');
-    if (el && ACTS[el.dataset.act]) { if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault(); ACTS[el.dataset.act](el, e); return; }
+    if (el && ACTS[el.dataset.act]) { if ((el.tagName === 'BUTTON' && el.type !== 'submit') || el.getAttribute('href') === '#') e.preventDefault(); ACTS[el.dataset.act](el, e); return; }
     if (S.overlay?.kind === 'pages') { S.overlay = null; render(); }
   });
   app.addEventListener('mousedown', (e) => {
@@ -3506,8 +3537,10 @@ function start() {
       const m = slashMatches(box);
       const n = m?.data?.how === 'none' ? 0 : m?.list.length ?? 0;
       if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); S.slashShut = e.target.value; shutSlash(box); return; }
-      if (n && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); e.stopImmediatePropagation(); S.slash.i = (Math.min(S.slash.i, n - 1) + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; drawSlash(box); return; }
-      if (n && ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab')) { e.preventDefault(); e.stopImmediatePropagation(); pickSlash(box, m.list[Math.min(S.slash.i, n - 1)]); return; }
+      if (n && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); e.stopImmediatePropagation(); S.slash.i = (Math.min(S.slash.i, n - 1) + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; S.slash.moved = true; drawSlash(box); return; }
+      // A name that only turns up in what another command is for isn't that command: Enter sends what was typed.
+      if (n && e.key === 'Enter' && !e.shiftKey && !S.slash.moved && m.q && commandRank(m.list[0], m.q.toLowerCase()) === 5) { S.slashShut = e.target.value; shutSlash(box); }
+      else if (n && ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab')) { e.preventDefault(); e.stopImmediatePropagation(); pickSlash(box, m.list[Math.min(S.slash.i, n - 1)]); return; }
     }
     if (S.menu) {
       const items = [...document.querySelectorAll('#menu .mi')];

@@ -88,7 +88,8 @@ const oneLine = (s, n = 140) => { const t = `${s ?? ''}`.replace(/\s+/g, ' ').tr
 
 // What a tool call did, in a few words, for the folded list of work ("Ran sleep 20", "Edited src/cart/badge.ts").
 export function stepOf(name, input = {}) {
-  const file = (p) => `${p ?? ''}`.split('/').slice(-2).join('/');
+  // A file you attached is kept under a name that opens with twelve letters of its own: it reads as yours.
+  const file = (p) => `${p ?? ''}`.split('/').slice(-2).join('/').replace(/^uploads\/[0-9a-f]{12}-(?=\w)/, '');
   // The plan a session writes for itself is not one of your files: no edit, no card, no line counts.
   if ((name === 'Write' || name === 'Edit') && /\/\.claude\/plans\/[^/]+\.md$/.test(`${input.file_path ?? ''}`)) return { kind: 'tool', verb: name === 'Write' ? 'Wrote' : 'Updated', what: 'the plan' };
   switch (name) {
@@ -477,7 +478,10 @@ export function threadReader({ detail = false, side = false } = {}) {
       const set = /^Set model to `?([^`\n]+?)`?(?: (?:for|and) |$)/.exec(words);
       if (set) model = set[1];
       lastOut = null;
-      if (words) { lastOut = { t: 'out', id, at, name: cmd, text: middle(words, OUT_MAX), ...(out[1] === 'stderr' ? { failed: true } : {}) }; push(lastOut); }
+      // A session with no terminal records a command's markdown (/context) as it is, with no copy for the session
+      // marked as such: a heading with a table under it says what it is.
+      const md = /^#{1,3} \S/.test(words) && /^\|[ :|-]+\|\s*$/m.test(words);
+      if (words) { lastOut = { t: 'out', id, at, name: cmd, text: middle(words, OUT_MAX), ...(md ? { md: true } : {}), ...(out[1] === 'stderr' ? { failed: true } : {}) }; push(lastOut); }
       return true;
     }
     // The same output again for the session to read, as markdown: that is the one a page shows.
@@ -595,7 +599,7 @@ export function threadReader({ detail = false, side = false } = {}) {
           if (sent) {
             const files = sent.files.map(({ name, size, kind }) => ({ name, size, kind }));
             push({ t: 'files', id: `${id}-f`, at, use: b.tool_use_id, caption: sent.caption, files });
-            for (const [n, f] of sent.files.entries()) hand(f.path, { t: 'file', use: b.tool_use_id, n, name: f.name, size: f.size, kind: f.kind, at });
+            for (const [n, f] of sent.files.entries()) hand(f.path, { t: 'file', use: b.tool_use_id, n, name: f.name, path: f.path, size: f.size, kind: f.kind, at });
           }
           const step = calls.get(b.tool_use_id);
           if (step && b.is_error) step.failed = true;
@@ -2251,7 +2255,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const s = await sessionOf(path === 'task-model' ? { ref: data.ref } : { channel: data.channel });
       if (s.how !== 'full') return send(res, 422, { error: s.why ?? 'The model can’t be switched from here.' });
       const models = s.cwd ? modelList(await Promise.resolve(whatIn(s.cwd)).catch(() => null)) : [];
-      const m = models.find((x) => x.name === data.model);
+      // The picker sends the model's value; a name is taken too.
+      const m = models.find((x) => x.value === data.model) ?? models.find((x) => x.name === data.model);
       if (!m) return send(res, 422, { error: 'That isn’t a model this session offers.' });
       let id = s.task ? s.task.session_id : s.channel.chat?.session_id ?? null;
       // A chat the host doesn’t run yet is started on it first.
