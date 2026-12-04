@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { HERE_NAME } from '../bin/release.mjs';
 
 process.env.CHANNELS_MACHINE = 'testmac';
 const ch = await import('../bin/channels.mjs');
@@ -118,7 +119,7 @@ test('start --cloud refuses: off, no --repo, a folder that isn\'t a repo, a dirt
   assert.match(await err(['start', 'design', '--cloud', '--repo', 'site', 'x']), /site's branch feature isn't on the remote\. Push it first/);
   assert.equal(fake.started.length, 0);
   process.env.CHANNELS_CLOUD = '';
-  assert.match(await err(['start', 'design', '--cloud', '--repo', 'site', 'x']), /Cloud tasks are off on this Mac\. Turn them on with `node install\.mjs --cloud`/);
+  assert.match(await err(['start', 'design', '--cloud', '--repo', 'site', 'x']), new RegExp(/Cloud tasks are off on this Mac\. Turn them on with `node install\.mjs --cloud`/.source.replace('this Mac', HERE_NAME)));
 });
 
 test('the listener: working → asks you → done, each once: a question as a notice, a panel dot and a waiting mark (no ride-along); a finish as a notice', async (t) => {
@@ -208,7 +209,7 @@ test('only while a channel has an open cloud task, and only with cloud tasks on,
   row = (await list()).channels[0].tasks[0];
   await tick();
   assert.equal(fake.lists, n);
-  assert.equal(row.cloud.unknown, 'cloud tasks are off on this Mac');
+  assert.equal(row.cloud.unknown, `cloud tasks are off on ${HERE_NAME}`);
   assert.equal((await list()).cloud.on, false);
 });
 
