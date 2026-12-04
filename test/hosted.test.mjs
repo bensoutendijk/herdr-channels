@@ -2,14 +2,14 @@
 // `channels attend` hands over, and what the web app does with such a chat.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { LOCAL, readStore, updateStore } from '../bin/channels.mjs';
-import { answerPrompt, attendChat, hostedPrompt, messageId, moveChat, moveIdle, moveTask, permissionModeOf, releaseChat, restResolved, startTask, taskSpec, trusted, NO_HOST } from '../bin/hosted.mjs';
+import { answerPrompt, attendChat, closeArchived, hostedPrompt, messageId, moveChat, moveIdle, moveTask, permissionModeOf, releaseChat, restResolved, startTask, taskSpec, trusted, NO_HOST } from '../bin/hosted.mjs';
 import { hostedView } from '../bin/harness/claude.mjs';
 import { readJournal, writeJournal } from '../bin/host/store.mjs';
 import { createApp, parseThread } from '../bin/web.mjs';
@@ -359,4 +359,30 @@ test('a dismissed task’s retries are stopped before it is let go', async (t) =
   const host = fakeHost({ sessions: [{ id: TASK }] });
   await restResolved({ dir, client: host });
   assert.deepEqual(host.calls, [['rest', TASK, '2026-01-06T10:00:00.000Z'], ['forget', TASK]]);
+});
+
+test('an archived channel’s chat is let go once it is free, and keeps its conversation', async (t) => {
+  const { dir, deps, channel } = setup(t);
+  updateStore(dir, (s) => { s.channels[0].chat = { machine: LOCAL, session_id: SID, started_at: new Date().toISOString(), runs_on: 'host' }; });
+  const sessions = [{ id: SID, state: 'idle' }];
+  assert.deepEqual(await closeArchived({ dir, deps, client: fakeHost({ sessions }) }), []);
+  updateStore(dir, (s) => { s.channels[0].archived_at = new Date().toISOString(); });
+  const working = fakeHost({ sessions, busy: true });
+  assert.deepEqual(await closeArchived({ dir, deps, client: working }), [{ channel: 'storefront', closed: false }]);
+  const free = fakeHost({ sessions });
+  assert.deepEqual(await closeArchived({ dir, deps, client: free }), [{ channel: 'storefront', closed: true }]);
+  assert.deepEqual(free.calls, [['forget', SID, { force: false }]]);
+  assert.equal(channel().chat.session_id, SID);
+});
+
+test('an archived channel’s terminal chat is ended', async (t) => {
+  const { dir, deps, channel } = setup(t);
+  const chat = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => chat.kill('SIGKILL'));
+  const ended = new Promise((done) => chat.once('exit', done));
+  updateStore(dir, (s) => { s.channels[0].chat = { machine: LOCAL, session_id: SID, started_at: new Date().toISOString() }; s.channels[0].archived_at = new Date().toISOString(); });
+  writeFileSync(join(dir, `chat-${channel().id}.json`), JSON.stringify({ pid: chat.pid }));
+  const out = await closeArchived({ dir, deps: { ...deps, sleep: () => new Promise((done) => setTimeout(done, 50)) }, client: fakeHost() });
+  assert.deepEqual(out, [{ channel: 'storefront', closed: true }]);
+  await ended;
 });
