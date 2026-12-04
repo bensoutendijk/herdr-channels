@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [4.5.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.4.0...v4.5.0) (2026-12-04)
+
+### Features
+
+* Tasks on another computer stream their replies and queue messages, pictures can be marked up, plugins installed, and the last pass's breakages are fixed ([#157](https://github.com/bensoutendijk/herdr-channels/issues/157)) ([45fd8fa](https://github.com/bensoutendijk/herdr-channels/commit/45fd8fa0cc47f8134037587b00c74c708e95fa3a))
+
 ## [4.4.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.3.0...v4.4.0) (2026-12-04)
 
 ### Features
