@@ -2,14 +2,14 @@
 // `channels attend` hands over, and what the web app does with such a chat.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { LOCAL, readStore, updateStore } from '../bin/channels.mjs';
-import { answerPrompt, attendChat, hostedPrompt, messageId, moveChat, moveIdle, moveTask, permissionModeOf, releaseChat, restResolved, startTask, taskSpec, trusted, NO_HOST } from '../bin/hosted.mjs';
+import { answerPrompt, attendChat, closeArchived, hostedPrompt, messageId, moveChat, moveIdle, moveTask, permissionModeOf, releaseChat, restResolved, startTask, taskSpec, trusted, NO_HOST } from '../bin/hosted.mjs';
 import { hostedView } from '../bin/harness/claude.mjs';
 import { readJournal, writeJournal } from '../bin/host/store.mjs';
 import { createApp, parseThread } from '../bin/web.mjs';
@@ -47,6 +47,14 @@ function fakeHost({ up = true, sessions = [], busy = false } = {}) {
     forget: async (...args) => { calls.push(['forget', ...args]); return busy && !args[1]?.force ? { busy: true } : { ok: true }; },
   };
 }
+
+test('a task given back to its terminal on purpose isn’t moved again', async (t) => {
+  const { dir, deps } = setup(t);
+  updateStore(dir, (s) => { s.channels[0].tasks.push({ machine: LOCAL, session_id: SID, job: 'aaaa0001', name: 'kept', keep: 'job', dismissed_at: null }); });
+  const logs = [];
+  await moveIdle({ dir, deps, client: fakeHost(), tried: new Map(), log: (m) => logs.push(m) });
+  assert.deepEqual(logs.filter((l) => l.includes('kept')), []);
+});
 
 test('a chat moves to the host with what it needs to run, and back', async (t) => {
   const { dir, deps, channel } = setup(t);
@@ -211,6 +219,29 @@ test('a task’s notice is handed to the host once, as a message of its own', as
   assert.deepEqual(channel().notices, []);
 });
 
+test('old, already given and dismissed tasks’ notices a store still holds are dropped, never said', async (t) => {
+  const { dir, deps, channel } = setup(t);
+  const host = fakeHost();
+  await moveChat({ dir, deps, name: 'storefront', client: host });
+  host.calls.length = 0;
+  const now = new Date().toISOString();
+  const old = new Date(Date.now() - 13 * 86_400_000).toISOString();
+  const done = '0f4a3c1e-0000-4000-8000-000000000000';
+  updateStore(dir, (s) => {
+    s.channels[0].tasks.push({ machine: 'studio', session_id: done, job: '0f4a3c1e', name: 'done long ago', dismissed_at: old });
+    s.channels[0].notices = [
+      // As another program leaves them: pushed weeks ago and kept.
+      { id: 'n-old', task: 'studio/aaaa', text: 'old', queued_at: old, pushed_at: old },
+      { id: 'n-given', task: 'studio/bbbb', text: 'given', queued_at: now, delivered: now },
+      { id: 'n-dismissed', task: `studio/${done}`, text: 'dismissed', queued_at: now, pushed_at: null },
+      { id: 'n-new', task: 'studio/cccc', text: 'just ended', queued_at: now, pushed_at: null },
+    ];
+  });
+  await attendChat({ dir, deps, channel: channel(), client: host, seen: new Map(), log: () => {} });
+  assert.deepEqual(host.calls.filter((c) => c[0] === 'send').map((c) => c[2].text), ['[task notice] just ended']);
+  assert.deepEqual(channel().notices, []);
+});
+
 const line = (o) => JSON.stringify(o);
 const user = (text, origin) => line({ type: 'user', uuid: `u${Math.random()}`, timestamp: '2026-01-05T10:00:00.000Z', ...(origin ? { origin: { kind: origin } } : {}), message: { content: text } });
 
@@ -351,4 +382,40 @@ test('a dismissed task’s retries are stopped before it is let go', async (t) =
   const host = fakeHost({ sessions: [{ id: TASK }] });
   await restResolved({ dir, client: host });
   assert.deepEqual(host.calls, [['rest', TASK, '2026-01-06T10:00:00.000Z'], ['forget', TASK]]);
+});
+
+test('an archived channel’s chat is let go once it is free, and keeps its conversation', async (t) => {
+  const { dir, deps, channel } = setup(t);
+  updateStore(dir, (s) => { s.channels[0].chat = { machine: LOCAL, session_id: SID, started_at: new Date().toISOString(), runs_on: 'host' }; });
+  const sessions = [{ id: SID, state: 'idle' }];
+  assert.deepEqual(await closeArchived({ dir, deps, client: fakeHost({ sessions }) }), []);
+  updateStore(dir, (s) => { s.channels[0].archived_at = new Date().toISOString(); });
+  const working = fakeHost({ sessions, busy: true });
+  assert.deepEqual(await closeArchived({ dir, deps, client: working }), [{ channel: 'storefront', closed: false }]);
+  const free = fakeHost({ sessions });
+  assert.deepEqual(await closeArchived({ dir, deps, client: free }), [{ channel: 'storefront', closed: true }]);
+  assert.deepEqual(free.calls, [['forget', SID, { force: false }]]);
+  assert.equal(channel().chat.session_id, SID);
+});
+
+test('an archived channel’s terminal chat is ended', async (t) => {
+  const { dir, deps, channel } = setup(t);
+  const chat = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => chat.kill('SIGKILL'));
+  const ended = new Promise((done) => chat.once('exit', done));
+  updateStore(dir, (s) => { s.channels[0].chat = { machine: LOCAL, session_id: SID, started_at: new Date().toISOString() }; s.channels[0].archived_at = new Date().toISOString(); });
+  writeFileSync(join(dir, `chat-${channel().id}.json`), JSON.stringify({ pid: chat.pid }));
+  const out = await closeArchived({ dir, deps: { ...deps, sleep: () => new Promise((done) => setTimeout(done, 50)) }, client: fakeHost() });
+  assert.deepEqual(out, [{ channel: 'storefront', closed: true }]);
+  await ended;
+});
+
+test('a message can’t be sent to a channel’s chat as if it were a task', (t) => {
+  const { home, projects, dir } = setup(t);
+  mkdirSync(join(home, '.claude', 'projects', 'p'), { recursive: true });
+  writeFileSync(join(home, '.claude', 'projects', 'p', `${SID}.jsonl`), `${JSON.stringify({ type: 'user', sessionId: SID, cwd: projects, uuid: 'u1', message: { role: 'user', content: 'hello' } })}\n`);
+  updateStore(dir, (s) => { s.channels[0].chat = { machine: LOCAL, session_id: SID, started_at: new Date().toISOString(), runs_on: 'host' }; });
+  const r = spawnSync(process.execPath, [cli, 'send', `${LOCAL}/${SID}`, 'hi'], { encoding: 'utf8', env: { ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: projects } });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /#storefront’s chat, not a task/);
 });

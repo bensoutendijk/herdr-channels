@@ -14,6 +14,7 @@ import { fakeCodex } from './fake-codex.mjs';
 import { chatPrompt, readStore, refreshChats, startListener, updateStatus, updateStore } from '../bin/channels.mjs';
 import { CHAT_HOOK, chatDraft, chatServerArgs, hookReview, trustAllSelected } from '../bin/harness/codex.mjs';
 import * as rpc from '../bin/codex-rpc.mjs';
+import { HERE_NAME } from '../bin/release.mjs';
 
 process.env.CHANNELS_CODEX = '1';
 const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
@@ -94,7 +95,7 @@ test('a Codex chat: its own server with the chat\'s prompt and the hook, a threa
   const socket = server.args[2].replace('unix://', '');
   assert.equal(socket, join(s.dir, `codex-${c.id}.sock`));
   // Settings for this server only (-c), never the user's config: the chat's prompt and the hook.
-  assert.match(server.args.find((a) => a.startsWith('developer_instructions=')), /one long-lived Codex session on this Mac/);
+  assert.match(server.args.find((a) => a.startsWith('developer_instructions=')), new RegExp(/one long-lived Codex session on this Mac/.source.replace('this Mac', HERE_NAME)));
   assert.ok(server.args.includes(`hooks.UserPromptSubmit=[{hooks=[{type="command",command=${JSON.stringify(CHAT_HOOK)},timeout=10}]}]`));
   // The hook's command is the same text for every chat: what it needs comes from the server's environment.
   assert.deepEqual(server.env, { CHANNELS_CHANNEL: c.id, CHANNELS_DIR: s.dir, CHANNELS_NODE: process.execPath, CHANNELS_SCRIPT: cli });
@@ -127,6 +128,8 @@ test('switching the chat\'s harness keeps the other chat aside, and switching ba
   c = readStore(s.dir).channels[0];
   assert.deepEqual(c.chat, claudeChat, 'the Claude Code session resumes');
   assert.deepEqual(c.chat_was, { codex: codexChat });
+  const [listed] = JSON.parse(await s.ok(['list', '--json'])).channels;
+  assert.deepEqual(listed.other_chats, [{ machine: codexChat.machine, session_id: codexChat.session_id }], 'listed: it is still this channel\'s session');
 });
 
 test('the listener in a Codex chat: hook review answered once, ride-along as context until trusted, notices as turns (queued behind one that runs)', async (t) => {

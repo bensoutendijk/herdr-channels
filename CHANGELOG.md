@@ -2,6 +2,60 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.5.4](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.3...v3.5.4) (2026-12-04)
+
+### Bug Fixes
+
+* The list names the chats a channel keeps aside, so they are still known as its own ([#149](https://github.com/bensoutendijk/herdr-channels/issues/149)) ([4d43b12](https://github.com/bensoutendijk/herdr-channels/commit/4d43b12940e51f3786bbebd4ac16abc04be3bf2b))
+
+## [3.5.3](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.2...v3.5.3) (2026-12-04)
+
+### Bug Fixes
+
+* Sending to a channel's chat is refused instead of starting a second copy of it ([#148](https://github.com/bensoutendijk/herdr-channels/issues/148)) ([33e0af6](https://github.com/bensoutendijk/herdr-channels/commit/33e0af662208408b6b791e3237904985811271d6))
+
+## [3.5.2](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.1...v3.5.2) (2026-12-04)
+
+### Bug Fixes
+
+* Archiving a channel closes its chat instead of leaving it running ([#147](https://github.com/bensoutendijk/herdr-channels/issues/147)) ([c60a8a7](https://github.com/bensoutendijk/herdr-channels/commit/c60a8a718bdcceb12a74d481b879a8a932c83774))
+
+## [3.5.1](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.0...v3.5.1) (2026-12-04)
+
+### Bug Fixes
+
+* A chat is never told again about tasks that finished long ago or are dismissed ([#146](https://github.com/bensoutendijk/herdr-channels/issues/146)) ([24514c4](https://github.com/bensoutendijk/herdr-channels/commit/24514c4007977450f16004ccee94e397519f448e))
+
+## [3.5.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.4.3...v3.5.0) (2026-12-04)
+
+### Features
+
+* Channels installs and updates itself on a Linux server, with no terminal app ([#145](https://github.com/bensoutendijk/herdr-channels/issues/145)) ([d78d62f](https://github.com/bensoutendijk/herdr-channels/commit/d78d62f37b620ffe5fc8221a81326f2c119930e0))
+
+## [3.4.3](https://github.com/bensoutendijk/herdr-channels/compare/v3.4.2...v3.4.3) (2026-12-04)
+
+### Bug Fixes
+
+* A finished task on another computer no longer reads as working in the web app ([#144](https://github.com/bensoutendijk/herdr-channels/issues/144)) ([43ef6bd](https://github.com/bensoutendijk/herdr-channels/commit/43ef6bd6f9c5c4c2e51dfa4899cbcb51e543f042))
+
+## [3.4.2](https://github.com/bensoutendijk/herdr-channels/compare/v3.4.1...v3.4.2) (2026-12-04)
+
+### Bug Fixes
+
+* The web app reads a task on another computer, not only when something else is waiting ([#143](https://github.com/bensoutendijk/herdr-channels/issues/143)) ([2d51699](https://github.com/bensoutendijk/herdr-channels/commit/2d51699d8ddef1e6e79b35fcdcbc0a561d544a55))
+
+## [3.4.1](https://github.com/bensoutendijk/herdr-channels/compare/v3.4.0...v3.4.1) (2026-12-04)
+
+### Bug Fixes
+
+* A task given back to its terminal on purpose stays there ([#142](https://github.com/bensoutendijk/herdr-channels/issues/142)) ([25bf807](https://github.com/bensoutendijk/herdr-channels/commit/25bf8075fd2c6b2b0ec4a77dca7c11cc2e6a0459))
+
+## [3.4.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.3.0...v3.4.0) (2026-12-04)
+
+### Features
+
+* A backend can start, watch and serve tasks on other computers ([#141](https://github.com/bensoutendijk/herdr-channels/issues/141)) ([0f825ae](https://github.com/bensoutendijk/herdr-channels/commit/0f825ae82051d5cd31cd9d8138b5cfadd5e555e9))
+
 ## [3.3.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.2.0...v3.3.0) (2026-12-04)
 
 ### Features

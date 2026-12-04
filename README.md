@@ -66,7 +66,7 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | The session host | Runs chats and Claude Code tasks with no terminal |
 | The Herdr mod | Optional: the same as a sidebar and panels in the Herdr app |
 | Harnesses | Claude Code and Codex behind one interface ([docs/harnesses.md](docs/harnesses.md)) |
-| The timer | A launchd agent that runs `channels tick` every minute: routines, and the update check |
+| The timer | A launchd agent (a systemd user timer on Linux) that runs `channels tick` every minute: routines, and the update check |
 
 ## Contents
 
@@ -91,10 +91,21 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | `test/` | Tests for the command and the installer |
 | `preview.png`, `docs/` | Screenshots of the layout, taken in a sandbox with demo channels |
 
+## Tasks on other computers
+
+By itself `channels` works with this computer only. A program that can reach other computers plugs in as a *backend*:
+set `CHANNELS_ADAPTER` to the absolute path of an `.mjs` module whose default export is
+`createBackend({ machine, dir, version })`, answering `{ id, features, machines(), call(machine, op, args, { timeout }) }`.
+This repo ships no backend. On each other computer, its transport runs `channels worker serve` (one JSON line each
+way) with a store of its own there, and `channels worker install` adds the session host that runs the tasks. Then
+`channels start <channel> --machine <name>` starts a task there, and `read`, `send`, `approve`, `rename-task`,
+`dismiss`, the list, notices and the web app work with it as with a task here. [docs/one-system.md](docs/one-system.md)
+has the design.
+
 ## Requirements
 
-- macOS
-- Node.js 20 or later, with npm (`brew install node`)
+- macOS, or Linux with systemd (see [On a Linux server](#on-a-linux-server))
+- Node.js 20 or later, with npm (on macOS, `brew install node`)
 - [Claude Code](https://claude.com/claude-code), signed in
 - `git`, included with the Xcode Command Line Tools
 
@@ -141,6 +152,34 @@ It is more than a layout: a store, a command, and processes that watch the tasks
    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && exec zsh
    ```
 
+### On a Linux server
+
+The same installer sets up the same thing on a Linux server, with no terminal app: the chats and Claude
+Code tasks run on [the session host](#the-session-host), you use them in [the web app](#the-web-app),
+and new releases [install themselves](#updating). Steps 2 to 4 above are the same (with Node.js from
+your package manager or [nvm](https://github.com/nvm-sh/nvm); the installer remembers which one it ran
+with). Then, so the services run while you are not logged in:
+
+```sh
+loginctl enable-linger
+```
+
+It writes systemd user units to `~/.config/systemd/user`, named after `--label`, enables and starts them:
+
+| Unit | What it does |
+|---|---|
+| `dev.herdr-channels.tick.timer` and `.service` | `channels tick` every minute. What a tick starts and leaves running outlives it |
+| `dev.herdr-channels.host.service` | The session host. A stop waits for the turns under way, and an install never restarts it while a session is at work |
+| `dev.herdr-channels.web.service` | The web app at http://localhost:4780, and the release check |
+
+`systemctl --user status 'dev.herdr-channels.*'` shows them, and each one's output goes to its log in
+the store (`systemd.log`, `host/host.log`, `web.log`). `channels web --stop` stops the web app until
+`systemctl --user start dev.herdr-channels.web.service` or the next install. The app only listens on
+the server itself: reach it through a forward of your own and give its address at install, for example
+`--web-origin https://server.example.ts.net:4780` (with `--web-listen 127.0.0.2` when the forward points
+at another loopback address; see [The web app on a server](#the-web-app-on-a-server)). The Herdr mod is
+installed on Linux only with `--herdr`.
+
 ## Herdr
 
 herdr-channels started as a layout of the [Herdr desktop app](https://herdr.dev/download), and still
@@ -156,16 +195,17 @@ between layouts. The mod needs `python3`. Without `--herdr`, an install on a Mac
 The installer:
 
 - writes the `channels` command to `~/.local/bin`,
-- adds the routines timer: a launchd user agent, `~/Library/LaunchAgents/dev.herdr-channels.tick.plist`,
-  that runs `channels tick` every minute (see [Routines](#routines)),
+- adds the routines timer: a launchd user agent, `~/Library/LaunchAgents/dev.herdr-channels.tick.plist`
+  (on Linux, [systemd user units](#on-a-linux-server)), that runs `channels tick` every minute (see
+  [Routines](#routines)),
 - adds [the session host](#the-session-host) and the service that keeps [the web app](#the-web-app)
   running, and
-- with `--herdr`, or where it can't add the session host, copies the [Herdr](#herdr) mod and layout
-  and selects the layout.
+- with `--herdr`, or on a Mac where it can't add the session host, copies the [Herdr](#herdr) mod and
+  layout and selects the layout.
 
 On a first install in a terminal, the installer asks whether to turn on [Remote Control](#remote-control);
 the answer is no unless you type `y`. An install with neither `--remote-control` nor `--no-remote-control`
-keeps what the Mac had. [Cloud tasks](#cloud-tasks) are never asked about: they stay off unless
+keeps what the command had. [Cloud tasks](#cloud-tasks) are never asked about: they stay off unless
 `--cloud` turns them on. [Codex tasks](#codex-tasks) are on when the installer finds `codex`, unless `--no-codex`
 turns them off; Claude Code stays the default either way.
 
@@ -181,7 +221,11 @@ on). Running the installer again updates a previous installation in place.
 | `--bin <dir>` | `~/.local/bin` | Where the `channels` command is written |
 | `--chat-mod <dir>` | `~/.local/share/herdr-channels/chat-mod` | Where an earlier install copied the task cards mod; an update removes that copy |
 | `--app-home <dir>` | `$HERDR_APP_HOME` or `~/.config/herdr-app` | herdr configuration folder |
-| `--label <label>` | `dev.herdr-channels.tick` | The launchd label of the routines timer |
+| `--label <label>` | `dev.herdr-channels.tick` | The name of the routines timer (a launchd label, or the systemd units' name); the other services are named after it |
+| `--adapter <path.mjs>` | none | A [backend](#tasks-on-other-computers) for the command: its `CHANNELS_ADAPTER`, an absolute path |
+| `--machine <name>` | the host name | This computer's name in the store: the command's `CHANNELS_MACHINE` |
+| `--web-origin <url>` | none | The address a forward of your own serves the web app at |
+| `--web-listen <127.x.y.z>` | `127.0.0.1` | Another loopback address for the web app to listen on; goes with `--web-origin` |
 | `--remote-control` | off | Show this Mac's channel chats and tasks at claude.ai/code and in the Claude app (see [Remote Control](#remote-control)) |
 | `--no-remote-control` | | Turn Remote Control off again |
 | `--cloud` | off | Let channels run tasks as Claude Code cloud sessions; reads Claude Code's stored login and calls its private API (see [Cloud tasks](#cloud-tasks)) |
@@ -197,6 +241,9 @@ on). Running the installer again updates a previous installation in place.
 | `--dry-run` | | Show what would be installed without writing anything |
 | `--name <name>` | `channels` (or the next free name) | The mod and layout's name, to install beside another channels mod |
 | `--uninstall` | | Remove what the installer added (see [Uninstalling](#uninstalling)) |
+
+`--adapter`, `--machine`, `--web-origin` and `--web-listen` are kept: an install or update that doesn't
+name one leaves it as it was, and an empty value (`--machine ''`) clears it.
 
 ### A store on another machine
 
@@ -407,7 +454,8 @@ These are the [Herdr](#herdr) sidebar and panels. The same channels, chats, task
 
 - **Channels.** Create a channel with **New channel** at the bottom of the sidebar. Use a channel's
   `···` menu to rename it, edit its instructions (the description its chat reads at startup), set
-  up its routines, change its icon or archive it. Drag channels to reorder them. A small clock next
+  up its routines, change its icon or archive it. Archiving closes the channel's chat, once its turn
+  ends if one is under way, and leaves its tasks running. Drag channels to reorder them. A small clock next
   to a channel's name means it has a routine switched on: hover it for the next run, click it to
   open the channel's Routines.
 
@@ -545,6 +593,9 @@ edits"): it updates them.
 **Why a task's event did or didn't reach the chat:** `channels why <session>` shows the gate's last
 decisions on it. Every decision is also a line in `gate.jsonl` beside the store.
 `docs/notice-gate-design.md` has the design and the research behind it.
+
+A notice is said once and only while it is news: one still waiting after a day, one of a dismissed task,
+and one the chat already has are dropped, whatever program left them in the store.
 
 **A task's finish that the gate lets through** reaches the chat as a one-line notice, the way a subagent's result reaches
 the session that started it:
@@ -966,7 +1017,8 @@ channels web --port 5000
 
   <img src="docs/web-routines.png" width="720" alt="The Routines dialog over the #cafe chat: morning-orders, weekdays at 08:00, never run; stock-check, Mondays at 09:00, done with its history open showing a run marked ok that replied ready; price-sync, every day at 02:00, switched off; release-notes, only when you run it. Each has a switch, Run now, History and Edit, and New routine is at the foot.">
 - **Archived channels** fold under **Archived** at the foot of the channel list. Open one to read it,
-  and **Restore** at the top brings it back, at the bottom of the list (`channels restore <name>`).
+  and **Restore** at the top brings it back, at the bottom of the list (`channels restore <name>`),
+  with its chat's conversation as it was.
 
   <img src="docs/web-archived.png" width="720" alt="The web app with Archived open at the foot of the channel list and old-site under it, selected. At the top, old-site with an Archived label and a Restore button; the page says the channel is archived and to restore it to carry on.">
 
@@ -974,10 +1026,11 @@ To keep it as an app of its own, use your browser's install button (in Chrome, t
 of the address bar, or ⋮ → Cast, save and share → Install page as app): Channels then opens in its own
 window with its own Dock icon. The app has to be running.
 
-**It is always running.** Where the installer adds [the session host](#the-session-host) (macOS), it
+**It is always running.** Where the installer adds [the session host](#the-session-host), it
 also adds a background service, `<label>.web`, that keeps the app at http://localhost:4780 from login
 on and starts it again if it dies; `channels web` there only says where it is (and `--open` opens it).
-`channels web --stop` stops it until the next login or install. `--web-port <n>` at install moves it,
+`channels web --stop` stops it until the next login or install (on Linux, until it is started with
+`systemctl --user` or the next install). `--web-port <n>` at install moves it,
 and `--no-web` leaves the service out: then start it yourself, as above. A `channels web` you had
 started yourself makes way for the service, unless you gave it options of your own (`--host`,
 another port), which is then left alone.
@@ -1074,7 +1127,7 @@ closing or updating the web app doesn't stop a turn.
   where it went, and a task has none to open: clicking one in Herdr's tasks panel says to open it in the
   web app. `channels host release <channel>` gives it back to a terminal.
 - **Nothing is lost.** A message is written down before it is handed over. If the host is killed or the
-  Mac restarts, each chat and task is brought back, checks what was already done and finishes its turn. An
+  computer restarts, each chat and task is brought back, checks what was already done and finishes its turn. An
   update waits until no turn is running.
 - **A session that won't start** is tried a few times, then left: the task or chat says why, your
   message is kept for the next one you send, and a task's channel chat is told once. Resolving a task
@@ -1543,14 +1596,15 @@ window is skipped and recorded as missed. Nor do runs pile up behind a busy chat
 time comes while its last run still waits for the chat, that time is skipped and recorded as
 skipped (`routine list` and the dialog show it).
 
-**The timer** is the launchd user agent the installer adds. It runs `channels tick` every minute,
-and once when the Mac wakes. Each tick records every run that is due in the store before anything is
+**The timer** is the launchd user agent the installer adds (on Linux, a systemd user timer). It runs
+`channels tick` every minute, and once when the Mac wakes. Each tick records every run that is due in the store before anything is
 sent, under the store's lock, so two ticks at once can never fire a routine twice. It then queues the
 prompt for the chat, and the chat's listener types it in. What the tick does is logged in `tick.log`
 in the store, and each tick leaves its heartbeat in `tick.json` (when, on what version, what it did).
 When that is more than 5 minutes old, the Routines dialog and `channels routine list` say the timer
 hasn't run since then, with the command that starts it again. Check that the timer is loaded with
-`launchctl print gui/$(id -u)/dev.herdr-channels.tick`.
+`launchctl print gui/$(id -u)/dev.herdr-channels.tick`, or on Linux with
+`systemctl --user list-timers dev.herdr-channels.tick.timer`.
 
 `--by` on `routine run`, `on` and `off` records who asked (`dialog`, `chat`, `cli`, or `you`): a
 run's message says who asked for it, and a routine that is off says who switched it off.
@@ -1798,7 +1852,7 @@ refuse to send input unless the sandbox's Herdr window is frontmost (`dev/sandbo
 node ~/projects/herdr-channels/install.mjs --uninstall
 ```
 
-This unloads the background services and deletes their plists, and removes the `channels` command and any
+This unloads the background services and deletes their plists (on Linux, their units), and removes the `channels` command and any
 mod and layout this repository installed. Only files the installer marked as its own are removed;
 a mod or layout called `channels` that came from elsewhere is left alone. The task cards mod an
 earlier install copied is removed too, if an update hasn't already. Pass `--label`, `--bin`, `--chat-mod` or `--app-home` if you installed with them.

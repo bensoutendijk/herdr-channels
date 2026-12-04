@@ -7,6 +7,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HERE_NAME } from '../bin/release.mjs';
 
 const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
 const HERE = 'testmac';
@@ -231,7 +232,7 @@ setTimeout(() => process.exit(0), 60000);`;
 
 test('an empty store lists no channels, and list --json says which machine answers', (t) => {
   const { ok, list } = setup(t);
-  assert.deepEqual(list(), { machine: HERE, features: ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal', 'refresh-tasks', 'everything', 'chat-follow'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' }, asked: null, behind: { channels: 0, claude: 0, restart: 0, tasks: 0 }, chats: [], asked_tasks: null, tasks: [] } });
+  assert.deepEqual(list(), { machine: HERE, features: ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal', 'refresh-tasks', 'everything', 'chat-follow'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: process.platform === 'darwin' ? 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' : 'systemctl --user restart dev.herdr-channels.tick.timer' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' }, asked: null, behind: { channels: 0, claude: 0, restart: 0, tasks: 0 }, chats: [], asked_tasks: null, tasks: [] } });
   assert.match(ok([]), /No channels yet/);
 });
 
@@ -505,7 +506,7 @@ test('start runs `claude --bg` in the projects folder or a project, without the 
   assert.match(run(['start', 'design', '--repo', 'nope', 'x']).stderr, /--repo is a folder in .*: app, site/);
   assert.match(run(['start', 'design', '--repo', '..', 'x']).stderr, /--repo is a folder/);
   assert.match(run(['start', 'ghost', 'x']).stderr, /No channel #ghost/);
-  assert.match(run(['start', 'design', '--machine', 'other', 'x']).stderr, /Unknown option --machine/);
+  assert.match(run(['start', 'design', '--machine', 'other', 'x']).stderr, /--machine is testmac/);
   assert.equal(lines('claude-calls.jsonl').length, 2, 'a refused start runs nothing');
 });
 
@@ -627,7 +628,7 @@ test('send to a task that can\'t get the channel fails plainly, and is never res
   const pid = live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
   const r = run(['send', OLD, 'Also', 'the', 'tax']);
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /can't get the message through its channel: this Mac runs it as a background session without the channel.*Nothing was sent\./);
+  assert.match(r.stderr, new RegExp(/can't get the message through its channel: this Mac runs it as a background session without the channel.*Nothing was sent\./.source.replace('this Mac', HERE_NAME)));
   assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg'), []);
   assert.deepEqual(lines('hc-runs.jsonl'), []);
   assert.ok(running(pid));
@@ -1926,7 +1927,7 @@ test('a task\'s claude.ai link comes from its job record, its live record or its
   const url = `https://claude.ai/code/session_${BRIDGE}`;
   const tasks = () => Object.fromEntries(list().channels[0].tasks.map((x) => [x.session_id, x.remote_url]));
   assert.deepEqual(tasks(), { [SID]: null, [GONE]: null }, 'none before Remote Control');
-  assert.match(run(['link', SID]).stderr, /has no claude\.ai link: it has never had Remote Control, which is off for channels on this Mac/);
+  assert.match(run(['link', SID]).stderr, new RegExp(/has no claude\.ai link: it has never had Remote Control, which is off for channels on this Mac/.source.replace('this Mac', HERE_NAME)));
   // The job's record (cse_…), kept after the process exits.
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'which colour?', name: 'Draw the logo', bridgeSessionId: `cse_${BRIDGE}` }, 2);
   transcript(SID, said('Which colour?\n\n1. Teal\n2. Coral'));

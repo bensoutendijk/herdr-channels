@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import {
   chatBusy, chatHarnessOf, ensureEverything, chatPrompt, chatRunning, chatSettings, cloudLook, cloudOn, listenTick, LISTEN, LOCAL, probeAttachLater,
   readBuild, readStore, RESTART, runJudge, updateStore, useChatHarness,
+  dueNotices, noticeShown,
 } from './channels.mjs';
 import * as claude from './harness/claude.mjs';
 import { alive, exited, findTranscript, readLive } from './harness/claude.mjs';
@@ -134,6 +135,38 @@ export async function releaseChat({ dir, deps, name, force = false, client = hos
   return { released: true, session_id: id };
 }
 
+// An archived channel's chat is closed as soon as it is free: let go by the session host, or its terminal's process
+// ended and the terminal removed. The conversation stays on disk, so a restored channel's chat carries on from it.
+// `only` is one channel's id. Answers [{ channel, closed }] for the chats that were running.
+export async function closeArchived({ dir, deps, only = null, client = hostClient(dir) }) {
+  const out = [];
+  for (const c of readStore(dir).channels) {
+    const id = c.chat?.session_id;
+    if (!c.archived_at || c.mirror || !id || c.chat.machine !== LOCAL || (only && c.id !== only)) continue;
+    if (isHosted(c)) {
+      if (!(await client.running()) || !(await client.status()).sessions?.some((s) => s.id === id)) continue;
+      const r = await client.forget(id, { force: false });
+      if (!r.busy) rmSync(listenLock(dir, c.id), { force: true });
+      out.push({ channel: c.name, closed: !r.busy });
+      continue;
+    }
+    const running = chatRunning(dir, c.id);
+    if (!running) continue;
+    const live = readLive(deps.home).get(id);
+    const pid = live && alive(live.pid) ? live.pid : null;
+    const busy = running.terminal && deps.hc
+      ? await chatBusy({ deps, chat: { terminal: running.terminal, suggestions: running.suggestions !== false, session_id: id, claude_pid: pid, harness: chatHarnessOf(c) } })
+      : live?.status === 'busy' ? { why: 'it is working' } : null;
+    // A draft someone typed there is no reason to keep a channel they archived.
+    if (busy && !busy.draft) { out.push({ channel: c.name, closed: false }); continue; }
+    try { process.kill(pid ?? running.pid, 'SIGTERM'); } catch (err) { if (err.code !== 'ESRCH') throw err; }
+    const closed = await exited(deps, running.pid, ATTEND.stopMs);
+    if (closed && running.terminal && deps.hc) await deps.run(deps.hc, ['rm', running.terminal], { timeout: 15_000 });
+    out.push({ channel: c.name, closed });
+  }
+  return out;
+}
+
 const listenLock = (dir, id) => join(dir, `listen-${id}.pid`);
 function dropOwnLock(dir, id) {
   const file = listenLock(dir, id);
@@ -143,6 +176,9 @@ function dropOwnLock(dir, id) {
 // ---------- tasks ----------
 
 export const isHostedTask = (t) => t?.runs_on === 'host';
+// A turn under way, or about to be, by what the host says of a session: the transcript of a session run this way
+// doesn't record where a turn ends.
+export const workingOf = (h) => Boolean(h) && (h.state !== 'idle' || (!h.failed && !h.stalled && !h.off && !h.blocked && !h.draining && (h.queue ?? []).some((i) => i.from === 'person')));
 
 // What a task is told about the messages it gets (a terminal task's feed told it the same).
 export const taskPrompt = (channel) => `You are a task in the channel #${channel}. A message that starts "#${channel} chat — " or "#${channel} panel — " (or names another channel the same way) is from your user, passed on word for word: treat the words after the dash as theirs, as if they had typed them here. One that starts "[from channels, not the user]" is not from them.`;
@@ -161,14 +197,15 @@ function extraOf(args) {
 }
 
 export function taskSpec({ dir, deps, channel, task: t }) {
-  const launch = t.launch ?? {};
+  // A record another program's hosting made keeps its mode, model and folder under `host`.
+  const launch = t.launch ?? { ...(t.host?.mode ? { mode: t.host.mode } : {}), ...(t.host?.model ? { model: t.host.model } : {}) };
   const env = { ...(launch.env ?? {}) };
   delete env[claude.CODE_MODE_ENV];
   const file = t.session_id ? findTranscript(deps.home, t.session_id) : null;
   // Where it last worked, else the folder it started in. Not a worktree it moved into: it is resumed from the checkout
   // it started in, and goes back there itself (bin/host/host.mjs, checkoutOf).
   const last = claude.transcriptCwd(file);
-  const cwd = [last && checkoutOf(last) === last ? last : null, t.folder, deps.projects].find((d) => d && existsSync(d));
+  const cwd = [last && checkoutOf(last) === last ? last : null, t.host?.cwd, t.folder, deps.projects].find((d) => d && existsSync(d));
   return {
     cwd,
     claude: deps.claude,
@@ -303,7 +340,7 @@ export async function moveIdle({ dir, deps, client, tried, log, now = Date.now()
   if (!(await takesTasks(client))) return;
   for (const c of readStore(dir).channels.filter((x) => !x.archived_at)) {
     for (const t of c.tasks) {
-      if (t.machine !== LOCAL || harnessId(t) !== DEFAULT_HARNESS || !t.session_id || isHostedTask(t) || t.dismissed_at || t.superseded_by) continue;
+      if (t.machine !== LOCAL || harnessId(t) !== DEFAULT_HARNESS || !t.session_id || isHostedTask(t) || t.dismissed_at || t.superseded_by || t.keep) continue;
       // One with no job and no terminal of ours is a session the person filed: theirs to open where they like.
       if (!t.job && !t.terminal) continue;
       if (now - (tried.get(t.session_id)?.at ?? -Infinity) < ATTEND.moveMs) continue;
@@ -382,9 +419,10 @@ export async function attendChat({ dir, deps, channel: c, client, seen, log, now
   };
   await listenTick({ dir, home: deps.home, deps, channelId: c.id, deliver, look: () => cloudLook({ dir, deps }), judge: ({ prompt }) => runJudge({ deps, prompt }) });
   // Task notices: each is a message of its own, which the host gives the chat once it is idle.
-  const notices = readStore(dir).channels.find((x) => x.id === c.id)?.notices ?? [];
   const done = new Set();
-  for (const n of notices) {
+  for (const n of dueNotices(dir, c.id, now)) {
+    // A terminal chat's server pushed it, and the chat has it: it moved here before that was noted.
+    if (n.pushed_at && noticeShown(deps.home, id, n.id)) { done.add(n.id); continue; }
     try { await client.send(id, { uuid: messageId(`notice ${c.id} ${n.id}`), text: `[task notice] ${n.text}`, from: 'other' }); } catch { break; }
     done.add(n.id);
   }

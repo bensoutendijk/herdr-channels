@@ -31,6 +31,7 @@ import { createCatalog } from './catalog.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
 import { hostClient } from './host/client.mjs';
+import { workingOf } from './hosted.mjs';
 import { middle, startShell } from './shell.mjs';
 import { createShellRuns, SHELLS } from './web-shell.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
@@ -826,8 +827,6 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       hostUp = true;
     } catch { hosted.clear(); hostUp = false; }
   }
-  // A turn under way, or about to be: the transcript of a session run this way doesn't record where a turn ends.
-  const workingOf = (h) => Boolean(h) && (h.state !== 'idle' || (!h.failed && !h.stalled && !h.off && !h.blocked && !h.draining && (h.queue ?? []).some((i) => i.from === 'person')));
   const hostedView = (h) => (!h ? { down: true } : {
     state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
     notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
@@ -1157,7 +1156,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     }
     if (hostedIds.size) await hostNow();
     const stuck = stuckNow(data, held);
-    if (!held.length && !features && !Object.keys(stuck).length && !hostedIds.size) return text;
+    if (!held.length && !features && !far?.reads && !Object.keys(stuck).length && !hostedIds.size) return text;
     if (Object.keys(stuck).length) data.stuck = stuck;
     if (held.length) {
       const chats = new Set((data.channels ?? []).map((c) => c.chat?.session_id).filter(Boolean));
@@ -1172,7 +1171,9 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       }
     }
     // A store with a command of its own: what that command can do, and whether tasks on its other machines read here.
-    if (features) { data.web = { features, far: Boolean(far?.reads) }; index(data); }
+    if (features) data.web = { features, far: Boolean(far?.reads) };
+    else if (far?.reads) data.far = true;
+    if (far?.reads) index(data);
     return JSON.stringify(data);
   }
   const waitingSince = new Map();
@@ -1223,6 +1224,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const where = { away: away?.machine ?? null, unreached: Boolean(away && far.troubleOf(away.ref)), catching: Boolean(away && !far.troubleOf(away.ref) && !far.synced(away.ref)) };
     // The host knows whether a turn is under way; it goes with where the session runs, over what the transcript says.
     if (hostedIds.has(session) || hosted.has(session)) where.working = workingOf(hosted.get(session));
+    // On another machine, its own host says so, with the transcript's bytes.
+    else if (away && far.workingOf(away.ref) !== undefined) where.working = far.workingOf(away.ref);
     if (!file) return { session, away, where, th: null, file: null };
     const th = threads.get(file);
     await th.refresh();
@@ -1895,7 +1898,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const channel = url.pathname === '/pages' ? null : url.pathname === '/everything' ? everything : name ? all.find((c) => c.name === name) : everything ?? all.find((c) => !c.archived_at);
     const ref = url.pathname === '/pages' ? null : url.searchParams.get('task');
     const task = ref ? all.flatMap((c) => c.tasks ?? []).find((t) => (t.id ?? `${t.machine}/${t.session_id}`) === ref) : null;
-    const local = (t) => t.machine === data.machine || Boolean(features && far?.reads && t.machine !== 'cloud');
+    const local = (t) => t.machine === data.machine || Boolean(far?.reads && t.machine !== 'cloud');
     const want = [[channel?.chat?.session_id, url.searchParams.get('m')], [task && local(task) ? task.session_id : null, null]].filter(([sid]) => sid && SESSION.test(sid));
     const got = await Promise.all(want.map(([sid, from]) => within(conv(sid).then((cv) => wire(cv, { from })), WEB.bootMs)));
     return `{"hash":${JSON.stringify(listHash)},"at":${listAt},"state":${text},"threads":${JSON.stringify(got.filter(Boolean))}}`;

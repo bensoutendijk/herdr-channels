@@ -1,5 +1,13 @@
 # Working on herdr-channels
 
+## Channels behaviour lives only here
+
+This command also runs inside other programs that reach more machines, through an adapter and a transport
+([docs/one-system.md](docs/one-system.md)). Anything about channels, tasks, chats, routines, notices or the web app is
+built here, once, and never copied or re-implemented there. If such a program needs to know something, add it to this
+command's output; if it reaches another machine, add an op to `channels worker`. This repo never names or imports
+the program.
+
 ## PR titles
 
 PRs are squash-merged under their title, and semantic-release reads that title to cut a release on

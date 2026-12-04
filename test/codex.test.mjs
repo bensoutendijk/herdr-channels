@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fakeCodex } from './fake-codex.mjs';
 import { endsAsking, parseRollout, QUESTION_RULE, approvalOf } from '../bin/harness/codex.mjs';
+import { HERE_NAME } from '../bin/release.mjs';
 
 const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
 const HERE = 'testmac';
@@ -209,7 +210,7 @@ test('with Codex tasks off, nothing calls Codex: start refuses, and filed tasks 
   const { ok, run, fake } = await setup(t);
   const ref = refOf(await ok(['start', 'site', '--harness', 'codex', 'Hello']));
   const off = await setup(t, { codex: '' });
-  assert.match((await off.run(['start', 'site', '--harness', 'codex', 'x'])).stderr, /Codex tasks are off on this Mac/);
+  assert.match((await off.run(['start', 'site', '--harness', 'codex', 'x'])).stderr, new RegExp(/Codex tasks are off on this Mac/.source.replace('this Mac', HERE_NAME)));
   assert.equal(off.fake.threads.size, 0);
   const l = JSON.parse(await off.ok(['list', '--json']));
   assert.equal(l.harnesses.find((h) => h.id === 'codex').on, false);

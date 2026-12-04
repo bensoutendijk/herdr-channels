@@ -12,6 +12,8 @@ import { configText, retireMods } from '../install.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const script = join(repo, 'install.mjs');
+// Linux installs the Herdr mod only when asked: the tests that look at the mod ask for it there.
+const HERDR = process.platform === 'linux' ? ['--herdr'] : [];
 
 function setup(t) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'install-')));
@@ -22,7 +24,7 @@ function setup(t) {
   const env = { ...process.env, HOME: home, HERDR_APP_HOME: '', PATH: `/usr/bin:/bin` };
   const install = (...args) => {
     // --no-timer: a test never loads a launchd agent. The timer is tested below with a stand-in for launchctl.
-    const r = spawnSync(process.execPath, [script, '--no-timer', ...args], { encoding: 'utf8', env, cwd: home });
+    const r = spawnSync(process.execPath, [script, '--no-timer', ...HERDR, ...args], { encoding: 'utf8', env, cwd: home });
     assert.equal(r.status, 0, r.stderr + r.stdout);
     return r.stdout;
   };
@@ -62,7 +64,7 @@ test('a fresh install writes the command, copies the mod and layout, and selects
   assert.equal(listed.updates.release.current, cloneVersion());
   const store = join(home, '.local', 'state', 'herdr-channels');
   const recorded = JSON.parse(readFileSync(join(store, 'install.json'), 'utf8'));
-  assert.deepEqual(recorded.args, ['--app-home', appHome, '--bin', join(home, '.local', 'bin'), '--chat-mod', join(home, '.local', 'share', 'herdr-channels', 'chat-mod'), '--store', store, '--projects', join(home, 'projects'), '--by', 'sam', '--name', 'channels', '--label', 'dev.herdr-channels.tick', '--no-timer']);
+  assert.deepEqual(recorded.args, ['--app-home', appHome, '--bin', join(home, '.local', 'bin'), '--chat-mod', join(home, '.local', 'share', 'herdr-channels', 'chat-mod'), '--store', store, '--projects', join(home, 'projects'), '--by', 'sam', '--name', 'channels', '--label', 'dev.herdr-channels.tick', '--no-timer', ...HERDR]);
 });
 
 test('the build id changes with the code a chat runs and with the command\'s settings, not with the herdr mod', async () => {
@@ -183,8 +185,8 @@ test('the routines timer: a launchd agent that runs `channels tick` every minute
   assert.deepEqual(calls.map((c) => c[0]), ['bootout', 'bootstrap']);
   assert.equal(calls[1][2], r.plist);
   assert.equal(LABEL, 'dev.herdr-channels.tick');
-  // Not on macOS: nothing is written.
-  assert.equal(installTimer({ label: 'x', wrapper: 'w', store, home, platform: 'linux', run }).plist, null);
+  // Neither launchd nor systemd: nothing is written.
+  assert.equal(installTimer({ label: 'x', wrapper: 'w', store, home, platform: 'freebsd', run }).plist, null);
 });
 
 test('--uninstall removes the timer, the command and this repo\'s mod and layout, and leaves everything else', async (t) => {
@@ -378,7 +380,7 @@ test('the session host: an agent of its own, never replaced while a session is a
   assert.deepEqual(calls.splice(0), ['print', 'bootout', 'bootstrap']);
   // Without the SDK there is no host, and the install says why.
   assert.match(installHost({ ...o, sdk: () => ({ ok: false, why: 'npm wasn\'t found' }) }).state, /not added \(npm wasn't found\)/);
-  assert.equal(installHost({ ...o, platform: 'linux' }).plist, null);
+  assert.equal(installHost({ ...o, platform: 'freebsd' }).plist, null);
   assert.deepEqual(installArgs(parse(['--no-host'], { HERDR_APP_HOME: '' }, home), 'channels').slice(-1), ['--no-host']);
 });
 
@@ -444,4 +446,234 @@ test('with the session host, an install takes away the mod it had added to Herdr
   assert.deepEqual(readdirSync(join(appHome, 'layouts')), ['channels-hub.json']);
   assert.deepEqual(JSON.parse(readFileSync(join(appHome, 'shared.json'), 'utf8')), { theme: 'x' });
   assert.deepEqual(retireMods(join(appHome, 'none'), '/x'), []);
+});
+
+// ---------- Linux: systemd user units, with a stand-in for systemctl ----------
+
+// systemctl --user as the installer uses it: what is active, and what was asked.
+function fakeSystemd() {
+  const active = new Set();
+  const calls = [];
+  const run = (args) => {
+    calls.push(args.join(' '));
+    const [verb] = args;
+    const unit = args.at(-1);
+    if (verb === 'is-active') return { status: active.has(unit) ? 0 : 3 };
+    if (verb === 'restart') active.add(unit);
+    if (verb === 'stop') active.delete(unit);
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  return { run, calls, active, took: () => calls.splice(0) };
+}
+
+test('Linux: the routines timer is a oneshot service and a timer every minute, and what a tick leaves running outlives it', async (t) => {
+  const { home } = setup(t);
+  const { installTimer, unitPath } = await import('../install.mjs');
+  const sd = fakeSystemd();
+  const store = join(home, 'store');
+  const r = installTimer({ label: 'dev.herdr-channels.test.abc', wrapper: join(home, 'my bin', 'channels'), store, home, path: '/n/bin:/usr/bin', shell: '/bin/bash', platform: 'linux', run: sd.run });
+  assert.equal(r.plist, unitPath(home, 'dev.herdr-channels.test.abc.timer'));
+  assert.equal(r.plist, join(home, '.config', 'systemd', 'user', 'dev.herdr-channels.test.abc.timer'));
+  assert.match(r.state, /started as dev\.herdr-channels\.test\.abc\.timer, every minute/);
+  const service = readFileSync(unitPath(home, 'dev.herdr-channels.test.abc.service'), 'utf8');
+  for (const s of ['Type=oneshot', 'KillMode=process', `ExecStart="${join(home, 'my bin', 'channels')}" "tick"`, `Environment="HOME=${home}"`, 'Environment="PATH=/n/bin:/usr/bin"', 'Environment="SHELL=/bin/bash"', `StandardOutput=append:${join(store, 'systemd.log')}`]) assert.ok(service.includes(s), s);
+  const timer = readFileSync(r.plist, 'utf8');
+  for (const s of ['OnCalendar=minutely', 'OnActiveSec=1', 'Persistent=true', 'Unit=dev.herdr-channels.test.abc.service', 'WantedBy=timers.target']) assert.ok(timer.includes(s), s);
+  assert.deepEqual(sd.took(), ['daemon-reload', 'enable dev.herdr-channels.test.abc.timer', 'restart dev.herdr-channels.test.abc.timer']);
+  // systemctl that can't be reached is said, not hidden.
+  assert.match(installTimer({ label: 'x', wrapper: 'w', store, home, platform: 'linux', run: () => ({ status: 1, stderr: 'Failed to connect to bus' }) }).state, /couldn't load it: Failed to connect to bus/);
+});
+
+test('Linux: "%" and "$" in a unit file are written so systemd reads them as themselves', async () => {
+  const { tickUnits } = await import('../install.mjs');
+  const { service } = tickUnits({ label: 'x', wrapper: '/a%b/$c/"d"', home: '/h', path: '/p%q', shell: '/bin/sh', log: '/l%/x.log' });
+  assert.ok(service.includes('ExecStart="/a%%b/$$c/\\"d\\"" "tick"'), service);
+  assert.ok(service.includes('Environment="PATH=/p%%q"') && service.includes('append:/l%%/x.log'));
+});
+
+test('Linux: the session host’s unit lets turns finish, and isn’t replaced while a session is at work', async (t) => {
+  const { home } = setup(t);
+  const { installHost, unitPath } = await import('../install.mjs');
+  const sd = fakeSystemd();
+  const store = join(home, 'store');
+  let working = false;
+  const o = { label: 'dev.herdr-channels.tick', node: '/opt/node', store, wrapper: join(home, 'bin', 'channels'), home, path: '/opt:/usr/bin', shell: '/bin/bash', platform: 'linux', run: sd.run, sdk: () => ({ ok: true }), busy: () => working };
+  const unit = 'dev.herdr-channels.host.service';
+  const first = installHost(o);
+  assert.equal(first.plist, unitPath(home, unit));
+  assert.match(first.state, /^running as dev\.herdr-channels\.host$/);
+  const text = readFileSync(first.plist, 'utf8');
+  for (const s of ['ExecStart="/opt/node"', `"--dir" "${store}" "--sidekick" "${o.wrapper}"`, 'Restart=always', 'KillMode=mixed', 'TimeoutStopSec=infinity', 'StartLimitIntervalSec=0', 'Environment="PATH=/opt:/usr/bin"', 'Environment="SHELL=/bin/bash"', 'WantedBy=default.target']) assert.ok(text.includes(s), s);
+  // Not waited for: a restart takes as long as the turns under way.
+  assert.deepEqual(sd.took(), [`is-active ${unit}`, 'daemon-reload', `enable ${unit}`, `restart --no-block ${unit}`]);
+  installHost(o);
+  assert.deepEqual(sd.took(), [`is-active ${unit}`, `enable ${unit}`]);
+  working = true;
+  assert.match(installHost({ ...o, path: '/elsewhere' }).state, /left running/);
+  assert.deepEqual(sd.took(), [`is-active ${unit}`]);
+  assert.equal(readFileSync(first.plist, 'utf8'), text, 'the unit is left as it was, so the next install sees the change');
+  working = false;
+  installHost({ ...o, path: '/elsewhere' });
+  assert.deepEqual(sd.took(), [`is-active ${unit}`, 'daemon-reload', `enable ${unit}`, `restart --no-block ${unit}`]);
+  // A computer that only runs another's tasks (`channels worker install`): no sidekick.
+  const worker = installHost({ ...o, label: 'dev.herdr-channels.worker', name: 'dev.herdr-channels.worker', wrapper: null });
+  assert.equal(worker.plist, unitPath(home, 'dev.herdr-channels.worker.service'));
+  assert.match(readFileSync(worker.plist, 'utf8'), new RegExp(`"--dir" "${store}"\\n`));
+});
+
+test('Linux: the web app’s unit keeps what its updates started alive, and takes new options with a restart', async (t) => {
+  const { home } = setup(t);
+  const { installWeb, unitPath, stampOf } = await import('../install.mjs');
+  const sd = fakeSystemd();
+  const store = join(home, 'store');
+  const unit = 'dev.herdr-channels.web.service';
+  const o = { label: 'dev.herdr-channels.tick', script: '/clone/bin/channels.mjs', wrapper: join(home, 'channels'), store, home, path: '/usr/bin', shell: '/bin/bash', platform: 'linux', run: sd.run, wait: () => {}, servers: () => [] };
+  const first = installWeb(o);
+  assert.equal(first.plist, unitPath(home, unit));
+  assert.match(first.state, /^http:\/\/localhost:4780, kept running as dev\.herdr-channels\.web from now on/);
+  const text = readFileSync(first.plist, 'utf8');
+  for (const s of [`ExecStart="${o.wrapper}" "web"\n`, 'Environment="CHANNELS_WEB_SERVICE=1"', `Environment="CHANNELS_WEB_UNIT=${unit}"`, 'Restart=always', 'KillMode=process', 'WantedBy=default.target']) assert.ok(text.includes(s), s);
+  assert.deepEqual(sd.took(), [`is-active ${unit}`, 'daemon-reload', `enable ${unit}`, `restart ${unit}`]);
+  installWeb(o);
+  assert.deepEqual(sd.took(), [`is-active ${unit}`, `enable ${unit}`], 'left running');
+  // A new address, and settings of the command's own: a restart, even with the service's own server running.
+  const changed = installWeb({ ...o, port: 4790, listen: '127.0.0.2', origin: 'https://box.example:4790', stamp: stampOf(null, 'box'), servers: () => [{ pid: 9, store, args: [], service: true }] });
+  assert.match(changed.state, /^http:\/\/127\.0\.0\.2:4790 and https:\/\/box\.example:4790, kept running/);
+  const now = readFileSync(changed.plist, 'utf8');
+  assert.ok(now.includes('"web" "--port" "4790" "--listen" "127.0.0.2" "--origin" "https://box.example:4790"'), now);
+  assert.match(now, /settings [0-9a-f]{12}/);
+  assert.deepEqual(sd.took(), [`is-active ${unit}`, 'daemon-reload', `enable ${unit}`, `restart ${unit}`]);
+  // One someone started with options of their own is theirs.
+  sd.active.clear();
+  assert.match(installWeb({ ...o, servers: () => [{ pid: 9, store, args: ['--port', '4999'], service: false }] }).state, /options of your own/);
+});
+
+test('Linux: install writes the units and no Herdr mod unless --herdr; your own options are recorded and kept; --uninstall takes the units away', async (t) => {
+  const { home, appHome } = setup(t);
+  const { install, installedOwn, uninstall, parse, unitPath } = await import('../install.mjs');
+  const sd = fakeSystemd();
+  const adapter = join(home, 'adapter.mjs');
+  writeFileSync(adapter, 'export default () => ({});\n');
+  const env = { PATH: '/usr/bin:/bin', HOME: home, SHELL: '/bin/bash', CHANNELS_CLAUDE: '/usr/bin/false' };
+  const deps = { home, env, platform: 'linux', run: sd.run, sdk: () => ({ ok: true }), linger: () => false, log: () => {} };
+  const go = (...args) => install(parse(['--no-codex', ...args], { HERDR_APP_HOME: '' }, home), deps);
+  const store = join(home, '.local', 'state', 'herdr-channels');
+  const bin = join(home, '.local', 'bin');
+  const recorded = () => JSON.parse(readFileSync(join(store, 'install.json'), 'utf8')).args;
+  const units = () => readdirSync(join(home, '.config', 'systemd', 'user')).sort();
+
+  const r = go('--adapter', adapter, '--machine', 'box', '--web-listen', '127.0.0.2', '--web-origin', 'https://box.example:4780/');
+  assert.deepEqual(units(), ['dev.herdr-channels.host.service', 'dev.herdr-channels.tick.service', 'dev.herdr-channels.tick.timer', 'dev.herdr-channels.web.service']);
+  assert.deepEqual([r.modDir, r.layoutFile, r.selected, r.noLinger], [null, null, null, true]);
+  assert.deepEqual(readdirSync(join(appHome, 'mods')), []);
+  const wrapper = readFileSync(join(bin, 'channels'), 'utf8');
+  assert.match(wrapper, /^export CHANNELS_MACHINE="\$\{CHANNELS_MACHINE:-box\}"$/m);
+  assert.ok(wrapper.includes(`export CHANNELS_ADAPTER="\${CHANNELS_ADAPTER:-${adapter}}"`));
+  const own = { adapter, machine: 'box', webListen: '127.0.0.2', webOrigin: 'https://box.example:4780' };
+  assert.deepEqual(installedOwn(bin), own);
+  const args = recorded();
+  assert.deepEqual(args.slice(-8), ['--adapter', adapter, '--machine', 'box', '--web-listen', '127.0.0.2', '--web-origin', 'https://box.example:4780']);
+  const web = () => readFileSync(unitPath(home, 'dev.herdr-channels.web.service'), 'utf8');
+  assert.ok(web().includes('"--listen" "127.0.0.2" "--origin" "https://box.example:4780"'));
+  const host = readFileSync(unitPath(home, 'dev.herdr-channels.host.service'), 'utf8');
+  assert.ok(host.includes(`"--sidekick" "${join(bin, 'channels')}"`) && host.includes(join(home, '.local', 'bin')) && host.includes(dirname(process.execPath)));
+
+  // An install that names none keeps what the command had; so does `channels update`, which names what was recorded.
+  const before = web();
+  go();
+  assert.deepEqual(installedOwn(bin), own);
+  assert.deepEqual(recorded(), args);
+  assert.equal(web(), before);
+  // An empty value clears one.
+  go('--machine', '');
+  assert.deepEqual(installedOwn(bin), { ...own, machine: null });
+  assert.ok(!recorded().includes('--machine'));
+  assert.notEqual(web(), before, 'the web app starts again on the change');
+  assert.throws(() => go('--web-origin', ''), /--web-listen goes with --web-origin/);
+  assert.throws(() => go('--adapter', join(home, 'none.mjs')), /isn't there/);
+
+  // --herdr asks for the mod.
+  assert.ok(go('--herdr').modDir);
+  assert.deepEqual(readdirSync(join(appHome, 'mods')), ['channels']);
+  assert.ok(recorded().includes('--herdr'));
+
+  writeFileSync(unitPath(home, 'someone-else.service'), 'theirs');
+  sd.took();
+  const o = parse([], { HERDR_APP_HOME: '' }, home);
+  const gone = uninstall(o, { home, platform: 'linux', run: sd.run, log: () => {} });
+  assert.deepEqual(units(), ['someone-else.service']);
+  assert.ok(gone.includes(unitPath(home, 'dev.herdr-channels.tick.timer')));
+  assert.deepEqual(sd.took(), ['disable dev.herdr-channels.tick.timer', 'stop dev.herdr-channels.tick.timer', 'disable dev.herdr-channels.web.service', 'stop dev.herdr-channels.web.service', 'disable dev.herdr-channels.host.service', 'stop --no-block dev.herdr-channels.host.service', 'stop dev.herdr-channels.tick.service', 'daemon-reload']);
+  // With no units there, systemctl isn't called at all.
+  uninstall(o, { home, platform: 'linux', run: sd.run, log: () => {} });
+  assert.deepEqual(sd.took(), []);
+});
+
+test('Linux: --no-host, --no-timer, --no-web and --dry-run write no unit for what they leave out, and no Herdr mod', async (t) => {
+  const { home, appHome } = setup(t);
+  const { install, parse } = await import('../install.mjs');
+  const sd = fakeSystemd();
+  const deps = { home, env: { PATH: '/usr/bin:/bin', CHANNELS_CLAUDE: '/usr/bin/false' }, platform: 'linux', run: sd.run, sdk: () => ({ ok: true }), linger: () => true, log: () => {} };
+  const go = (...args) => install(parse(['--no-codex', ...args], { HERDR_APP_HOME: '' }, home), deps);
+  const dir = join(home, '.config', 'systemd', 'user');
+  assert.equal(go('--dry-run').modDir, null);
+  assert.equal(existsSync(dir), false);
+  assert.equal(existsSync(join(home, '.local', 'bin', 'channels')), false);
+  go('--no-timer');
+  assert.equal(existsSync(dir), false);
+  assert.deepEqual(sd.took(), []);
+  go('--no-host');
+  assert.deepEqual(readdirSync(dir).sort(), ['dev.herdr-channels.tick.service', 'dev.herdr-channels.tick.timer']);
+  go('--no-web');
+  assert.ok(!readdirSync(dir).includes('dev.herdr-channels.web.service'));
+  assert.deepEqual(readdirSync(join(appHome, 'mods')), []);
+});
+
+test('--adapter, --machine, --web-listen and --web-origin are checked', async () => {
+  const { parse } = await import('../install.mjs');
+  const p = (...a) => parse(a, {}, '/h');
+  assert.equal(p('--adapter', '~/a.mjs').adapter, '/h/a.mjs');
+  assert.throws(() => p('--adapter', 'a.mjs'), /absolute path/);
+  assert.throws(() => p('--adapter', '/a.js'), /absolute path/);
+  assert.throws(() => p('--machine', 'Not A Name'), /--machine/);
+  assert.throws(() => p('--web-listen', '0.0.0.0'), /--web-listen/);
+  assert.throws(() => p('--web-origin', 'https://x.example/path'), /--web-origin/);
+  assert.throws(() => p('--on', 's', '--command', 'x', '--local', 'l', '--projects', '/p', '--machine', 'm'), /not for --on/);
+});
+
+test('on Linux the running web apps are read from /proc', async (t) => {
+  const { webServers } = await import('../install.mjs');
+  const proc = mkdtempSync(join(tmpdir(), 'proc-'));
+  t.after(() => rmSync(proc, { recursive: true, force: true }));
+  const add = (pid, ppid, argv, env) => {
+    mkdirSync(join(proc, `${pid}`));
+    writeFileSync(join(proc, `${pid}`, 'stat'), `${pid} (node (x)) S ${ppid} 1 1\n`);
+    writeFileSync(join(proc, `${pid}`, 'cmdline'), `${argv.join('\0')}\0`);
+    writeFileSync(join(proc, `${pid}`, 'environ'), `${env.join('\0')}\0`);
+  };
+  add(101, 1, ['/n/node', '/c/bin/channels.mjs', 'web', '--port', '4790'], ['CHANNELS_DIR=/a store', 'CHANNELS_WEB_SERVICE=1']);
+  add(102, 1, ['/n/node', '/c/bin/channels.mjs', 'tick'], ['CHANNELS_DIR=/a store']);
+  mkdirSync(join(proc, '103')); // gone, or another person's: left out
+  mkdirSync(join(proc, 'self'));
+  assert.deepEqual(webServers({ script: '/c/bin/channels.mjs', platform: 'linux', proc }), [{ pid: 101, ppid: 1, args: ['--port', '4790'], store: '/a store', service: true }]);
+});
+
+test('channels web --stop stops a server systemd keeps running through systemd, not by killing it', (t) => {
+  const { home, env, install } = setup(t);
+  install();
+  const store = join(home, '.local', 'state', 'herdr-channels');
+  const fake = join(home, 'fake');
+  mkdirSync(fake);
+  writeFileSync(join(fake, 'systemctl'), `#!/bin/sh\necho "$@" >> "${join(fake, 'calls')}"\n`, { mode: 0o755 });
+  // This test's own process stands for the server: it must not be signalled.
+  writeFileSync(join(store, `web-keeper-${process.pid}.json`), JSON.stringify({ pid: process.pid, port: 4780, unit: 'dev.herdr-channels.web.service' }));
+  const r = spawnSync(process.execPath, [join(repo, 'bin', 'channels.mjs'), 'web', '--stop'], { encoding: 'utf8', env: { ...env, CHANNELS_DIR: store, PATH: `${fake}:/usr/bin:/bin` } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Stopped Channels in the browser\. systemctl --user start dev\.herdr-channels\.web\.service starts it again\./);
+  assert.equal(readFileSync(join(fake, 'calls'), 'utf8').trim(), '--user stop dev.herdr-channels.web.service');
+});
+
+test('`channels worker install` takes the --label it names', async () => {
+  const { parseArgs } = await import('../bin/channels.mjs');
+  assert.deepEqual(parseArgs(['install', '--label', 'dev.herdr-channels.test.worker']), { opts: { label: 'dev.herdr-channels.test.worker' }, pos: ['install'] });
 });

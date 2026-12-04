@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Installs herdr-channels on this Mac, from this clone:
-//   node install.mjs [--app-home <dir>] [--bin <dir>] [--store <dir>] [--projects <dir>] [--by <who>] [--label <label>] [--remote-control | --no-remote-control] [--cloud | --no-cloud] [--codex | --no-codex] [--no-timer] [--no-switch] [--dry-run]
+// Installs herdr-channels on this computer (macOS, or Linux with systemd), from this clone:
+//   node install.mjs [--app-home <dir>] [--bin <dir>] [--store <dir>] [--projects <dir>] [--by <who>] [--label <label>] [--remote-control | --no-remote-control] [--cloud | --no-cloud] [--codex | --no-codex] [--adapter <path.mjs>] [--machine <name>] [--web-listen <127.x.y.z>] [--web-origin <url>] [--herdr] [--no-timer] [--no-host] [--no-web] [--web-port <n>] [--no-switch] [--dry-run]
 //   node install.mjs --on <machine> --command <command> --local <name> --projects <dir> [--by <who>] [--name <name>] [--app-home <dir>] [--no-switch] [--dry-run]
 //   node install.mjs --uninstall [--app-home <dir>] [--bin <dir>] [--label <label>]
 //
@@ -23,10 +23,16 @@
 // 4. Selects the layout: through the running herdr window, or, when none runs, for its next start.
 // 5. Adds the routines timer: a launchd user agent (~/Library/LaunchAgents/<label>.plist, label
 //    dev.herdr-channels.tick unless --label says otherwise) that runs `channels tick` every minute and once when the
-//    Mac wakes. --no-timer leaves it out; it is macOS only.
+//    Mac wakes. --no-timer leaves it out.
+//    On Linux, steps 5 and 5b write systemd user units instead (in ~/.config/systemd/user: <label>.service and .timer,
+//    and <label, without .tick>.host.service and .web.service), enable and start them, and the Herdr mod is installed
+//    only with --herdr. Those units run while the person is logged in, or always after `loginctl enable-linger`.
 // 5b. Adds the session host (bin/host/): a launchd agent of its own (<label, without .tick>.host) that runs chats with
 //    no terminal, and the Agent SDK it needs (`npm ci` in this clone). --no-host (or --no-timer) leaves it out.
 //    With it, a third agent keeps the web app running from login on (--no-web leaves that out; --web-port moves it).
+// 5c. Settings of the person's own, each kept by an install that doesn't name it (an empty value clears it):
+//    --adapter and --machine go into the command (CHANNELS_ADAPTER, CHANNELS_MACHINE); --web-listen and --web-origin
+//    to the web app's service (`channels web --listen --origin`), and are noted in the command for the next install.
 // 6. Remote Control (off unless asked for): with --remote-control the command gets CHANNELS_REMOTE_CONTROL=1, and
 //    the chats and tasks `channels` starts also show at claude.ai/code. --no-remote-control turns it off again; an
 //    install with neither keeps what the command had, and a first install in a terminal asks. Claude Code's own
@@ -50,10 +56,10 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, closeSync, constants, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { homedir, userInfo } from 'node:os';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cloneVersion, writeInstall } from './bin/release.mjs';
+import { cloneVersion, computerName, HERE_NAME, writeInstall } from './bin/release.mjs';
 import { FEED, FEED_ID, feedApproved, feedInstalled, policyDir } from './bin/feed.mjs';
 
 const REPO = dirname(fileURLToPath(import.meta.url));
@@ -62,12 +68,12 @@ const MOD_MARK = '.herdr-channels.json';
 // What herdr writes into a mod folder itself: never copied, and left alone in an installed copy.
 const GENERATED = new Set(['gpui-kit.d.ts', 'jsconfig.json', MOD_MARK, 'config.js']);
 
-const usage = 'usage: node install.mjs [--app-home <dir>] [--bin <dir>] [--chat-mod <dir>] [--store <dir>] [--projects <dir>] [--by <who>] [--name <name>] [--label <label>] [--remote-control | --no-remote-control] [--cloud | --no-cloud] [--codex | --no-codex] [--no-timer] [--no-host] [--no-web] [--web-port <n>] [--no-switch] [--dry-run]\n       node install.mjs --on <machine> --command <command> --local <name> --projects <dir> [--by <who>] [--name <name>] [--app-home <dir>] [--no-switch] [--dry-run]\n       node install.mjs --uninstall [--app-home <dir>] [--bin <dir>] [--chat-mod <dir>] [--label <label>]';
+const usage = 'usage: node install.mjs [--app-home <dir>] [--bin <dir>] [--chat-mod <dir>] [--store <dir>] [--projects <dir>] [--by <who>] [--name <name>] [--label <label>] [--remote-control | --no-remote-control] [--cloud | --no-cloud] [--codex | --no-codex] [--adapter <path.mjs>] [--machine <name>] [--herdr] [--no-timer] [--no-host] [--no-web] [--web-port <n>] [--web-listen <127.x.y.z>] [--web-origin <url>] [--no-switch] [--dry-run]\n       node install.mjs --on <machine> --command <command> --local <name> --projects <dir> [--by <who>] [--name <name>] [--app-home <dir>] [--no-switch] [--dry-run]\n       node install.mjs --uninstall [--app-home <dir>] [--bin <dir>] [--chat-mod <dir>] [--label <label>]';
 export const LABEL = 'dev.herdr-channels.tick';
 
 export function parse(argv, env = process.env, home = homedir()) {
-  const o = { appHome: env.HERDR_APP_HOME || join(home, '.config', 'herdr-app'), bin: join(home, '.local', 'bin'), chatMod: join(home, '.local', 'share', 'herdr-channels', 'chat-mod'), store: join(home, '.local', 'state', 'herdr-channels'), projects: join(home, 'projects'), by: 'user', switch: true, dryRun: false, timer: true, host: true, web: true, herdr: false, webPort: null, uninstall: false, label: LABEL, remote: null, cloud: null, codex: null, on: null, command: null, local: null, name: null };
-  const valued = { '--app-home': 'appHome', '--bin': 'bin', '--chat-mod': 'chatMod', '--store': 'store', '--projects': 'projects', '--by': 'by', '--label': 'label', '--on': 'on', '--command': 'command', '--local': 'local', '--name': 'name' };
+  const o = { appHome: env.HERDR_APP_HOME || join(home, '.config', 'herdr-app'), bin: join(home, '.local', 'bin'), chatMod: join(home, '.local', 'share', 'herdr-channels', 'chat-mod'), store: join(home, '.local', 'state', 'herdr-channels'), projects: join(home, 'projects'), by: 'user', switch: true, dryRun: false, timer: true, host: true, web: true, herdr: false, webPort: null, uninstall: false, label: LABEL, remote: null, cloud: null, codex: null, on: null, command: null, local: null, name: null, adapter: null, machine: null, webListen: null, webOrigin: null };
+  const valued = { '--app-home': 'appHome', '--bin': 'bin', '--chat-mod': 'chatMod', '--store': 'store', '--projects': 'projects', '--by': 'by', '--label': 'label', '--on': 'on', '--command': 'command', '--local': 'local', '--name': 'name', '--adapter': 'adapter', '--machine': 'machine', '--web-listen': 'webListen', '--web-origin': 'webOrigin' };
   const given = new Set();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -107,6 +113,20 @@ export function parse(argv, env = process.env, home = homedir()) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(`${o.local ?? ''}`)) throw new Error('--on needs --local: what that store calls this computer (its tasks here are filed as <local>/<session>).');
     if (!given.has('--projects') || !o.projects.startsWith('/')) throw new Error('--on needs --projects: the absolute folder on that machine where a chat and a fresh session start.');
   } else if (o.command != null || o.local != null) throw new Error('--command and --local are for a store on another machine: give --on too.');
+  // An empty value clears what the command had.
+  if (o.on != null && [o.adapter, o.machine, o.webListen, o.webOrigin].some((v) => v != null)) throw new Error('--adapter, --machine, --web-listen and --web-origin are for the store on this computer, not for --on.');
+  if (o.adapter) {
+    if (!(isAbsolute(o.adapter) || o.adapter.startsWith('~/')) || !o.adapter.endsWith('.mjs') || o.adapter.includes('}')) throw new Error('--adapter is the absolute path of an .mjs module.');
+    o.adapter = expand(o.adapter);
+  }
+  if (o.machine && !/^[a-z0-9][a-z0-9.-]{0,62}$/.test(o.machine)) throw new Error('--machine is this computer\'s name in the store: small letters, digits, dots and dashes.');
+  if (o.webListen && !/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(o.webListen)) throw new Error('--web-listen is an address of this computer\'s own, like 127.0.0.2.');
+  if (o.webOrigin) {
+    let u = null;
+    try { u = new URL(o.webOrigin); } catch { /* below */ }
+    if (!u || !/^https?:$/.test(u.protocol) || u.pathname !== '/' || u.search || u.username) throw new Error(`--web-origin is the address the app is reached at, like https://server.example.ts.net:4780 (got "${o.webOrigin}").`);
+    o.webOrigin = u.origin;
+  }
   if (o.name != null && !/^[a-z][a-z0-9_-]{0,31}$/.test(o.name)) throw new Error('--name is one short lowercase word, e.g. channels-hc.');
   if (!/^[a-z][a-z0-9_-]{0,31}$/.test(o.by)) throw new Error('--by is one short lowercase word, such as your first name.');
   if (!/^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$/.test(o.label)) throw new Error('--label is a launchd label: letters, digits, dots and dashes, e.g. dev.herdr-channels.tick.');
@@ -148,18 +168,29 @@ export function installedCodex(bin) {
   } catch { return null; }
 }
 
+// The settings of the person's own the installed command has: --adapter and --machine as it exports them, and the web
+// app's --web-listen and --web-origin as it notes them.
+export function installedOwn(bin) {
+  let text = '';
+  try { text = readFileSync(join(bin, 'channels'), 'utf8'); } catch { /* none yet */ }
+  if (!text.includes(MARK)) text = '';
+  const exported = (name) => new RegExp(`^export ${name}="\\$\\{${name}:-(.*)\\}"$`, 'm').exec(text)?.[1].replace(/\\(["\\$`])/g, '$1') ?? null;
+  const noted = (name) => new RegExp(`^# ${name}: (\\S+)$`, 'm').exec(text)?.[1] ?? null;
+  return { adapter: exported('CHANNELS_ADAPTER'), machine: exported('CHANNELS_MACHINE'), webListen: noted('web-listen'), webOrigin: noted('web-origin') };
+}
+
 export const REMOTE_QUESTION = [
   'Remote Control for channel chats and tasks?',
   "With it on, each channel's chat and every task channels starts also shows at claude.ai/code",
   'and in the Claude app, where you can follow and answer it. Their transcripts (so code and',
-  "command output) go through the claude.ai account this Mac's Claude Code is signed in to. On a",
+  `command output) go through the claude.ai account ${HERE_NAME}'s Claude Code is signed in to. On a`,
   'Team or Enterprise plan, the organization has to allow Remote Control. Check first: README,',
   '"Remote Control".',
 ].join('\n');
 
 const sq = (s) => `'${`${s}`.replace(/'/g, `'\\''`)}'`;
 
-export function wrapperText({ node, script, store, projects, path, remote = false, cloud = false, codex = false }) {
+export function wrapperText({ node, script, store, projects, path, remote = false, cloud = false, codex = false, adapter = null, machine = null, webListen = null, webOrigin = null }) {
   const keep = (name, value) => (value ? [`export ${name}="\${${name}:-${`${value}`.replace(/["\\$`]/g, '\\$&')}}"`] : []);
   return [
     '#!/bin/sh',
@@ -176,6 +207,11 @@ export function wrapperText({ node, script, store, projects, path, remote = fals
     // Codex tasks (channels start --harness codex): install.mjs --codex, --no-codex. Written either way, so an update
     // keeps an install's "off".
     ...keep('CHANNELS_CODEX', codex ? '1' : '0'),
+    // This install's own: --adapter, --machine, and the web app's --web-listen and --web-origin (noted for the next).
+    ...keep('CHANNELS_ADAPTER', adapter),
+    ...keep('CHANNELS_MACHINE', machine),
+    ...(webListen ? [`# web-listen: ${webListen}`] : []),
+    ...(webOrigin ? [`# web-origin: ${webOrigin}`] : []),
     `exec ${sq(node)} ${sq(script)} "$@"`,
     '',
   ].join('\n');
@@ -324,9 +360,99 @@ export const plistPath = (home, label) => join(home, 'Library', 'LaunchAgents', 
 const uid = () => (typeof process.getuid === 'function' ? process.getuid() : 0);
 const launchctl = (args) => spawnSync('launchctl', args, { encoding: 'utf8', timeout: 20_000 });
 
+// ---------- systemd user units (Linux) ----------
+
+// XDG_RUNTIME_DIR is how systemctl finds the person's service manager: a shell that didn't log in may not have it.
+const systemctl = (args) => spawnSync('systemctl', ['--user', ...args], { encoding: 'utf8', timeout: 90_000, env: { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${uid()}` } });
+export const serviceRunner = (platform = process.platform) => (platform === 'linux' ? systemctl : launchctl);
+const SERVICES = ['darwin', 'linux'];
+const said = (r) => `${r.stderr || r.stdout || r.error?.message || ''}`.trim();
+const readOr = (file) => { try { return readFileSync(file, 'utf8'); } catch { return null; } };
+export const unitPath = (home, unit) => join(home, '.config', 'systemd', 'user', unit);
+
+// In a unit file "%" starts a specifier everywhere, and "$" a variable in ExecStart.
+const unitValue = (t) => `${t}`.replace(/%/g, '%%');
+const unitWord = (t) => `"${unitValue(t).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+function unitText({ about, comment, unit = [], exec, env, log, service, install = null }) {
+  return [
+    `# Written by herdr-channels' install.mjs: ${comment}. \`node install.mjs --uninstall\` removes it.`,
+    '[Unit]',
+    `Description=${unitValue(about)}`,
+    ...unit,
+    '',
+    '[Service]',
+    `ExecStart=${exec.map((w) => unitWord(w).replace(/\$/g, () => '$$')).join(' ')}`,
+    ...Object.entries(env).map(([k, v]) => `Environment=${unitWord(`${k}=${v}`)}`),
+    ...service,
+    `StandardOutput=append:${unitValue(log)}`,
+    `StandardError=append:${unitValue(log)}`,
+    ...(install ? ['', '[Install]', `WantedBy=${install}`] : []),
+    '',
+  ].join('\n');
+}
+
+// Makes systemd read what changed, has the unit start with the person's session, and (re)starts it. With `wait` false
+// systemd finishes a stop that takes as long as a turn does on its own. Answers the first call that failed.
+function loadUnit(run, unit, { wait = true } = {}) {
+  for (const args of [['daemon-reload'], ['enable', unit], ['restart', ...(wait ? [] : ['--no-block']), unit]]) {
+    const r = run(args);
+    if (r.status !== 0) return r;
+  }
+  return { status: 0 };
+}
+
+// The routines timer on Linux: a oneshot service that runs `channels tick`, and a timer that starts it at once, every
+// minute, and once after a time the computer was off. KillMode=process: what a tick starts and leaves running (a send
+// waiting its turn, a restart of the chats) outlives it.
+export function tickUnits({ label, wrapper, home, path, shell, log }) {
+  return {
+    service: unitText({ about: 'herdr-channels: the routines that are due', comment: 'runs the channels routines', exec: [wrapper, 'tick'], env: { HOME: home, PATH: path, SHELL: shell }, log, service: ['Type=oneshot', 'KillMode=process'] }),
+    timer: [
+      "# Written by herdr-channels' install.mjs: runs the channels routines every minute. `node install.mjs --uninstall` removes it.",
+      '[Unit]',
+      'Description=herdr-channels: the routines timer',
+      '',
+      '[Timer]',
+      'OnActiveSec=1',
+      'OnCalendar=minutely',
+      'AccuracySec=1',
+      'Persistent=true',
+      `Unit=${label}.service`,
+      '',
+      '[Install]',
+      'WantedBy=timers.target',
+      '',
+    ].join('\n'),
+  };
+}
+
+function installUnitTimer({ label, wrapper, store, home, path, shell, run }) {
+  const service = unitPath(home, `${label}.service`);
+  const timer = unitPath(home, `${label}.timer`);
+  mkdirSync(dirname(timer), { recursive: true });
+  mkdirSync(store, { recursive: true });
+  const text = tickUnits({ label, wrapper, home, path, shell, log: join(store, 'systemd.log') });
+  writeAtomic(service, text.service);
+  writeAtomic(timer, text.timer);
+  const r = loadUnit(run, `${label}.timer`);
+  return { plist: timer, state: r.status === 0 ? `started as ${label}.timer, every minute` : `written, but systemctl --user couldn't load it: ${said(r)}` };
+}
+
+// Whether the person's services run with nobody logged in (null when it can't be told).
+export function lingering(run = spawnSync) {
+  let who;
+  try { who = userInfo().username; } catch { return null; }
+  const r = run('loginctl', ['show-user', who, '--property=Linger'], { encoding: 'utf8', timeout: 10_000 });
+  const m = /^Linger=(yes|no)$/m.exec(`${r?.stdout ?? ''}`);
+  return m ? m[1] === 'yes' : null;
+}
+
 // Writes the agent's plist and (re)loads it. Answers what happened, for the summary.
-export function installTimer({ label, wrapper, store, home, platform = process.platform, run = launchctl }) {
-  if (platform !== 'darwin') return { plist: null, state: 'not added: launchd is macOS only, so routines run only when `channels tick` is run' };
+// `plist` in what these answer is the service's file: a launchd plist, or a systemd unit.
+export function installTimer({ label, wrapper, store, home, path = '/usr/local/bin:/usr/bin:/bin', shell = '/bin/sh', platform = process.platform, run = serviceRunner(platform) }) {
+  if (!SERVICES.includes(platform)) return { plist: null, state: 'not added: it needs launchd or systemd, so routines run only when `channels tick` is run' };
+  if (platform === 'linux') return installUnitTimer({ label, wrapper, store, home, path, shell, run });
   const plist = plistPath(home, label);
   mkdirSync(dirname(plist), { recursive: true });
   mkdirSync(store, { recursive: true });
@@ -344,11 +470,17 @@ export function installTimer({ label, wrapper, store, home, platform = process.p
 export const webLabel = (label) => `${label.replace(/\.tick$/, '')}.web`;
 export const WEB_PORT = 4780;
 
-export function webPlistText({ label, wrapper, home, path, port, log }) {
-  const words = [wrapper, 'web', ...(port === WEB_PORT ? [] : ['--port', `${port}`])].map((w) => `<string>${xml(w)}</string>`).join('');
+// The options the web app's service is started with.
+const webOptions = ({ port, listen, origin }) => [...(port === WEB_PORT ? [] : ['--port', `${port}`]), ...(listen ? ['--listen', listen] : []), ...(origin ? ['--origin', origin] : [])];
+// The command's own settings (--adapter, --machine) as one mark in the web service's file: a server that runs holds
+// the ones it started with, so it is started again when they change.
+export const stampOf = (adapter, machine) => (adapter || machine ? createHash('sha256').update(`${adapter ?? ''}\n${machine ?? ''}`).digest('hex').slice(0, 12) : null);
+
+export function webPlistText({ label, wrapper, home, path, port, log, listen = null, origin = null, stamp = null }) {
+  const words = [wrapper, 'web', ...webOptions({ port, listen, origin })].map((w) => `<string>${xml(w)}</string>`).join('');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Written by herdr-channels' install.mjs: keeps the web app running. \`node install.mjs --uninstall\` removes it. -->
+<!-- Written by herdr-channels' install.mjs: keeps the web app running. \`node install.mjs --uninstall\` removes it. -->${stamp ? `\n<!-- settings ${stamp} -->` : ''}
 <plist version="1.0">
 <dict>
   <key>Label</key><string>${xml(label)}</string>
@@ -367,41 +499,62 @@ export function webPlistText({ label, wrapper, home, path, port, log }) {
 `;
 }
 
+export function webUnitText({ label, wrapper, home, path, shell, port, log, listen = null, origin = null, stamp = null }) {
+  return unitText({
+    about: 'herdr-channels: the web app',
+    comment: `keeps the web app running${stamp ? ` (settings ${stamp})` : ''}`,
+    unit: ['StartLimitIntervalSec=0'],
+    exec: [wrapper, 'web', ...webOptions({ port, listen, origin })],
+    env: { HOME: home, PATH: path, SHELL: shell, CHANNELS_WEB_SERVICE: '1', CHANNELS_WEB_UNIT: `${label}.service` },
+    log,
+    // KillMode=process: an update the app started restarts this very service, and has to outlive that.
+    service: ['Restart=always', 'RestartSec=10', 'KillMode=process'],
+    install: 'default.target',
+  });
+}
+
 // Writes the web app's agent and loads it. One loaded as it should be is left alone (the app restarts its own server
 // on new code). A `channels web` you started by hand makes way for it; one started with options of your own (another
 // port or address) is yours, and nothing is added beside it.
-export function installWeb({ label, script, wrapper, store, home, path, port = WEB_PORT, platform = process.platform, run = launchctl, servers = webServers, stop = (w) => spawnSync(w, ['web', '--stop'], { timeout: 20_000 }), kill = (pid) => process.kill(pid, 'SIGTERM'), wait = pause }) {
-  if (platform !== 'darwin') return { plist: null, port, state: 'not added: launchd is macOS only. Start it with `channels web`' };
+export function installWeb({ label, script, wrapper, store, home, path, shell = '/bin/sh', port = WEB_PORT, listen = null, origin = null, stamp = null, platform = process.platform, run = serviceRunner(platform), servers = webServers, stop = (w) => spawnSync(w, ['web', '--stop'], { timeout: 20_000 }), kill = (pid) => process.kill(pid, 'SIGTERM'), wait = pause }) {
+  if (!SERVICES.includes(platform)) return { plist: null, port, state: 'not added: it needs launchd or systemd. Start it with `channels web`' };
+  const linux = platform === 'linux';
   const name = webLabel(label);
-  const plist = plistPath(home, name);
-  const text = webPlistText({ label: name, wrapper, home, path, port, log: join(store, 'web.log') });
-  let was = null;
-  try { was = readFileSync(plist, 'utf8'); } catch { /* none yet */ }
+  const unit = `${name}.service`;
+  const plist = linux ? unitPath(home, unit) : plistPath(home, name);
+  const text = (linux ? webUnitText : webPlistText)({ label: name, wrapper, home, path, shell, port, listen, origin, stamp, log: join(store, 'web.log') });
+  const was = readOr(plist);
   const target = `gui/${uid()}/${name}`;
-  const loaded = run(['print', target]).status === 0;
-  const url = `http://localhost:${port}`;
+  const loaded = run(linux ? ['is-active', unit] : ['print', target]).status === 0;
+  const url = [`http://${listen && listen !== '127.0.0.1' ? listen : 'localhost'}:${port}`, ...(origin ? [origin] : [])].join(' and ');
   if (loaded && was === text) {
     // Stopped by hand since it was loaded: an install starts it again.
-    run(['kickstart', target]);
+    run(linux ? ['enable', unit] : ['kickstart', target]);
     return { plist, port, state: `${url}, kept running as ${name}` };
   }
   let running = [];
-  try { running = servers({ script }).filter((s) => s.store === store && s.pid !== process.pid && !s.args.includes('--stop')); } catch { /* none seen */ }
-  const own = running.find((s) => s.args.some((a, i) => a.startsWith('--') && a !== '--open' && !(a === '--port' && Number(s.args[i + 1]) === port)));
+  // The service's own processes are replaced with it.
+  try { running = servers({ script }).filter((s) => s.store === store && s.pid !== process.pid && !s.args.includes('--stop') && !(loaded && s.service)); } catch { /* none seen */ }
+  const ours = { '--port': `${port}`, '--listen': listen, '--origin': origin };
+  const own = running.find((s) => s.args.some((a, i) => a.startsWith('--') && a !== '--open' && ours[a] !== s.args[i + 1]));
   if (own) return { plist: null, port, state: `not added: \`channels web ${own.args.join(' ')}\` is running with options of your own` };
   mkdirSync(dirname(plist), { recursive: true });
   mkdirSync(store, { recursive: true });
   writeAtomic(plist, text);
-  if (loaded) run(['bootout', target]);
+  if (loaded) { if (!linux) run(['bootout', target]); }
   else if (running.length) {
     stop(wrapper);
     // A server whose command was killed under it has nothing for --stop to reach.
     for (const s of running) { try { kill(s.pid); } catch { /* gone */ } }
     wait(1000);
   }
-  let r = run(['bootstrap', `gui/${uid()}`, plist]);
-  for (let i = 0; i < 20 && r.status !== 0 && loaded; i++) { wait(500); r = run(['bootstrap', `gui/${uid()}`, plist]); }
-  return { plist, port, state: r.status === 0 ? `${url}, kept running as ${name} from now on (it starts at login)` : `written, but launchctl couldn't load it: ${`${r.stderr || r.stdout || ''}`.trim()}` };
+  let r;
+  if (linux) r = loadUnit(run, unit);
+  else {
+    r = run(['bootstrap', `gui/${uid()}`, plist]);
+    for (let i = 0; i < 20 && r.status !== 0 && loaded; i++) { wait(500); r = run(['bootstrap', `gui/${uid()}`, plist]); }
+  }
+  return { plist, port, state: r.status === 0 ? `${url}, kept running as ${name} from now on (it starts at login)` : `written, but ${linux ? 'systemctl --user' : 'launchctl'} couldn't load it: ${said(r)}` };
 }
 
 // ---------- the session host ----------
@@ -413,7 +566,7 @@ export function installWeb({ label, script, wrapper, store, home, path, port = W
 export const hostLabel = (label) => `${label.replace(/\.tick$/, '')}.host`;
 
 export function hostPlistText({ label, node, main, store, wrapper, home, path, log }) {
-  const words = [node, main, '--dir', store, '--sidekick', wrapper].map((w) => `<string>${xml(w)}</string>`).join('');
+  const words = [node, main, '--dir', store, ...(wrapper ? ['--sidekick', wrapper] : [])].map((w) => `<string>${xml(w)}</string>`).join('');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Written by herdr-channels' install.mjs: the session host, which runs chats with no terminal. \`node install.mjs --uninstall\` removes it. -->
@@ -454,29 +607,52 @@ export function installSdk({ node, repo = REPO, path = process.env.PATH, run = s
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+// On Linux, KillMode=mixed and no stop timeout: a stop asks the host alone, which ends once its turns have.
+export function hostUnitText({ node, main, store, wrapper, home, path, shell, log }) {
+  return unitText({
+    about: 'herdr-channels: the session host',
+    comment: 'the session host, which runs chats with no terminal',
+    unit: ['StartLimitIntervalSec=0'],
+    exec: [node, main, '--dir', store, ...(wrapper ? ['--sidekick', wrapper] : [])],
+    env: { HOME: home, PATH: path, SHELL: shell },
+    log,
+    service: ['Restart=always', 'RestartSec=5', 'KillMode=mixed', 'TimeoutStopSec=infinity'],
+    install: 'default.target',
+  });
+}
+
 // Writes the host's agent and loads it. One that is loaded as it should be is left running; one whose agent has to
 // change is replaced only while nothing in it is at work.
-export function installHost({ label, node, store, wrapper, home, path, platform = process.platform, run = launchctl, sdk = installSdk, busy = hostBusy, wait = pause }) {
-  if (platform !== 'darwin') return { plist: null, state: 'not added: launchd is macOS only. Chats run in terminals here' };
+export function installHost({ label, name: given = null, node, store, wrapper, home, path, shell = '/bin/sh', platform = process.platform, run = serviceRunner(platform), sdk = installSdk, busy = hostBusy, wait = pause }) {
+  if (!SERVICES.includes(platform)) return { plist: null, state: 'not added: it needs launchd or systemd. Chats run in terminals here' };
   const got = sdk({ node, path });
   if (!got.ok) return { plist: null, state: `not added (${got.why}), so chats run in terminals. Install again to try once more` };
-  const name = hostLabel(label);
-  const plist = plistPath(home, name);
+  const linux = platform === 'linux';
+  const name = given ?? hostLabel(label);
+  const unit = `${name}.service`;
+  const plist = linux ? unitPath(home, unit) : plistPath(home, name);
   mkdirSync(dirname(plist), { recursive: true });
   mkdirSync(join(store, 'host'), { recursive: true, mode: 0o700 });
-  const text = hostPlistText({ label: name, node, main: join(REPO, 'bin', 'host', 'main.mjs'), store, wrapper, home, path, log: join(store, 'host', 'host.log') });
-  let was = null;
-  try { was = readFileSync(plist, 'utf8'); } catch { /* none yet */ }
+  const text = (linux ? hostUnitText : hostPlistText)({ label: name, node, main: join(REPO, 'bin', 'host', 'main.mjs'), store, wrapper, home, path, shell, log: join(store, 'host', 'host.log') });
+  const was = readOr(plist);
   const target = `gui/${uid()}/${name}`;
-  const loaded = run(['print', target]).status === 0;
-  if (loaded && was === text) return { plist, state: `running as ${name}; it takes up new code once its sessions are idle` };
+  const loaded = run(linux ? ['is-active', unit] : ['print', target]).status === 0;
+  if (loaded && was === text) {
+    if (linux) run(['enable', unit]);
+    return { plist, state: `running as ${name}; it takes up new code once its sessions are idle` };
+  }
   if (loaded && busy(wrapper)) return { plist, state: `left running as ${name}: a session is at work. Install again once it is idle to apply what changed` };
   writeAtomic(plist, text);
-  if (loaded) run(['bootout', target]);
-  let r = run(['bootstrap', `gui/${uid()}`, plist]);
-  // launchd takes a moment to let go of one just booted out.
-  for (let i = 0; i < 20 && r.status !== 0 && loaded; i++) { wait(500); r = run(['bootstrap', `gui/${uid()}`, plist]); }
-  return { plist, state: r.status === 0 ? `running as ${name}` : `written, but launchctl couldn't load it: ${`${r.stderr || r.stdout || ''}`.trim()}` };
+  let r;
+  // Not waited for: a turn that began since the look above is finished first.
+  if (linux) r = loadUnit(run, unit, { wait: false });
+  else {
+    if (loaded) run(['bootout', target]);
+    r = run(['bootstrap', `gui/${uid()}`, plist]);
+    // launchd takes a moment to let go of one just booted out.
+    for (let i = 0; i < 20 && r.status !== 0 && loaded; i++) { wait(500); r = run(['bootstrap', `gui/${uid()}`, plist]); }
+  }
+  return { plist, state: r.status === 0 ? `running as ${name}` : `written, but ${linux ? 'systemctl --user' : 'launchctl'} couldn't load it: ${said(r)}` };
 }
 
 function hostBusy(wrapper) {
@@ -484,8 +660,24 @@ function hostBusy(wrapper) {
   try { return (JSON.parse(r.stdout).sessions ?? []).some((x) => x.state !== 'idle' || x.background?.length || (x.queue?.length && !x.failed)); } catch { return false; }
 }
 
-export function uninstall(o, { home = homedir(), platform = process.platform, run = launchctl, log = console.log } = {}) {
+export function uninstall(o, { home = homedir(), platform = process.platform, run = serviceRunner(platform), log = console.log } = {}) {
   const gone = [];
+  if (platform === 'linux') {
+    // Only units whose files are there and are this install's. The timer first, so nothing more starts.
+    const [web, host] = [`${webLabel(o.label)}.service`, `${hostLabel(o.label)}.service`];
+    for (const unit of [`${o.label}.timer`, web, host, `${o.label}.service`]) {
+      const file = unitPath(home, unit);
+      if (!existsSync(file)) continue;
+      if (!readFileSync(file, 'utf8').includes("herdr-channels' install.mjs")) { log(`${file} isn't from this install; it's left alone.`); continue; }
+      // The tick's service has no [Install]: its timer is what starts it.
+      if (unit !== `${o.label}.service`) run(['disable', unit]);
+      // The host ends once its turns have: not waited for.
+      run(['stop', ...(unit === host ? ['--no-block'] : []), unit]);
+      rmSync(file, { force: true });
+      gone.push(file);
+    }
+    if (gone.length) run(['daemon-reload']);
+  }
   if (platform === 'darwin') {
     for (const label of [webLabel(o.label), hostLabel(o.label), o.label]) {
       run(['bootout', `gui/${uid()}/${label}`]);
@@ -515,7 +707,7 @@ export function uninstall(o, { home = homedir(), platform = process.platform, ru
   return gone;
 }
 
-export function install(o, { home = homedir(), env = process.env, log = console.log, platform = process.platform, run = launchctl } = {}) {
+export function install(o, { home = homedir(), env = process.env, log = console.log, platform = process.platform, run = serviceRunner(platform), sdk = installSdk, linger = lingering } = {}) {
   // The node on PATH when it is this one (Homebrew's /opt/homebrew/bin/node outlives an upgrade; the folder it
   // points into doesn't), else this one.
   const onPath = findProgram('node', { env, home });
@@ -537,6 +729,13 @@ export function install(o, { home = homedir(), env = process.env, log = console.
   const { modDir, layoutFile, layout } = modFiles(o.appHome, name);
   const version = cloneVersion(REPO);
   const config = { mod: name, layout: name, command: wrapper, path, projects: o.projects, by: o.by, version };
+  // The person's own settings: what this install names, else what the command had ("" clears one).
+  const had = installedOwn(o.bin);
+  const own = Object.fromEntries(Object.keys(had).map((k) => [k, (o[k] ?? had[k]) || null]));
+  if (own.webListen && !own.webOrigin) throw new Error('--web-listen goes with --web-origin: the address a forward of your own serves the app at.');
+  if (o.adapter && !existsSync(o.adapter)) throw new Error(`--adapter: ${o.adapter} isn't there.`);
+  // On Linux there is no Herdr mod unless --herdr asks: the web app is how channels is used there.
+  const noMod = platform === 'linux' && !o.herdr;
 
   const was = installedRemote(o.bin);
   const remote = o.remote ?? was ?? false;
@@ -545,35 +744,41 @@ export function install(o, { home = homedir(), env = process.env, log = console.
   const codexWas = installedCodex(o.bin);
   const codexAt = found.codex ?? findProgram('codex', { env, home });
   const codex = o.codex ?? codexWas ?? Boolean(codexAt);
-  if (o.dryRun) return { wrapper, modDir, layoutFile, name, update, config, found, selected: null, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
+  if (o.dryRun) return { wrapper, own, modDir: noMod ? null : modDir, layoutFile: noMod ? null : layoutFile, name, update, config, found, selected: null, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
 
   mkdirSync(o.bin, { recursive: true });
-  const wrapperBody = wrapperText({ node, script, store: o.store, projects: o.projects, path, remote, cloud, codex });
+  const wrapperBody = wrapperText({ node, script, store: o.store, projects: o.projects, path, remote, cloud, codex, ...own });
   writeAtomic(wrapper, wrapperBody);
   spawnSync('chmod', ['755', wrapper]);
   removeChatMod(o.chatMod);
   mkdirSync(o.projects, { recursive: true });
-  const timer = o.timer ? installTimer({ label: o.label, wrapper, store: o.store, home, platform, run }) : { plist: null, state: 'not added (--no-timer)' };
+  // What the services run with: this PATH (the node installed with, ~/.local/bin) and the person's shell.
+  const servicePath = `${path}:/usr/bin:/bin:/usr/sbin:/sbin`;
+  let account = null;
+  try { account = userInfo().shell; } catch { /* no entry */ }
+  const shell = [env.SHELL, account].find((s) => s && !/\/(nologin|false)$/.test(s)) ?? '/bin/sh';
+  const timer = o.timer ? installTimer({ label: o.label, wrapper, store: o.store, home, path: servicePath, shell, platform, run }) : { plist: null, state: 'not added (--no-timer)' };
   // 8. The build, last: a chat restarted from here on finds everything above in place.
   const id = buildId(REPO, wrapperBody);
   mkdirSync(o.store, { recursive: true });
   writeAtomic(join(o.store, 'build.json'), `${JSON.stringify({ id, label: commitLabel(REPO) ?? id, version, at: new Date().toISOString() })}\n`);
-  writeInstall(o.store, { repo: REPO, args: installArgs(o, name), at: new Date().toISOString() });
+  writeInstall(o.store, { repo: REPO, args: installArgs({ ...o, ...own }, name), at: new Date().toISOString() });
   const feed = installFeed({ claude: env.CHANNELS_CLAUDE || found.claude, store: o.store, wrapper, home });
-  const host = o.timer && o.host !== false ? installHost({ label: o.label, node, store: o.store, wrapper, home, path: `${path}:/usr/bin:/bin:/usr/sbin:/sbin`, platform, run }) : { plist: null, state: `not added (${o.timer ? '--no-host' : '--no-timer'}); chats run in terminals` };
+  const host = o.timer && o.host !== false ? installHost({ label: o.label, node, store: o.store, wrapper, home, path: servicePath, shell, platform, run, sdk }) : { plist: null, state: `not added (${o.timer ? '--no-host' : '--no-timer'}); chats run in terminals` };
   // With the session host here the web app is the front end, and Herdr's mod is left out (and one an earlier install
   // added is taken away), unless --herdr asks for it. Without the host, chats run in terminals and the mod shows them.
-  const herdr = o.herdr || !host.plist;
+  const herdr = o.herdr || (!host.plist && !noMod);
   let selected = null;
   let retired = [];
   if (herdr) {
     writeMod({ modDir, layoutFile, layout, name, config });
     selected = o.switch ? selectLayout(o.appHome, name, home) : 'not selected (--no-switch)';
-  } else retired = retireMods(o.appHome, wrapper);
+  } else if (host.plist) retired = retireMods(o.appHome, wrapper);
   const refreshed = refreshChats(wrapper, { store: o.store });
-  const app = host.plist && o.web !== false ? installWeb({ label: o.label, script, wrapper, store: o.store, home, path: `${path}:/usr/bin:/bin:/usr/sbin:/sbin`, port: o.webPort ?? WEB_PORT, platform, run }) : null;
+  const app = host.plist && o.web !== false ? installWeb({ label: o.label, script, wrapper, store: o.store, home, path: servicePath, shell, port: o.webPort ?? WEB_PORT, listen: own.webListen, origin: own.webOrigin, stamp: stampOf(own.adapter, own.machine), platform, run }) : null;
   const web = app?.plist ? [] : restartOldWeb({ script, wrapper, store: o.store });
-  return { wrapper, modDir: herdr ? modDir : null, layoutFile: herdr ? layoutFile : null, retired, name, update, config, found, selected, timer, host, app, feed, refreshed, web, build: id, version, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
+  const noLinger = platform === 'linux' && Boolean(timer.plist || host.plist) && linger() === false;
+  return { wrapper, own, noLinger, modDir: herdr ? modDir : null, layoutFile: herdr ? layoutFile : null, retired, name, update, config, found, selected, timer, host, app, feed, refreshed, web, build: id, version, chatMod: o.chatMod, remote, was: was ?? false, cloud, cloudWas: cloudWas ?? false, codex, codexWas: codexWas ?? false, codexAt };
 }
 
 // 9. The channel feed (bin/feed.mjs): this repo's plugins/ copied into the store with the command's own path, known
@@ -597,13 +802,13 @@ export function installFeed({ claude, store, wrapper, home, run = spawnSync }) {
   c(['plugin', feedInstalled(home) ? 'update' : 'install', FEED_ID]);
   c(['plugin', 'disable', FEED_ID]);
   if (!feedInstalled(home)) return { state: 'not installed (claude plugin install failed)' };
-  return { state: feedApproved() ? 'on for new channel tasks' : `installed, but not approved on this Mac yet, so tasks start without it: an admin adds {"plugin":"${FEED.plugin}","marketplace":"${FEED.marketplace}"} to allowedChannelPlugins, with "channelsEnabled": true, in ${join(policyDir(), 'managed-settings.json')}` };
+  return { state: feedApproved() ? 'on for new channel tasks' : `installed, but not approved on ${HERE_NAME} yet, so tasks start without it: an admin adds {"plugin":"${FEED.plugin}","marketplace":"${FEED.marketplace}"} to allowedChannelPlugins, with "channelsEnabled": true, in ${join(policyDir(), 'managed-settings.json')}` };
 }
 
 // The options an update installs with again: this install's, with the name it got. Remote Control and cloud tasks
 // aren't in it: an install keeps what the command has.
 export function installArgs(o, name) {
-  return ['--app-home', o.appHome, '--bin', o.bin, '--chat-mod', o.chatMod, '--store', o.store, '--projects', o.projects, '--by', o.by, '--name', name, '--label', o.label, ...(o.timer ? [] : ['--no-timer']), ...(o.host === false ? ['--no-host'] : []), ...(o.herdr ? ['--herdr'] : []), ...(o.web === false ? ['--no-web'] : []), ...(o.webPort && o.webPort !== WEB_PORT ? ['--web-port', `${o.webPort}`] : [])];
+  return ['--app-home', o.appHome, '--bin', o.bin, '--chat-mod', o.chatMod, '--store', o.store, '--projects', o.projects, '--by', o.by, '--name', name, '--label', o.label, ...(o.timer ? [] : ['--no-timer']), ...(o.host === false ? ['--no-host'] : []), ...(o.herdr ? ['--herdr'] : []), ...(o.web === false ? ['--no-web'] : []), ...(o.webPort && o.webPort !== WEB_PORT ? ['--web-port', `${o.webPort}`] : []), ...(o.adapter ? ['--adapter', o.adapter] : []), ...(o.machine ? ['--machine', o.machine] : []), ...(o.webListen ? ['--web-listen', o.webListen] : []), ...(o.webOrigin ? ['--web-origin', o.webOrigin] : [])];
 }
 
 // The same for an install for a store on another machine.
@@ -681,22 +886,43 @@ export function refreshChats(wrapper, { store = null, update = Boolean(process.e
 // in bin/web.mjs). One that already does leaves a note of itself in the store (web-keeper-<pid>.json) and is left
 // alone. The page's address doesn't change; the server no longer belongs to the terminal it was started in
 // (`channels web --stop` stops it), and what it prints goes to web.log in the store.
-// This person's processes that run `<script> web …`, each with its options and the store it was started for (the
-// CHANNELS_DIR the command gave it: `ps -E` prints a process's environment after its command).
-export function webServers({ script, ps = () => spawnSync('ps', ['-Exwwo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024 * 1024 }).stdout ?? '' }) {
+// This person's processes that run `<script> web …`, each with its options, the store it was started for (the
+// CHANNELS_DIR the command gave it) and whether the installer's service runs it. On macOS `ps -E` prints a process's
+// environment after its command; Linux's ps has no such option, and /proc says it.
+export function webServers({ script, platform = process.platform, ps = null, proc = '/proc' }) {
+  const found = !ps && platform === 'linux' ? procTable(proc)
+    : psTable(`${ps ? ps() : spawnSync('ps', ['-Exwwo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024 * 1024 }).stdout ?? ''}`);
   const out = [];
-  for (const line of `${ps()}`.split('\n')) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    if (!m) continue;
-    const words = m[3].split(/\s+/);
-    const at = words.indexOf(script);
-    if (at < 0 || words[at + 1] !== 'web') continue;
-    const rest = words.slice(at + 2);
-    const env = rest.findIndex((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
-    const store = rest.slice(env < 0 ? rest.length : env).find((w) => w.startsWith('CHANNELS_DIR='))?.slice('CHANNELS_DIR='.length) ?? null;
-    out.push({ pid: Number(m[1]), ppid: Number(m[2]), args: env < 0 ? rest : rest.slice(0, env), store });
+  for (const p of found) {
+    const at = p.words.indexOf(script);
+    if (at < 0 || p.words[at + 1] !== 'web') continue;
+    const store = p.env.find((w) => w.startsWith('CHANNELS_DIR='))?.slice('CHANNELS_DIR='.length) ?? null;
+    out.push({ pid: p.pid, ppid: p.ppid, args: p.words.slice(at + 2), store, service: p.env.includes('CHANNELS_WEB_SERVICE=1') });
   }
   return out;
+}
+
+function psTable(text) {
+  return text.split('\n').flatMap((line) => {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!m) return [];
+    const words = m[3].split(/\s+/);
+    const at = words.findIndex((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+    return [{ pid: Number(m[1]), ppid: Number(m[2]), words: at < 0 ? words : words.slice(0, at), env: at < 0 ? [] : words.slice(at) }];
+  });
+}
+
+// Another person's processes don't let their environment be read, and are left out.
+function procTable(proc) {
+  const nul = (file) => readFileSync(file, 'utf8').split('\0').filter(Boolean);
+  let pids = [];
+  try { pids = readdirSync(proc).filter((n) => /^\d+$/.test(n)); } catch { return []; }
+  return pids.flatMap((pid) => {
+    try {
+      const stat = readFileSync(join(proc, pid, 'stat'), 'utf8');
+      return [{ pid: Number(pid), ppid: Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]), words: nul(join(proc, pid, 'cmdline')), env: nul(join(proc, pid, 'environ')) }];
+    } catch { return []; }
+  });
 }
 export function restartOldWeb({ script, wrapper, store, servers = webServers, kill = (pid, sig) => process.kill(pid, sig), start = spawn, waitMs = 8000 }) {
   try {
@@ -738,7 +964,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (o.remote == null && installedRemote(o.bin) == null && process.stdin.isTTY && !o.dryRun) {
       const { createInterface } = await import('node:readline/promises');
       const rl = createInterface({ input: process.stdin, output: process.stdout });
-      const a = await rl.question(`${REMOTE_QUESTION}\nTurn it on for this Mac? [y/N] `);
+      const a = await rl.question(`${REMOTE_QUESTION}\nTurn it on for ${computerName()}? [y/N] `);
       rl.close();
       o.remote = /^y(es)?$/i.test(a.trim());
       console.log('');
@@ -767,6 +993,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     for (const dir of r.retired ?? []) console.log(`  herdr    ${dir} was removed: channels are in the web app now (install with --herdr to keep a sidebar in Herdr)`);
     console.log(`  store    ${o.store}`);
     console.log(`  projects ${o.projects}`);
+    if (r.own?.machine) console.log(`  machine  ${r.own.machine}`);
+    if (r.own?.adapter) console.log(`  adapter  ${r.own.adapter}`);
     if (r.selected) console.log(`  The ${r.name} layout is ${r.selected}.`);
     console.log(`  remote   ${r.remote ? 'on: new tasks and chats show at claude.ai/code (--no-remote-control turns it off)' : 'off (--remote-control turns it on; see the README, "Remote Control")'}`);
     console.log(`  cloud    ${r.cloud ? 'on: channels start --cloud runs tasks at claude.ai/code (--no-cloud turns it off)' : 'off (--cloud turns it on; see the README, "Cloud tasks")'}`);
@@ -778,9 +1006,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (r.refreshed) console.log(`  chats    ${r.refreshed.summary ?? `not refreshed: ${r.refreshed.error}. They restart on their own once the sidebar sees it.`}`);
     for (const w of r.web ?? []) console.log(`  web      http://localhost:${w.port} was running an older version and was started again on this one. It updates by itself from now on; channels web --stop stops it.`);
     // With the session host only Claude Code is needed: hc and python3 are Herdr's.
-    const needed = r.host?.plist ? missing.filter((m) => m === 'claude') : missing;
+    const needed = r.host?.plist || (process.platform === 'linux' && !o.herdr) ? missing.filter((m) => m === 'claude') : missing;
     if (needed.length) console.log(`\nNot found: ${needed.map((m) => (m === 'hc' ? 'the herdr app (it brings hc)' : m)).join(', ')}. Install what is missing and run this again.`);
-    if (!`${process.env.PATH}`.split(delimiter).includes(o.bin)) console.log(`\n${o.bin} isn't on your PATH. Add it to use \`channels\` in a terminal; the mod and chats find it without that.`);
+    if (r.noLinger) console.log('\nThese services stop when you log out, and start only once you log in. To keep them running on a server:\n  loginctl enable-linger');
+    if (!`${process.env.PATH}`.split(delimiter).includes(o.bin)) console.log(`\n${o.bin} isn't on your PATH. Add it to use \`channels\` in a terminal; ${r.modDir ? 'the mod' : 'the app'} and chats find it without that.`);
     if (!o.dryRun && o.remote != null && r.remote !== r.was) console.log(`\nRemote Control is now ${r.remote ? 'on' : 'off'} for what channels starts from here. Running chats restart with it, each as soon as it is free. Tasks keep what they started with.`);
     if (!o.dryRun && o.cloud != null && r.cloud !== r.cloudWas) console.log(`\nCloud tasks are now ${r.cloud ? 'on' : 'off'} here. Running chats restart, each as soon as it is free, ${r.cloud ? 'and watch their cloud tasks' : 'and stop watching cloud tasks'} from then.${r.cloud ? ' They read Claude Code\'s stored claude.ai login and call its private API: see the README, "Cloud tasks".' : ''}`);
     if (!o.dryRun && r.codex !== r.codexWas && (o.codex != null || r.codex)) console.log(`\nCodex tasks are ${r.codex ? 'on' : 'off'} here. ${r.codex ? 'Tasks run on Claude Code unless you ask for Codex (channels start --harness codex, the panel\'s + menu, or a channel\'s Tasks run on). Codex must be signed in (codex login).' : 'Codex tasks already filed stay listed with what was last known.'}`);
