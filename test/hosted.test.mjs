@@ -219,6 +219,29 @@ test('a task’s notice is handed to the host once, as a message of its own', as
   assert.deepEqual(channel().notices, []);
 });
 
+test('old, already given and dismissed tasks’ notices a store still holds are dropped, never said', async (t) => {
+  const { dir, deps, channel } = setup(t);
+  const host = fakeHost();
+  await moveChat({ dir, deps, name: 'storefront', client: host });
+  host.calls.length = 0;
+  const now = new Date().toISOString();
+  const old = new Date(Date.now() - 13 * 86_400_000).toISOString();
+  const done = '0f4a3c1e-0000-4000-8000-000000000000';
+  updateStore(dir, (s) => {
+    s.channels[0].tasks.push({ machine: 'studio', session_id: done, job: '0f4a3c1e', name: 'done long ago', dismissed_at: old });
+    s.channels[0].notices = [
+      // As another program leaves them: pushed weeks ago and kept.
+      { id: 'n-old', task: 'studio/aaaa', text: 'old', queued_at: old, pushed_at: old },
+      { id: 'n-given', task: 'studio/bbbb', text: 'given', queued_at: now, delivered: now },
+      { id: 'n-dismissed', task: `studio/${done}`, text: 'dismissed', queued_at: now, pushed_at: null },
+      { id: 'n-new', task: 'studio/cccc', text: 'just ended', queued_at: now, pushed_at: null },
+    ];
+  });
+  await attendChat({ dir, deps, channel: channel(), client: host, seen: new Map(), log: () => {} });
+  assert.deepEqual(host.calls.filter((c) => c[0] === 'send').map((c) => c[2].text), ['[task notice] just ended']);
+  assert.deepEqual(channel().notices, []);
+});
+
 const line = (o) => JSON.stringify(o);
 const user = (text, origin) => line({ type: 'user', uuid: `u${Math.random()}`, timestamp: '2026-01-05T10:00:00.000Z', ...(origin ? { origin: { kind: origin } } : {}), message: { content: text } });
 

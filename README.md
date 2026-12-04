@@ -593,6 +593,9 @@ edits"): it updates them.
 decisions on it. Every decision is also a line in `gate.jsonl` beside the store.
 `docs/notice-gate-design.md` has the design and the research behind it.
 
+A notice is said once and only while it is news: one still waiting after a day, one of a dismissed task,
+and one the chat already has are dropped, whatever program left them in the store.
+
 **A task's finish that the gate lets through** reaches the chat as a one-line notice, the way a subagent's result reaches
 the session that started it:
 

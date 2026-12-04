@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import {
   chatBusy, chatHarnessOf, ensureEverything, chatPrompt, chatRunning, chatSettings, cloudLook, cloudOn, listenTick, LISTEN, LOCAL, probeAttachLater,
   readBuild, readStore, RESTART, runJudge, updateStore, useChatHarness,
+  dueNotices, noticeShown,
 } from './channels.mjs';
 import * as claude from './harness/claude.mjs';
 import { alive, exited, findTranscript, readLive } from './harness/claude.mjs';
@@ -386,9 +387,10 @@ export async function attendChat({ dir, deps, channel: c, client, seen, log, now
   };
   await listenTick({ dir, home: deps.home, deps, channelId: c.id, deliver, look: () => cloudLook({ dir, deps }), judge: ({ prompt }) => runJudge({ deps, prompt }) });
   // Task notices: each is a message of its own, which the host gives the chat once it is idle.
-  const notices = readStore(dir).channels.find((x) => x.id === c.id)?.notices ?? [];
   const done = new Set();
-  for (const n of notices) {
+  for (const n of dueNotices(dir, c.id, now)) {
+    // A terminal chat's server pushed it, and the chat has it: it moved here before that was noted.
+    if (n.pushed_at && noticeShown(deps.home, id, n.id)) { done.add(n.id); continue; }
     try { await client.send(id, { uuid: messageId(`notice ${c.id} ${n.id}`), text: `[task notice] ${n.text}`, from: 'other' }); } catch { break; }
     done.add(n.id);
   }

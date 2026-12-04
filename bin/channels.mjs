@@ -134,8 +134,9 @@ export const LISTEN = { pollMs: 3000, readyMs: 30_000, sendTimeoutMs: 10 * 60_00
 export const REFRESH_WAIT_MS = 45_000;
 // Task notices (a task finished): pushed into the chat by its notices server (`channels notices`), a Claude Code
 // channel. One the chat's transcript doesn't show confirmMs after it was pushed (or queued, when no server took it),
-// while the chat is idle, is typed in instead. chars: how much of the task's last message the one line carries.
-export const NOTICE = { confirmMs: 60_000, chars: 180, promptChars: 600, pollMs: 1000, server: 'tasks' };
+// while the chat is idle, is typed in instead. One still here keepMs after it was queued is old news and is dropped.
+// chars: how much of the task's last message the one line carries.
+export const NOTICE = { confirmMs: 60_000, keepMs: 24 * 3_600_000, chars: 180, promptChars: 600, pollMs: 1000, server: 'tasks' };
 // How long send waits for a stopped task's process to exit before it resumes the session (CHANNELS_STOP_WAIT_MS).
 const stopWaitMs = () => (Number(process.env.CHANNELS_STOP_WAIT_MS) > 0 ? Number(process.env.CHANNELS_STOP_WAIT_MS) : 30_000);
 
@@ -2584,8 +2585,40 @@ function settleJudged(dir, channelId, j, v, by) {
   if (done) gateLog(dir, { channel: done.channel, task: j.task, name: j.name, kind: 'done', do: v.do, why: v.why, by });
 }
 
+// A queued notice that must never reach the chat: the chat was given it already (`delivered`), its task is
+// dismissed, or it was queued so long ago (keepMs) that its turn did not just end. A store another program kept
+// notices in can hold weeks of them.
+function deadNotice(c, n, now) {
+  if (n.delivered) return true;
+  if (c.tasks.some((t) => t.dismissed_at && (taskRef(t) === n.task || `${t.machine}/${t.session_id}` === n.task))) return true;
+  return now - Date.parse(n.queued_at ?? '') > NOTICE.keepMs;
+}
+
+// The channel's notices still to be said, the dead ones taken out of the store. Every way a notice reaches a chat
+// starts here.
+export function dueNotices(dir, channelId, now = Date.now()) {
+  const c = readStore(dir).channels.find((x) => x.id === channelId);
+  const all = c?.notices ?? [];
+  if (!all.some((n) => deadNotice(c, n, now))) return all;
+  return updateStore(dir, (s) => {
+    const ch = s.channels.find((x) => x.id === channelId);
+    if (!ch) return [];
+    ch.notices = (ch.notices ?? []).filter((n) => !deadNotice(ch, n, now));
+    return ch.notices;
+  });
+}
+
+// Whether a Claude Code chat's transcript shows it got a pushed notice.
+export function noticeShown(home, chatId, id) {
+  const file = chatId ? findTranscript(home, chatId) : null;
+  let text = '';
+  try { text = file ? readFileSync(file, 'utf8') : ''; } catch { /* none yet */ }
+  return text.includes(`notice=\\"${id}\\"`) || text.includes(`notice="${id}"`);
+}
+
 // The notices server takes the ones not pushed yet, marking them pushed in the same write.
 export function takeNotices(dir, channelId) {
+  dueNotices(dir, channelId);
   return updateStore(dir, (s) => {
     const c = s.channels.find((x) => x.id === channelId);
     const todo = (c?.notices ?? []).filter((n) => !n.pushed_at);
@@ -2636,15 +2669,12 @@ export function noticeServer({ dir, channelId, input = process.stdin, output = p
 // passed since it was pushed (or queued, when no server took it: an older Claude Code, or channels off for the
 // account), typed in with `deliver` instead. Answers [{ id, how: 'confirmed' | 'typed' }].
 export async function settleNotices({ dir, home, channelId, idle, deliver, now = Date.now() }) {
-  const c = readStore(dir).channels.find((x) => x.id === channelId);
-  const list = c?.notices ?? [];
+  const list = dueNotices(dir, channelId, now);
   if (!list.length) return [];
-  const file = c.chat?.session_id ? findTranscript(home, c.chat.session_id) : null;
-  let text = '';
-  try { text = file ? readFileSync(file, 'utf8') : ''; } catch { /* none yet */ }
+  const chatId = readStore(dir).channels.find((x) => x.id === channelId)?.chat?.session_id;
   const out = [];
   for (const n of list) {
-    if (text.includes(`notice=\\"${n.id}\\"`) || text.includes(`notice="${n.id}"`)) { out.push({ id: n.id, how: 'confirmed' }); continue; }
+    if (noticeShown(home, chatId, n.id)) { out.push({ id: n.id, how: 'confirmed' }); continue; }
     const since = Date.parse(n.pushed_at ?? n.queued_at ?? '') || now;
     if (now - since < NOTICE.confirmMs || !(await idle())) continue;
     if (!(await deliver(`[task notice] ${n.text}`))) break;
@@ -2787,7 +2817,7 @@ export function startListener({ dir, deps, channelId, terminal, codex = null }) 
   };
   // A Codex chat's notices: each one a turn (queued behind one that runs), confirmed by the server's answer.
   const codexNotices = async () => {
-    const list = readStore(dir).channels.find((x) => x.id === channelId)?.notices ?? [];
+    const list = dueNotices(dir, channelId);
     const done = [];
     for (const n of list) {
       if (!(await deliver(`[task notice] ${n.text}`))) break;
