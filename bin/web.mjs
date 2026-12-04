@@ -88,6 +88,8 @@ const oneLine = (s, n = 140) => { const t = `${s ?? ''}`.replace(/\s+/g, ' ').tr
 // What a tool call did, in a few words, for the folded list of work ("Ran sleep 20", "Edited src/cart/badge.ts").
 export function stepOf(name, input = {}) {
   const file = (p) => `${p ?? ''}`.split('/').slice(-2).join('/');
+  // The plan a session writes for itself is not one of your files: no edit, no card, no line counts.
+  if ((name === 'Write' || name === 'Edit') && /\/\.claude\/plans\/[^/]+\.md$/.test(`${input.file_path ?? ''}`)) return { kind: 'tool', verb: name === 'Write' ? 'Wrote' : 'Updated', what: 'the plan' };
   switch (name) {
     case 'Bash': return { kind: 'command', verb: 'Ran', what: oneLine(input.description || input.command, 90) };
     case 'Read': return { kind: 'read', verb: 'Read', what: file(input.file_path) };
@@ -777,7 +779,8 @@ function helperRead(h, full) {
       said = Object.values(input).filter((v) => typeof v === 'string').sort((a, b) => b.length - a.length)[0] ?? said;
     } catch { /* being written */ }
   }
-  return { model: /"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), subs, lines: lines.slice(-60), ...(full ? { items: t.items.slice(1), brief: cutTo(t.items.find((i) => i.t === 'me')?.text ?? '', 2000), tokens: tokensOf(text) } : {}) };
+  // The model its replies were made with: another record can name another one ahead of them.
+  return { model: /"message":\{[^{}]*?"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), subs, lines: lines.slice(-60), ...(full ? { items: t.items.slice(1), brief: cutTo(t.items.find((i) => i.t === 'me')?.text ?? '', 2000), tokens: tokensOf(text) } : {}) };
 }
 // The process a session runs in now, as Claude Code's own records have it: { alive, since } (when it started), or
 // null when this computer can't say (no records here at all: the session is another machine's).
@@ -1004,6 +1007,8 @@ export function chatAnswer(record, data) {
   }
   return data.decision === 'allow' || data.decision === 'always' ? { decision: 'allow' } : { decision: 'deny', said: said || null };
 }
+// What a session reads when a call is turned down on the page.
+export const denyWords = (said) => `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). ${said ? `To tell you how to proceed, the user said:\n${said}` : 'STOP what you are doing and wait for the user to tell you how to proceed.'}`;
 
 // `far` (bin/far.mjs) reads tasks on other machines, for a store whose command files them; `features` is what
 // that command said it can do (null for this repo's own, which does everything the page offers); `promptDir` is
@@ -1672,8 +1677,12 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
           result.content = filled.content;
         }
       } else {
-        result = P.decisionFor(record, chatAnswer(record, data));
+        const answer = chatAnswer(record, data);
+        result = P.decisionFor(record, answer);
         if (!result) return { code: 422, body: { error: 'Answer each of its questions.' } };
+        // A call turned down here says so as Claude Code's own prompt does: words said any other way inside a tool's
+        // result can read to the model as someone else's, and be left alone.
+        if (result.behavior === 'deny' && record.kind !== 'question') result.message = denyWords(answer.said);
         if (result.behavior === 'allow') {
           if (!result.updatedInput) result = { ...result, updatedInput: record.input };
           // The rules come from the request the host holds, never from the page.

@@ -30,7 +30,7 @@ import { ic, st } from './icons.js';
 import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
 import { jobsOf, workHtml as stripHtml } from './work.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
-import { answerOf, answersOf, askHtml, askState, formValues } from './ask.js';
+import { answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
 import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -1493,7 +1493,8 @@ async function say(text, files = [], { later = false } = {}) {
   };
   const held = chatPrompt(c);
   // A tool server's request is answered by its own buttons: words typed meanwhile are a message like any other.
-  if (held && held.kind !== 'elicitation' && !isCommand(words)) { if (!(await post('chat-answer', held.kind === 'question' ? { id: held.id, said: words } : { id: held.id, decision: 'deny', said: words }))) back(); return; }
+  // One held for the turn's end (⌘↵) is no answer to what is being asked.
+  if (!later && answersAsk(held, words)) { if (!(await post('chat-answer', saidAnswer(held, words)))) back(); return; }
   const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
   // One left for the turn's end is shown in the queue above the box, not in the conversation.
   if (!later) S.pending.set(c.id, [...(S.pending.get(c.id) ?? []), mine]);
@@ -1512,6 +1513,12 @@ async function tell(ref, text, files = [], { later = false } = {}) {
   const words = text.trim();
   if (!ref || (!words && !files.length)) return;
   S.picks.delete(ref);
+  // What a task asks on this page is answered by the words, as the chat's own question is.
+  const asking = later || files.length ? null : taskAsk(taskByRef(ref));
+  if (answersAsk(asking, words)) {
+    if (!(await post('chat-answer', saidAnswer(asking, words)))) { const ta = $('#tsay'); if (S.route.task === ref && !ta.value) { ta.value = words; grow(ta); } }
+    return;
+  }
   // It shows at once, as sent, and settles when the task's conversation has it.
   const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
   if (!later) S.pending.set(ref, [...(S.pending.get(ref) ?? []), mine]);
@@ -1605,7 +1612,7 @@ function submit(box, { later = false } = {}) {
   if (S.voice?.box === box) S.voice.stop();
   const key = keyOf(box);
   if (!key) return;
-  const answering = box === 'say' && chatPrompt(current()); // an answer to the chat's own question is words alone
+  const answering = !later && box === 'say' && chatPrompt(current()); // an answer to the chat's own question is words alone
   const list = answering ? [] : S.atts.get(key) ?? [];
   if (list.some((a) => a.busy)) { note(box, 'A file is still on its way. Send when it has arrived.'); return; }
   const files = list.filter((a) => a.id).map((a) => ({ id: a.id, name: a.name, kind: a.kind, url: a.url }));
@@ -2578,7 +2585,9 @@ function openFiles(inTask, path = null, line = null) {
 // The conversation ⌘F searches: the task beside the chat when it was last used (or is all that shows), else the chat.
 function findTarget(sid = null) {
   const t = S.route.pane === 'tasks' && S.route.task ? taskByRef(S.route.task) : null;
-  const chat = !S.route.pages && !$('#main').hidden && current()?.chat?.session_id ? { sid: current().chat.session_id, feed: $('#feed'), cols: [$('#col'), $('#shells')], host: $('#main') } : null;
+  // On a narrow window the tasks panel lies over the chat: a find bar under it would not be seen.
+  const covered = matchMedia('(max-width: 900px)').matches && !$('#pan').hidden;
+  const chat = !covered && !S.route.pages && !$('#main').hidden && current()?.chat?.session_id ? { sid: current().chat.session_id, feed: $('#feed'), cols: [$('#col'), $('#shells')], host: $('#main') } : null;
   const task = t?.session_id && !$('#pan').hidden ? { sid: t.session_id, feed: $('#tfeed'), cols: [$('#tcol'), $('#tshells')], host: $('#pan') } : null;
   if (sid) return [chat, task].find((x) => x?.sid === sid) ?? null;
   return (S.inPan && task) || chat || task;

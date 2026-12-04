@@ -7,6 +7,11 @@ import { ic } from './icons.js';
 export const SKIPPED = '(The user skipped this question.)';
 export const askState = () => ({ step: 0, answers: [], skipped: [], note: false });
 
+// Whether typed words answer what is asked: a tool server's request is answered by its own buttons, and a `!` line
+// is a command to run. And the answer they are.
+export const answersAsk = (p, words) => Boolean(p && p.kind !== 'elicitation' && words && !/^!\s*\S/.test(words));
+export const saidAnswer = (p, words) => (p.kind === 'question' ? { id: p.id, said: words } : { id: p.id, decision: 'deny', said: words });
+
 // The answer one question has: what was typed for it (with the options picked, when it takes several), else the pick.
 export function answerOf(p, state, typed, step) {
   const own = `${typed[`${p.id}:own:${step}`] ?? ''}`.trim();

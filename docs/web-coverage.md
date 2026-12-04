@@ -29,7 +29,7 @@ before the terminal parts were removed.
 | Thinking | works | works | Shown as it happens, folded on the line under the turn, and kept as a “Thought” step of the work, on a session the host runs (tried in a chat; a task not tried; a task on another computer: the step only). |
 | Retrying an API request, a stalled reply | partly | partly | A line says it is retrying (not tried). |
 | "Yes, and don't ask again" on a permission prompt | works | works | "Always allow", for this session only, with the rule it adds. Also on a task on another computer. Not on a session in a terminal (not tried live). |
-| A queued message | works | works | ⌘Enter (Ctrl+Enter) holds it for the end of the turn, in a bar above the box with Send now, Edit and Remove. On a session a session host runs, a task’s on another computer too. Tried in a chat. In a task, here and on another computer: by test, not in a browser. |
+| A queued message | works | works | ⌘Enter (Ctrl+Enter) holds it for the end of the turn, in a bar above the box with Send now, Edit and Remove. On a session a session host runs, a task’s on another computer too. Tried in a chat. In a task, here and on another computer: by test, not in a browser. Holding one while a permission or a question is up leaves that one waiting. |
 | Seeing all changes (/diff) | works | works | A Changes view: the folder’s diff and the conversation’s edits (not tried). Also for a task on another computer (not tried live). |
 | Syntax highlighting in code | works | works | Colours in code blocks, step commands, the file view and diffs, by the file’s language; four spaces in is a code block too. Tried in a chat; not tried in a task. |
 | Mode indicator (auto, plan, accept edits) | works | works | Shown by the message box and switchable there (not tried live). Also for a task on another computer (not tried live). |
@@ -73,7 +73,7 @@ before the terminal parts were removed.
 | Notification when it needs you or finishes | partly | partly | A browser notification while the page is open but not in front (permission asked at your first message). With the page closed, Web Push once turned on in Channel settings (row 34); only the test message was tried with a real push service. |
 | Working indicator | works | works | Each call under way and how long for, else Thinking, Writing, Working or Compacting with the turn’s time and tokens; “Needs your input” while it waits on you (the last not tried). Another computer’s task: Working and the calls only. |
 | To-do list | works | works | Drawn as it changes. The host turns Claude Code’s to-do tools on, which it leaves off in a session with no terminal; takes effect once the session host restarts. Tried in a chat; not tried in a task. |
-| Subagents | works | works | In the strip, each marked Helper, with what it is on, its steps and how long it has run; opens to its work. Also for a task on another computer. |
+| Subagents | works | works | In the strip, each marked Helper, with what it is on, its steps and how long it has run; opens to its work. Also for a task on another computer. The model named is the one that wrote its replies. |
 | Background commands | works | works | In the strip until they end. |
 | Stop one background command, helper or workflow | works | works | A stop button on its line in the strip (tried on a command in a chat; helpers and workflows not tried). Also for a task on another computer; a host from before an update says so. |
 | Claude’s own commands: output while one runs | works | works | Under the working line as it is printed, and in the strip for one left running. A task on another computer once its store has `task-output`. |
@@ -90,15 +90,15 @@ before the terminal parts were removed.
 | Custom status line | missing | missing | The terminal's own; not drawn. |
 | Notices in the footer (update ready, MCP failed, context low) | missing | missing | None are shown; the app updates itself. |
 | Terminal title, progress bar and bell | partly | partly | The tab title counts what needs you. |
-| Search the transcript (Ctrl+O view) | partly | partly | ⌘F over the whole conversation, folded work opened where it holds the words; no verbose view. Tried in a chat; not tried in a task. |
+| Search the transcript (Ctrl+O view) | partly | partly | ⌘F over the whole conversation, folded work opened where it holds the words; no verbose view. Tried in a chat; not tried in a task. On a narrow window with the tasks panel over the chat, the browser’s own find is left to work. |
 | Copy text and open links | works | works | The browser's. |
 | Task list view (Ctrl+T) | works | works | The tasks panel (⌘.). |
 | "You should know" notes and survey cards | missing | missing | Not drawn. |
 | **Prompts and dialogs it asks you** | | | |
-| Permission prompt | works | works | Allow once, Always allow or Deny with a note; the command or change whole; ⌘↵ allows. Typed words say what to do instead. |
+| Permission prompt | works | works | Allow once, Always allow or Deny with a note; the command or change whole; ⌘↵ allows. Typed words say what to do instead. Words typed or a note reach the session as Claude Code’s own prompt would say them; also words typed under a task’s prompt (not tried in a task). |
 | A subagent's permission prompt | works | works | Comes up the same way (tried in a chat). |
 | A question (AskUserQuestion) | works | works | Options with their previews and number keys, one or several choices, several questions with Back, your own words, Skip. Also for a task on another computer (not tried live). |
-| Plan approval | works | works | The plan whole; start it as the session was, accepting edits, or asking before edits; or keep planning with a note. Also for a task on another computer (not tried live). |
+| Plan approval | works | works | The plan whole; start it as the session was, accepting edits, or asking before edits; or keep planning with a note. Also for a task on another computer (not tried live). The plan file the session writes for itself is not counted as an edit. |
 | Auto mode blocking something | partly | partly | The session says so in its reply; no "Recently blocked" list or retry. |
 | Sandbox network and workflow launch prompts | partly | partly | Not tried; they would show as a plain permission prompt if the hook gets them. |
 | Model change, usage credits, stale-resume and autocompact questions | partly | partly | Same as the first row: said, not answerable. Not tried. |
@@ -115,7 +115,7 @@ before the terminal parts were removed.
 | `/compact` | works | works | Marker in the conversation. |
 | `/context` | works | works | Table in the conversation. |
 | `/recap` | works | works | Recap in the conversation. |
-| `/model <name>` | works | works | Also a picker by the message box. Also for a task on another computer (not tried live). |
+| `/model <name>` | works | works | Also a picker by the message box. Also for a task on another computer (not tried live). Typed, the picker’s button follows at once. |
 | `/effort <level>` | works | works | Says what it set. |
 | `/fast on\|off` | works | works | Says what it set (off tried). |
 | `/config key=value` | works | works | Says what it set. |

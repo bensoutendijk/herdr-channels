@@ -33,6 +33,8 @@ test('the model in use, its label and its effort levels', () => {
   ] });
   assert.equal(currentModel(models, { id: 'claude-big-1' }).value, 'default');
   assert.equal(currentModel(models, { picked: 'small', id: 'claude-big-1' }).value, 'small');
+  // A model typed since the turn began: the conversation names it, and the id is the one from before.
+  assert.equal(currentModel(models, { id: 'claude-big-1', name: 'Small' }).value, 'small');
   assert.deepEqual(effortsOf(models[0]), ['low', 'high']);
   assert.deepEqual(effortsOf(models[1]), []);
   assert.equal(modelLabel(models, { name: 'Big 1', effort: 'xhigh' }), 'Big 1 · Extra high');

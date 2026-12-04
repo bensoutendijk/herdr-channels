@@ -11,12 +11,12 @@ export const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Ext
 export const effortName = (e) => EFFORTS[e] ?? (e ? `${e}` : '');
 const bare = (name) => `${name ?? ''}`.replace(/ \(recommended\)$/, '');
 
-// The row of the model list the session is on: the one picked here, else the one its Claude Code says, else the one
-// the conversation names.
+// The row of the model list the session is on: the one picked here, else the one the conversation names, else the one
+// its Claude Code said as its turn began (a typed /model changes it after that).
 export function currentModel(models, { picked = null, id = null, name = null } = {}) {
   return (picked && models.find((m) => m.value === picked))
-    || (id && models.find((m) => m.id === id || m.value === id))
     || (name && models.find((m) => bare(m.name) === bare(name)))
+    || (id && models.find((m) => m.id === id || m.value === id))
     || null;
 }
 // What the model button reads: a pick made here shows at once, before any reply has been made on it.

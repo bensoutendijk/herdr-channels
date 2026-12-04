@@ -126,3 +126,15 @@ test('a helper said to be completed while its own command runs is not over', () 
   assert.equal(state(), 'running');
   assert.equal(state([note('<note>Done.</note>')]), 'done');
 });
+
+test('a helper’s model is the one that wrote its replies, not one another record names first', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'channels-model-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const at = new Date().toISOString();
+  mkdirSync(join(root, 's', 'subagents'), { recursive: true });
+  const file = join(root, 's.jsonl');
+  writeFileSync(file, '');
+  writeFileSync(join(root, 's', 'subagents', 'agent-h1.meta.json'), JSON.stringify({ toolUseId: 't1' }));
+  writeFileSync(join(root, 's', 'subagents', 'agent-h1.jsonl'), `${JSON.stringify({ type: 'api-request-shape', shape: { model: 'claude-opus-1' } })}\n${JSON.stringify({ type: 'assistant', isSidechain: true, uuid: 'a', timestamp: at, message: { model: 'claude-sonnet-1', content: [{ type: 'text', text: 'ok' }] } })}\n`);
+  assert.equal(jobsLive(file, { jobs: [{ id: 'h1', use: 't1', kind: 'agent', name: 'helper', at, state: 'running' }] }).h1.model, 'claude-sonnet-1');
+});
