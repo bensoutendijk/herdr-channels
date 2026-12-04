@@ -8,6 +8,7 @@
 //   transcript   <command> transcript <task> --from <n>   → { from, to, size, gz }
 //                The transcript's bytes from `from` up to `to`, gzipped, as base64; `size` is the whole file's. `from`
 //                is the `n` asked for, or 0 when the file is shorter than that (it was written again: start over).
+//                With `working` (true or false) when something there knows whether a turn is under way.
 //   task-file    <command> task-file <task> <path>        → { size, gz } | { gone: true }
 //                One file on the task's machine that its conversation names (a page it published).
 //   task-put     <command> task-put <task> <name>         → { path }
@@ -55,6 +56,7 @@ export function createFar({ dir, run, features = [], log = () => {}, now = Date.
       const r = await run(['transcript', ref, '--from', `${have}`]);
       const d = r.code === 0 ? lastJson(r.out) : null;
       if (!d || !Number.isInteger(d.from) || !Number.isInteger(d.to)) throw new Error(oneLine(r.err || r.out || 'no answer'));
+      of(ref).working = typeof d.working === 'boolean' ? d.working : undefined;
       const bytes = unzip(d.gz);
       if (d.from === 0 && (have > 0 || bytes.length)) { mkdirSync(dirname(file), { recursive: true, mode: 0o700 }); writeFileSync(file, bytes, { mode: 0o600 }); }
       else if (d.from === have && bytes.length) appendFileSync(file, bytes);
@@ -68,6 +70,8 @@ export function createFar({ dir, run, features = [], log = () => {}, now = Date.
     reads: can('transcript'),
     fileOf,
     // The mirror, if there is one yet.
+    // Whether a turn is under way there, when the task's machine said at the last pass.
+    workingOf: (ref) => state.get(ref)?.working,
     have: (ref) => { const f = fileOf(ref); return f && existsSync(f) ? f : null; },
     troubleOf: (ref) => state.get(ref)?.trouble ?? null,
     // Brings a task's mirror up to date: at most once every `ms`, and one pass at a time. Never throws: what went
