@@ -16,11 +16,12 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
 import { readLive } from './harness/claude.mjs';
+import { liveOutputs, plainOutput, tailOf } from './live.mjs';
 
 import * as P from './prompts.mjs';
 import { changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
@@ -112,6 +113,9 @@ export function pictureOf(text, use, n) {
 // What a step did, in full, for the person who opens it: the command and what it printed, an edit's before and
 // after, what was written or searched for. Each part is cut to a size a page can show.
 const cutTo = (s, n) => { const t = `${s ?? ''}`; return t.length > n ? `${t.slice(0, n)}\n… (${t.length - n} more characters)` : t; };
+// What a command printed, cut for a page: its start, and more of its end, where the errors and the answers are.
+export const cutMiddle = (s, n) => { const t = `${s ?? ''}`; if (t.length <= n) return t; const head = Math.floor(n / 4); return `${t.slice(0, head)}\n\n… (${t.length - n} characters left out) …\n\n${t.slice(head - n)}`; };
+export const OUT_MAX = 40_000;
 export function stepDetail(name, input = {}) {
   switch (name) {
     case 'Bash': return { command: cutTo(input.command, 4000) };
@@ -291,10 +295,14 @@ export function threadReader({ detail = false, side = false } = {}) {
   };
   const items = [];
   const calls = new Map(); // tool_use id → its step, for the result that follows
+  const open = new Map(); // tool_use id → a call of the session's own that hasn't answered yet
+  const answered = (use) => { open.delete(use); const s = calls.get(use); if (s) delete s.running; };
+  const settle = () => { for (const use of [...open.keys()]) answered(use); };
   const groups = new Map(); // a call → the run of work it is in
   const plans = new Map(); // tool_use id → the plan it put up, until it is answered
   let title = '';
   let working = false;
+  let turnAt = null;
   let model = null;
   let steps = null;
   let cwd = null;
@@ -310,7 +318,7 @@ export function threadReader({ detail = false, side = false } = {}) {
   };
   // What a person, or a channel on their behalf, said to the session.
   let shell = null; // a shell command whose output hasn't been read yet
-  const printed = (out, err) => cutTo(`${out}${out && err && !out.endsWith('\n') ? '\n' : ''}${err}`.replace(/\s+$/, ''), 12_000);
+  const printed = (out, err) => cutMiddle(`${out}${out && err && !out.endsWith('\n') ? '\n' : ''}${err}`.replace(/\s+$/, ''), OUT_MAX);
   // A command run for the session and handed to it whole, with what it printed.
   const ranFor = (words, id, at) => {
     const m = SHELL_BOTH.exec(words.trim());
@@ -346,11 +354,11 @@ export function threadReader({ detail = false, side = false } = {}) {
       const set = /^Set model to `?([^`\n]+?)`?(?: (?:for|and) |$)/.exec(words);
       if (set) model = set[1];
       lastOut = null;
-      if (words) { lastOut = { t: 'out', id, at, name: cmd, text: cutTo(words, 12_000), ...(out[1] === 'stderr' ? { failed: true } : {}) }; push(lastOut); }
+      if (words) { lastOut = { t: 'out', id, at, name: cmd, text: cutMiddle(words, OUT_MAX), ...(out[1] === 'stderr' ? { failed: true } : {}) }; push(lastOut); }
       return true;
     }
     // The same output again for the session to read, as markdown: that is the one a page shows.
-    if (r.isMeta && r.rowSource === 'local' && !r.turnCompanion && lastOut && items[items.length - 1] === lastOut && text && !text.startsWith('<')) { lastOut.text = cutTo(text, 12_000); lastOut.md = true; return true; }
+    if (r.isMeta && r.rowSource === 'local' && !r.turnCompanion && lastOut && items[items.length - 1] === lastOut && text && !text.startsWith('<')) { lastOut.text = cutMiddle(text, OUT_MAX); lastOut.md = true; return true; }
     // A skill's own words follow its command, for the session: its turn has begun.
     if (r.isMeta && r.turnCompanion && ranCmd) { working = true; return true; }
     return false;
@@ -383,7 +391,7 @@ export function threadReader({ detail = false, side = false } = {}) {
     if (ranFor(relayOf(raw)?.text ?? raw, id, at)) return;
     if (!raw || (!kind && raw.startsWith('<'))) return;
     // Stop leaves this line in the person's name: the turn is over, and they said nothing.
-    if (/^\[Request interrupted by user/.test(raw)) { working = false; push({ t: 'stopped', id, at }); return; }
+    if (/^\[Request interrupted by user/.test(raw)) { working = false; settle(); push({ t: 'stopped', id, at }); return; }
     working = true;
     const rel = relayOf(raw);
     if (rel) push({ t: 'relay', id, at, via: rel.via, channel: rel.channel, text: rel.text }); else push({ t: 'me', id, at, text: raw });
@@ -397,7 +405,7 @@ export function threadReader({ detail = false, side = false } = {}) {
     if (r.type === 'custom-title' && r.customTitle) title = r.customTitle;
     else if (r.type === 'agent-name' && r.agentName) title = r.agentName;
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
-    else if (r.type === 'system' && r.subtype === 'turn_duration' && (side || !r.isSidechain)) working = false;
+    else if (r.type === 'system' && r.subtype === 'turn_duration' && (side || !r.isSidechain)) { working = false; settle(); }
     else if (r.type === 'system' && r.subtype === 'local_command' && (side || !r.isSidechain)) ran(r.content, r.uuid || `${items.length}`, r.timestamp ?? null, r);
     else if (r.type === 'system' && r.subtype === 'away_summary' && typeof r.content === 'string' && (side || !r.isSidechain)) push({ t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: `Recap: ${oneLine(r.content, 700)}` });
     else if (r.type === 'system' && r.subtype === 'compact_boundary' && (side || !r.isSidechain)) { census = { ids: new Set([...jobs.values()].filter((j) => j.state === 'running' && !j.fg).map((j) => j.id)), listed: false, at: r.timestamp ?? null }; compacted = { t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: 'Conversation compacted' }; push(compacted); }
@@ -432,6 +440,7 @@ export function threadReader({ detail = false, side = false } = {}) {
         const picked = r.toolUseResult?.answers && Array.isArray(r.toolUseResult.questions) ? Object.values(r.toolUseResult.answers).filter((a) => typeof a === 'string' && a.trim()) : [];
         if (picked.length) push({ t: 'me', id: `${id}-a`, at, text: picked.join('\n') });
         for (const b of results) {
+          answered(b.tool_use_id);
           started(b, r.toolUseResult && typeof r.toolUseResult === 'object' ? r.toolUseResult : {}, at);
           const said = textOf(b.content) || (typeof b.content === 'string' ? b.content : '');
           const plan = plans.get(b.tool_use_id);
@@ -459,7 +468,7 @@ export function threadReader({ detail = false, side = false } = {}) {
           const group = step ? groups.get(b.tool_use_id) : null;
           if (group) for (const [n] of imagesOf(b).entries()) group.pics = [...(group.pics ?? []), { use: b.tool_use_id, n, name: step.what || 'picture' }].slice(-PICS);
           if (step?.kind === 'command') seePrs(said);
-          if (step && detail) step.detail = { ...step.detail, out: cutTo(said.trim(), 6000) };
+          if (step && detail) step.detail = { ...step.detail, out: cutMiddle(plainOutput(said.trim()), OUT_MAX) };
         }
         continue;
       }
@@ -476,6 +485,7 @@ export function threadReader({ detail = false, side = false } = {}) {
     // no end for it, so without this the page would show "Working" for ever).
     if (r.isApiErrorMessage) {
       working = false;
+      settle();
       counted();
       const said = textOf(content).trim();
       if (said) push({ t: 'error', id, at, kind: typeof r.error === 'string' ? r.error : null, text: oneLine(said, 600) });
@@ -503,6 +513,10 @@ export function threadReader({ detail = false, side = false } = {}) {
         const step = stepOf(b.name, b.input ?? {});
         if (detail) step.detail = stepDetail(b.name, b.input ?? {});
         calls.set(b.id, step);
+        if (!side) {
+          step.running = true;
+          open.set(b.id, { use: b.id, tool: b.name, verb: step.verb, what: step.what, at, ...(b.name === 'Bash' ? { command: cutTo(b.input?.command, 2000), ...(b.input?.run_in_background ? { background: true } : {}) } : {}) });
+        }
         if (b.name === 'Agent' || b.name === 'Task') {
           const job = { id: b.id, use: b.id, kind: 'agent', name: oneLine(b.input?.description, 80) || 'A helper', at, state: 'running', fg: true, seq: seq++ };
           jobs.set(job.id, job);
@@ -526,9 +540,16 @@ export function threadReader({ detail = false, side = false } = {}) {
       if (out?.has(j.id)) return { ...j, state: 'stopped', ended: census.at ?? null };
       return !working && j.fg ? { ...j, state: 'stopped' } : { ...j };
     });
-    return { title, model, working, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
+    return { title, model, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
   };
-  return { line: (text) => take([text]), result };
+  // When the turn under way began: the time of the line that set it going.
+  const line = (text) => {
+    const was = working;
+    take([text]);
+    if (!working) turnAt = null;
+    else if (!was || !turnAt) turnAt = /"timestamp":"([^"]+)"/.exec(text)?.[1] ?? turnAt;
+  };
+  return { line, result };
 }
 
 // ---------- what runs beside a conversation, as it is right now ----------
@@ -554,13 +575,6 @@ export const shellWords = (command, { out, err }) => `<bash-input>${command}</ba
 const SHELL_BOTH = /^<bash-input>([\s\S]*?)<\/bash-input>\s*<bash-stdout>([\s\S]*?)<\/bash-stdout>\s*<bash-stderr>([\s\S]*?)<\/bash-stderr>$/;
 const SHELL_IN = /^<bash-input>([\s\S]*)<\/bash-input>$/;
 const SHELL_OUT = /^<bash-stdout>([\s\S]*?)<\/bash-stdout>\s*<bash-stderr>([\s\S]*?)<\/bash-stderr>$/;
-const endOf = (file, bytes = 8192) => {
-  try {
-    const size = statSync(file).size;
-    const fd = openSync(file, 'r');
-    try { const buf = Buffer.alloc(Math.min(size, bytes)); readSync(fd, buf, 0, buf.length, size - buf.length); return buf.toString('utf8'); } finally { closeSync(fd); }
-  } catch { return ''; }
-};
 const helpersIn = (dir) => {
   let names = [];
   try { names = readdirSync(dir); } catch { return []; }
@@ -641,7 +655,7 @@ export function jobsLive(file, thread, open = null) {
       out[job.id] = { doing: f.doing, steps: f.steps, model: typeof h.meta.model === 'string' ? h.meta.model : null, ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said } : {}) };
     } else if (job.kind === 'command') {
       const ok = job.out && /\/tasks\/[\w-]+\.output$/.test(job.out);
-      const tail = ok ? endOf(job.out, full ? 12_000 : 2000) : '';
+      const tail = ok ? plainOutput(tailOf(job.out, full ? OUT_MAX : 2000)) : '';
       out[job.id] = { doing: oneLine(tail.trimEnd().split('\n').pop() ?? '', 160), ...(full ? { command: job.command, out: tail } : {}) };
     } else if (job.kind === 'workflow' && /^wf_[\w-]+$/.test(job.run ?? '')) {
       let state = null;
@@ -1410,7 +1424,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       for (const s of group?.steps ?? []) {
         const job = s.job ? whole.jobs.find((j) => j.id === s.job) : null;
         // A command left running printed to a file of its own: what the call answered with says only that.
-        if (job?.kind === 'command') { s.detail = { ...s.detail, out: job.out && /\/tasks\/[\w-]+\.output$/.test(job.out) ? cutTo(endOf(job.out, 6000).trim(), 6000) : '' }; continue; }
+        if (job?.kind === 'command') { s.detail = { ...s.detail, out: job.out && /\/tasks\/[\w-]+\.output$/.test(job.out) ? plainOutput(tailOf(job.out, OUT_MAX)).trim() : '' }; continue; }
         if (job?.kind === 'workflow') { s.detail = { ...s.detail, command: job.summary || s.detail?.command, out: '' }; continue; }
         if (job?.kind !== 'agent') continue;
         const f = jobsLive(file, { jobs: [job] }, job.id)[job.id] ?? {};
@@ -1432,7 +1446,32 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       if (local) settleJobs(th.jobs, runOf(home, session));
       const jobs = jobsLive(file, th, url.searchParams.get('open'));
       for (const j of th.jobs) if (was.has(j.id) && j.state !== 'running') jobs[j.id] = { ...jobs[j.id], state: j.state };
-      return send(res, 200, { session, jobs });
+      // What the commands it waits on have printed so far: from this computer's files, or asked of the task's.
+      const waited = (th.running ?? []).filter((c) => c.tool === 'Bash' && !c.background).map(({ use, at }) => ({ use, at }));
+      const taken = th.jobs.filter((j) => j.kind === 'command').map((j) => j.id);
+      let calls = {};
+      if (local) calls = liveOutputs(session, waited, { taken });
+      else if (far?.can('task-output')) {
+        const paths = th.jobs.filter((j) => j.kind === 'command' && j.state === 'running' && j.out).map((j) => ({ id: j.id, path: j.out }));
+        if (waited.length || paths.length) {
+          try {
+            const d = await far.output(cv.away.ref, { calls: waited, jobs: paths, taken });
+            calls = d.calls;
+            for (const [id, out] of Object.entries(d.jobs)) jobs[id] = { ...jobs[id], doing: oneLine(out.trimEnd().split('\n').pop() ?? '', 160), ...(url.searchParams.get('open') === id ? { out } : {}) };
+          } catch (err) { log(`far output of ${cv.away.ref}: ${err.message}`); }
+        }
+      }
+      return send(res, 200, { session, jobs, calls, ...(!local && waited.length && !far?.can('task-output') ? { unseen: cv.away.machine } : {}) });
+    }
+    if (req.method === 'POST' && path === 'job-stop') {
+      // One command, helper or workflow left running, stopped: only the host that runs the session can.
+      const data = await body(req);
+      const session = `${data.session ?? ''}`;
+      const job = `${data.job ?? ''}`;
+      if (!SESSION.test(session) || !/^[\w-]{1,64}$/.test(job)) return send(res, 400, { error: 'No such background job.' });
+      if (!host || !hosted.has(session)) return send(res, 422, { error: 'This one can only be stopped where it runs.' });
+      try { await host.stopJob(session, job); } catch (err) { return send(res, 422, { error: err.message }); }
+      return send(res, 200, { ok: true });
     }
     if (req.method === 'GET' && path === 'task') {
       const ref = url.searchParams.get('ref') ?? '';

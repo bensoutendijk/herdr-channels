@@ -14,6 +14,10 @@
 //                Keeps the bytes on stdin as a file on the task's machine, under <name>, and says where.
 //   task-shell   <command> task-shell <task> -            → { out, err }
 //                Runs the shell command on stdin in the folder the task works in, on its machine.
+//   task-output  <command> task-output <task> -           → { calls, jobs }
+//                What the task's running commands have printed so far. The JSON on stdin names them: { calls:
+//                [{ use, at }] those it waits on, jobs: [{ id, path }] those left running, taken: [ids] output files
+//                already spoken for }. bin/live.mjs `outputsFor` is the answer, run on the task's machine.
 //
 // A transcript is mirrored: kept as a file in the store's `far` folder and brought up to date by its new bytes
 // only, so everything that reads a transcript on this computer reads the mirror the same way. This module names no
@@ -24,7 +28,7 @@ import { basename, dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 export const FAR = { syncMs: 1500, restMs: 20_000, rounds: 400, putMax: 2 * 1024 * 1024, fileMax: 16 * 1024 * 1024 };
-export const FAR_FEATURES = ['transcript', 'task-file', 'task-put', 'task-shell'];
+export const FAR_FEATURES = ['transcript', 'task-file', 'task-put', 'task-shell', 'task-output'];
 const REF = /^(\w[\w.-]*)\/([0-9a-f][0-9a-f-]{7,63})$/i;
 const oneLine = (s, n = 200) => { const t = `${s ?? ''}`.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const lastJson = (out) => { try { return JSON.parse(`${out ?? ''}`.trim().split('\n').pop()); } catch { return null; } };
@@ -138,6 +142,13 @@ export function createFar({ dir, run, features = [], log = () => {}, now = Date.
       const d = r.code === 0 ? lastJson(r.out) : null;
       if (!d) throw new Error(oneLine(r.err || r.out || 'The command didn\'t run.', 300));
       return { out: `${d.out ?? ''}`, err: `${d.err ?? ''}` };
+    },
+    // What the task's running commands have printed so far: { calls: { use: { out } }, jobs: { id: out } }.
+    async output(ref, what) {
+      const r = await run(['task-output', ref, '-'], { input: JSON.stringify(what) });
+      const d = r.code === 0 ? lastJson(r.out) : null;
+      if (!d) throw new Error(oneLine(r.err || r.out || 'no answer', 300));
+      return { calls: d.calls ?? {}, jobs: d.jobs ?? {} };
     },
   };
 }

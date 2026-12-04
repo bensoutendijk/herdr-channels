@@ -311,3 +311,14 @@ a.fact.pr:hover{background:var(--hover)}
 .cc-add{grid-column:2;justify-self:end}
 .cc-bd textarea{min-height:260px;font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
 
+
+/* A call under way: how long for, and what it prints. */
+.live .e{font-variant-numeric:tabular-nums;color:var(--mut);opacity:.8}
+.msg.shout.liveout pre{max-height:240px;color:var(--tx)}
+.liveout .code-hd span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.work-line{display:flex;align-items:center;min-width:0}
+.work-line .work-row{flex:1}
+.work-line+.work-line,.work-line+.work-row,.work-row+.work-line,.work-open+.work-line,.work-line+.work-open{border-top:1px solid var(--line)}
+.work-stop{flex:none;margin-right:6px}
+.work-stop .sq{width:9px;height:9px;border-radius:2px;background:currentColor;display:block}
+.steps .scode.out{max-height:320px}

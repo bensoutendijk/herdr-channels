@@ -345,3 +345,7 @@ export function waitsOf(data, { chatPrompt, needs, refOf }) {
   }
   return out;
 }
+
+// A step still under way, in the words for it: "Ran" was done, "Running" is being done.
+const DOING = { Ran: 'Running', Read: 'Reading', Edited: 'Editing', Wrote: 'Writing', 'Searched for': 'Searching for', 'Searched the web for': 'Searching the web for', 'Asked a helper to': 'A helper is on:', 'Ran the workflow': 'Running the workflow', Published: 'Publishing', Used: 'Using', Asked: 'Asking' };
+export const doingWords = (verb) => DOING[verb] ?? verb;

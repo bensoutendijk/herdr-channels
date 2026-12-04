@@ -1144,6 +1144,7 @@ of JSON (`bin/far.mjs`):
 | `task-file` | `<command> task-file <task> <path>` | `{ size, gz }` for a file the task's conversation names (a page it published), or `{ "gone": true }` |
 | `task-put` | `<command> task-put <task> <name>` | `{ path }`: the bytes on stdin, kept on the task's machine under `<name>` |
 | `task-shell` | `<command> task-shell <task> -` | `{ out, err }`: the shell command on stdin, run in the task's folder on its machine |
+| `task-output` | `<command> task-output <task> -` | `{ calls, jobs }`: what the task's running commands have printed so far (`bin/live.mjs` `outputsFor`, run on its machine) |
 
 With `transcript`, such a task opens beside the chat like any other: its conversation and steps, its
 questions and approvals, the box to message it. The server keeps a copy of the transcript and asks
@@ -1153,8 +1154,10 @@ message for it is put on its machine first (2 MB a file at most). With `task-she
 that opens with `!` runs in its folder there. When a task's machine is off or asleep, the task
 shows as it was last read, with a line saying its machine isn't answering.
 
-Not there for a task on another machine: the live detail of what it runs beside its turn (a
-helper's steps as it works, a background command's output; the strip still lists them), **Stop**,
+With `task-output`, what a command prints shows while it runs.
+
+Not there for a task on another machine: a helper's steps as it works (the strip still lists it),
+stopping one background command or helper, **Stop**,
 and pages of a task whose machine was never reached since it published.
 
 ## Remote Control

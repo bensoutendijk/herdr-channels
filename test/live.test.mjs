@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { liveOutputs, outputsFor, plainOutput } from '../bin/live.mjs';
+import { cutMiddle, parseThread } from '../bin/web.mjs';
+
+const SID = '7d4c2627-3b99-4653-88ea-328553714c03';
+const line = (o) => JSON.stringify(o);
+const at = () => new Date().toISOString();
+const asked = (words) => line({ type: 'user', uuid: 'u1', timestamp: at(), message: { content: words } });
+const call = (id, input) => line({ type: 'assistant', uuid: `a-${id}`, timestamp: at(), message: { content: [{ type: 'tool_use', id, name: 'Bash', input }] } });
+const answer = (id, out) => line({ type: 'user', uuid: `r-${id}`, timestamp: at(), message: { content: [{ type: 'tool_result', tool_use_id: id, content: out }] } });
+
+test('a call still under way is told apart from one that answered, and from a turn that is over', () => {
+  const going = parseThread([asked('go'), call('c1', { command: 'login' })].join('\n'));
+  assert.equal(going.working, true);
+  assert.ok(going.turnAt);
+  assert.deepEqual(going.running.map((c) => [c.use, c.verb, c.command]), [['c1', 'Ran', 'login']]);
+  assert.equal(going.items.at(-1).steps[0].running, true);
+  const done = parseThread([asked('go'), call('c1', { command: 'login' }), answer('c1', 'ok')].join('\n'));
+  assert.deepEqual(done.running, []);
+  assert.equal(done.items.at(-1).steps[0].running, undefined);
+  const stopped = parseThread([asked('go'), call('c1', { command: 'login' }), asked('[Request interrupted by user]')].join('\n'));
+  assert.deepEqual(stopped.running, []);
+  assert.equal(stopped.items.find((i) => i.t === 'steps').steps[0].running, undefined);
+});
+
+test('what a running command has printed is read from the file made for it, and not from an older one', (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'live-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const dir = join(base, '-p', SID, 'tasks');
+  mkdirSync(dir, { recursive: true });
+  const started = new Date().toISOString();
+  writeFileSync(join(dir, 'bold.output'), 'left running\n');
+  writeFileSync(join(dir, 'bnew.output'), 'code 48213\r\n10%\r100%\n\u001b[32mdone\u001b[0m\n');
+  assert.deepEqual(liveOutputs(SID, [{ use: 'c1', at: started }], { base, taken: ['bold'] }), { c1: { out: 'code 48213\n100%\ndone\n' } });
+  assert.deepEqual(liveOutputs(SID, [{ use: 'c1', at: new Date(Date.now() + 60_000).toISOString() }], { base }), {});
+  assert.deepEqual(liveOutputs('../etc', [{ use: 'c1', at: started }], { base }), {});
+  const far = outputsFor(SID, { calls: [], jobs: [{ id: 'bold', path: join(dir, 'bold.output') }, { id: 'x', path: '/etc/passwd' }] }, { base });
+  assert.deepEqual(far.jobs, { bold: 'left running\n' });
+});
+
+test('long output keeps its start and more of its end', () => {
+  const long = `FIRST\n${'x'.repeat(100_000)}\nerror: LAST`;
+  const cut = cutMiddle(long, 1000);
+  assert.ok(cut.startsWith('FIRST') && cut.endsWith('error: LAST') && cut.length < 1100);
+  assert.match(cut, /characters left out/);
+  assert.equal(cutMiddle('short', 1000), 'short');
+  assert.equal(plainOutput('a\u001b]0;title\u0007b'), 'ab');
+});

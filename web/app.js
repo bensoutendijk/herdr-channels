@@ -12,7 +12,7 @@
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { ic, st } from './icons.js';
-import { age, blockHtml, blocksOf, dayLine, esc, gained, linker, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, waitsOf } from './text.js';
+import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, waitsOf } from './text.js';
 import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -56,7 +56,7 @@ const S = {
   hearing: null, // the microphone it is listening to, once open: { name, missing, level }
   lastBox: 'say', // the message box last written in
   pt: { x: 0, y: 0 }, // where the pointer last pressed
-  live: new Map(), // a session → what its running jobs are doing now, by job id
+  live: new Map(), outputs: new Map(), unseen: new Map(), // a session → what its running jobs are doing now, by job id
   workOpen: {}, // `${session}:${job id}` → opened
   layer: null, // the switcher or the keys sheet: { kind, q, i }
   jump: {}, // a conversation's scroller → { key, read }: how much of it was read at its end
@@ -609,7 +609,7 @@ function bubbles(text, links) {
 // out and put in.
 function stepHtml(s) {
   const d = s.detail;
-  const head = `<span class="s">${esc(s.verb)} <b>${esc(s.what)}</b>${s.failed ? ' <span class="warn-tx">· failed</span>' : ''}</span>`;
+  const head = `<span class="s">${esc(s.running ? doingWords(s.verb) : s.verb)} <b>${esc(s.what)}</b>${s.failed ? ' <span class="warn-tx">· failed</span>' : ''}</span>`;
   if (!d) return head;
   const lines = (text, cls, mark) => `${text ?? ''}`.split('\n').map((l) => `<span class="${cls}">${mark} ${esc(l)}</span>`).join('\n');
   const body = [];
@@ -699,7 +699,10 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       lastSeen = [...seen];
     } else if (it.t === 'steps') {
       const open = S.open.has(it.id);
-      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}">${ic(open ? 'down' : 'right', 13)}<span>${esc(it.line || `${it.steps.length} steps`)}</span></button>`);
+      // A run of work that is all still under way is what the line below says, with its output.
+      if (!open && th.working && idx === items.length - 1 && it.steps.every((s) => s.running)) return;
+      const going = th.working ? it.steps.filter((s) => s.running).length : 0;
+      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}">${ic(open ? 'down' : 'right', 13)}<span>${esc(it.line || `${it.steps.length} steps`)}${going ? ` · ${going} still running` : ''}</span></button>`);
       if (it.pics?.length && th.session) out.push(`<div class="msg pics">${picsHtml(th.session, it.pics)}</div>`);
       if (open) {
         const full = S.details.get(it.id);
@@ -755,8 +758,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     // What it is writing now, until the conversation has it.
     const writing = chat ? S.partials.get(chat.chat?.session_id) : task ? S.partials.get(task.session_id) : null;
     if (writing && !(last?.t === 'ai' && writing.trim().endsWith(last.text))) for (const b of bubbles(writing, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}" data-writing><div class="bub">${b.html}</div></div>`);
-    const run = last?.t === 'steps' ? last.steps[last.steps.length - 1] : null;
-    out.push(`<div class="live">${st.w}<span>${run ? `${esc(run.verb)} ${esc(run.what)}` : 'Working'}</span></div>`);
+    out.push(...liveHtml(th));
   } else if (chat && !asks && last?.t === 'ai') {
     // One question at a time: the task the chat just spoke of when it waits on you, else the one waiting longest.
     const waiting = liveTasks(chat.everything ? { tasks: everyTask() } : chat).filter(needs);
@@ -768,6 +770,23 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   }
   return out;
 }
+// The turn under way: each call it waits on, how long for, and what a command has printed so far; or just how long
+// it has been working.
+const clock = (at) => (at ? `<span class="e" data-since="${esc(at)}">${elapsed(at)}</span>` : '');
+function liveHtml(th) {
+  const calls = th?.working ? (th.running ?? []).slice(-4) : [];
+  if (!calls.length) return [`<div class="live">${st.w}<span>Working</span>${clock(th?.turnAt)}</div>`];
+  return calls.map((c) => {
+    const line = `<div class="live">${st.w}<span>${esc(doingWords(c.verb))} ${esc(c.what)}</span>${clock(c.at)}</div>`;
+    if (c.tool !== 'Bash' || c.background) return line;
+    const printed = S.outputs.get(th.session)?.[c.use]?.out ?? '';
+    if (!printed && Date.now() - Date.parse(c.at) < 3000) return line;
+    const first = `${c.command ?? ''}`.split('\n')[0];
+    const unseen = S.unseen.get(th.session);
+    return `${line}<div class="msg wide shout liveout"><div class="code"><div class="code-hd"><span title="${esc(c.command ?? '')}">$ ${esc(first.length > 90 ? `${first.slice(0, 89)}…` : first)}</span>${printed ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}</div><pre data-keep="${esc(c.use)}">${printed ? esc(printed) : `<span class="mut">${unseen ? `What it prints shows when it ends: ${esc(unseen)} doesn’t send it as it goes yet.` : 'Nothing printed yet.'}</span>`}</pre></div></div>`;
+  });
+}
+
 // A held question's questions and options: as data when the store gives them, else read from its lines.
 const questionsOf = (summary) => summary?.prompt?.questions ?? promptOptions(summary?.prompt?.lines);
 
@@ -1034,6 +1053,7 @@ const nearBottom = (el) => !el || el.scrollHeight - el.scrollTop - el.clientHeig
 function render() {
   const feed = $('#feed');
   const stick = nearBottom(feed);
+  const held = new Map([...document.querySelectorAll('pre[data-keep]')].map((el) => [el.dataset.keep, el.scrollHeight - el.scrollTop - el.clientHeight < 24 ? null : el.scrollTop]));
   put('side', sideHtml());
   put('hd', headHtml());
   put('conn', S.offline ? `<div class="conn" role="status">${st.w}<span>Channels on ${esc(where())} isn’t answering. Trying again…</span><span class="sp"></span>${HERE ? '<span class="q">If it was stopped, start it with <code class="c">channels web</code>.</span>' : ''}</div>` : '');
@@ -1116,6 +1136,7 @@ function render() {
     $(`#${box}`).closest('.cmp').classList.toggle('drop', S.dropBox === box);
   }
   for (const el of document.querySelectorAll('.work-open[data-tail]')) el.scrollTop = el.scrollHeight;
+  for (const el of document.querySelectorAll('pre[data-keep]')) el.scrollTop = held.get(el.dataset.keep) ?? el.scrollHeight;
   put('over', overlayHtml());
   drawJump('feed', 'col', c?.id ?? null);
   drawJump('tfeed', 'tcol', S.route.task ?? null);
@@ -1585,7 +1606,10 @@ function workHtml(sid, th) {
   }
   for (const j of jobs) {
     const f = live[j.id] ?? {};
-    out.push(row(j.id, j.kind === 'workflow' ? ic('flow', 15) : st.w, j.name, f.doing || (j.kind === 'agent' ? 'Starting' : j.kind === 'workflow' ? j.summary : ''), j.at));
+    const line = row(j.id, j.kind === 'workflow' ? ic('flow', 15) : st.w, j.name, f.doing || (j.kind === 'agent' ? 'Starting' : j.kind === 'workflow' ? j.summary : ''), j.at);
+    // The host that runs a session can end one of these; one running anywhere else is stopped there.
+    const stoppable = S.data?.hosted?.[sid] && !S.data.hosted[sid].down && !j.fg;
+    out.push(stoppable ? `<div class="work-line">${line}<button type="button" class="ib work-stop" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(j.id)}" aria-label="Stop ${esc(j.name)}" title="Stop this"><span class="sq"></span></button></div>` : line);
     if (!S.workOpen[openKey(j.id)]) continue;
     if (j.kind === 'agent') {
       const lines = (f.items ?? []).flatMap((i) => (i.t === 'steps' ? i.steps.map((s) => `${s.verb} ${s.what}`) : i.t === 'ai' ? [i.text.length > 220 ? `${i.text.slice(0, 219)}…` : i.text] : []));
@@ -1598,8 +1622,10 @@ function workHtml(sid, th) {
   }
   return `<div class="work" role="group" aria-label="Running beside this conversation">${out.join('')}</div>`;
 }
-// The conversations on screen that have something running are asked, every few seconds, how it is going.
-async function pollWork() {
+// The conversations on screen that have something running are asked how it is going: every second for a command the
+// turn waits on (every few for one on another computer), every three for what runs beside it.
+const polled = new Map(); // session → when it was last asked
+async function pollWork({ now = false } = {}) {
   if (document.hidden || S.offline) return;
   const c = current();
   const t = S.route.task ? taskByRef(S.route.task) : null;
@@ -1608,12 +1634,19 @@ async function pollWork() {
   await Promise.all(sids.map(async (sid) => {
     const th = S.threads.get(sid);
     const open = Object.keys(S.workOpen).filter((k) => S.workOpen[k] && k.startsWith(`${sid}:`) && !k.endsWith(':todos')).map((k) => k.slice(sid.length + 1))[0] ?? '';
-    if (!(th?.jobs ?? []).some((j) => j.state === 'running') && !S.live.has(sid)) return;
-    if (!(th?.jobs ?? []).some((j) => j.state === 'running')) { S.live.delete(sid); changed = true; return; }
+    const jobs = (th?.jobs ?? []).some((j) => j.state === 'running');
+    const waits = Boolean(th?.working) && (th.running ?? []).some((x) => x.tool === 'Bash' && !x.background);
+    if (!waits && S.outputs.has(sid)) { S.outputs.delete(sid); changed = true; }
+    if (!jobs && !waits) { if (S.live.delete(sid)) changed = true; return; }
+    if (!now && Date.now() - (polled.get(sid) ?? 0) < (waits && !th.away ? 900 : 2900)) return;
+    polled.set(sid, Date.now());
     try {
       const r = await fetch(`/api/jobs?session=${sid}${open ? `&open=${encodeURIComponent(open)}` : ''}`);
       if (!r.ok) return;
       const d = await r.json();
+      if (waits && JSON.stringify(d.calls ?? {}) !== JSON.stringify(S.outputs.get(sid) ?? {})) { S.outputs.set(sid, d.calls ?? {}); changed = true; }
+      if (d.unseen) S.unseen.set(sid, d.unseen); else S.unseen.delete(sid);
+      if (!jobs) { if (S.live.delete(sid)) changed = true; return; }
       const was = JSON.stringify(S.live.get(sid) ?? null);
       // One seen to have ended stays ended, until the conversation itself says so.
       const before = S.live.get(sid) ?? {};
@@ -2105,7 +2138,8 @@ const ACTS = {
     S.overlay = null;
     if (o.box === 'say') say(words); else tell(S.route.task, words);
   },
-  'work-toggle': (el) => { S.workOpen[el.dataset.key] = !S.workOpen[el.dataset.key]; if (S.workOpen[el.dataset.key] && !el.dataset.key.endsWith(':todos')) { const sid = el.dataset.key.split(':')[0]; for (const k of Object.keys(S.workOpen)) if (k !== el.dataset.key && k.startsWith(`${sid}:`) && !k.endsWith(':todos')) S.workOpen[k] = false; } render(); pollWork(); },
+  'job-stop': (el) => { el.disabled = true; post('job-stop', { session: el.dataset.sid, job: el.dataset.job }).then((ok) => { if (!ok) el.disabled = false; setTimeout(() => pollWork({ now: true }), 400); }); },
+  'work-toggle': (el) => { S.workOpen[el.dataset.key] = !S.workOpen[el.dataset.key]; if (S.workOpen[el.dataset.key] && !el.dataset.key.endsWith(':todos')) { const sid = el.dataset.key.split(':')[0]; for (const k of Object.keys(S.workOpen)) if (k !== el.dataset.key && k.startsWith(`${sid}:`) && !k.endsWith(':todos')) S.workOpen[k] = false; } render(); pollWork({ now: true }); },
   'code-copy': (el) => copy(el.closest('.code').querySelector('pre').textContent),
   // A message that ended on an error goes back in its box, to be sent again.
   retry: (el) => editAgain(el.dataset.box, quoted(el.dataset.text).text),
@@ -2537,7 +2571,7 @@ function start() {
   }
   connect();
   routed();
-  setInterval(pollWork, 3000);
+  setInterval(pollWork, 1000);
   setInterval(() => { for (const el of document.querySelectorAll('[data-since]')) el.textContent = elapsed(el.dataset.since); }, 1000);
   setInterval(() => { settlePending(); render(); }, 5000); // ages move on, and a message that never landed stops waiting
 }
