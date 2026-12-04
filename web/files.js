@@ -3,9 +3,11 @@
 import { ic } from './icons.js';
 import { highlight, langOfFile } from './highlight.js';
 import { esc } from './text.js';
+import { isRich, richHtml } from './preview.js';
 
 export const LINE = 20; // the height of a line of a file, as the page's styles have it
 const sizeOf = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+const downloadSrc = (session, path) => `/api/files/download?session=${encodeURIComponent(session)}&path=${encodeURIComponent(path)}`;
 export const rawSrc = (session, path) => `/api/files/raw?session=${encodeURIComponent(session)}&path=${encodeURIComponent(path)}`;
 
 const row = (act, path, label, { depth = 0, icon = '', on = false } = {}) => `<button type="button" class="fv-row${on ? ' on' : ''}" data-act="${act}" data-path="${esc(path)}" style="padding-left:${8 + depth * 14}px" title="${esc(path)}">${icon}<span>${esc(label)}</span></button>`;
@@ -41,10 +43,15 @@ export function fileHtml(o) {
   if (f.loading) return say('Opening…');
   if (f.error) return say(f.error);
   if (f.choose) return `<div class="fv-none"><span>Several files end in ${esc(f.asked)}. Which one?</span>${f.choose.map((p) => row('fv-file', p, p)).join('')}</div>`;
-  const head = `<div class="fv-hd"><span class="fv-path" title="${esc(f.path)}">${esc(f.path)}</span><span class="help">${f.size != null ? sizeOf(f.size) : ''}${o.line ? ` · line ${o.line}` : ''}</span><span class="sp"></span><button type="button" class="code-cp" data-act="fv-copy-path">Copy path</button>${f.text != null ? '<button type="button" class="code-cp" data-act="fv-copy">Copy contents</button>' : ''}</div>`;
+  const pdf = /\.pdf$/i.test(f.path ?? '');
+  // Markdown and tables are read as such, unless a line is pointed at or the source is asked for.
+  const rich = Boolean(f.text) && isRich(f.path) && !o.line;
+  const take = `${rich ? `<button type="button" class="code-cp" data-act="fv-source">${o.source ? 'Rendered' : 'Source'}</button>` : ''}${pdf ? `<a class="code-cp" href="${esc(downloadSrc(o.session, f.path))}&amp;view=1" target="_blank" rel="noopener">Open</a>` : ''}<a class="code-cp" href="${esc(downloadSrc(o.session, f.path))}" download="${esc(`${f.path}`.split('/').pop())}">Download</a>`;
+  const head = `<div class="fv-hd"><span class="fv-path" title="${esc(f.path)}">${esc(f.path)}</span><span class="help">${f.size != null ? sizeOf(f.size) : ''}${o.line ? ` · line ${o.line}` : ''}</span><span class="sp"></span>${take}<button type="button" class="code-cp" data-act="fv-copy-path">Copy path</button>${f.text != null ? '<button type="button" class="code-cp" data-act="fv-copy">Copy contents</button>' : ''}</div>`;
   if (f.image) return `${head}<div class="fv-scroll"><img class="fv-img" src="${esc(rawSrc(o.session, f.path))}" alt="${esc(f.path)}"></div>`;
-  if (f.text == null) return `${head}${say('This file isn’t text, so it isn’t shown here.')}`;
+  if (f.text == null) return `${head}${say(pdf ? 'A PDF: Open shows it in the browser.' : 'This file isn’t text, so it isn’t shown here.')}`;
   if (!f.text) return `${head}${say('The file is empty.')}`;
+  if (rich && !o.source) return `${head}${f.cut ? '<div class="fv-note">Only the first 1 MB is shown.</div>' : ''}<div class="fv-scroll">${richHtml(f.path, f.text)}</div>`;
   const lines = f.text.replace(/\n$/, '').split('\n').length;
   const past = o.line > lines;
   const nums = Array.from({ length: lines }, (_, i) => i + 1).join('\n');
@@ -138,6 +145,7 @@ export function createFiles({ S, render, copy }) {
       draw();
     },
     'fv-copy': () => copy(S.overlay.file.text, S.overlay.file.cut ? 'Copied the first 1 MB' : 'Copied'),
+    'fv-source': () => { S.overlay.source = !S.overlay.source; draw(); },
     'fv-copy-path': () => copy(S.overlay.file.path),
   };
   return { open, draw, acts };

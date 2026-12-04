@@ -47,7 +47,7 @@ before the terminal parts were removed.
 | # to save a memory | n/a | n/a | Gone from Claude Code itself: sent as a plain message there too. |
 | ? for the shortcut list | partly | partly | ⌘/ lists the page's keys; a typed ? is sent as a message, as a pasted one is in the terminal. |
 | Paste or drop an image | works | works | Attached and shown as a picture. |
-| Attach any file | works | works | Pick, paste or drop. |
+| Attach any file | works | works | Pick, paste or drop, up to 12 a message (more are said to be left out). A click on one waiting or sent looks at it: pictures large, a PDF in the browser’s viewer, markdown, tables and text in a preview with a download. |
 | Paste a very long text | works | works | Becomes an attached file. |
 | Dictation | works | works | The microphone button, or hold Space. The arrow beside it picks the microphone (Chrome; Safari only listens to the system’s default, and says so; Edge not tried), and one that gives no sound is named. |
 | Recall sent messages (↑ ↓) | works | works | Walks back and forward through what you sent here. |
@@ -82,6 +82,7 @@ before the terminal parts were removed.
 | Scheduled wake-ups and /loop | partly | partly | Their turns show; nothing lists what is scheduled. |
 | Pull request links and branch | works | works | Shown for the conversation. |
 | Artifacts | works | works | Opened in the app. |
+| Files the session sends you (SendUserFile) | works | partly | Pictures and file cards where they were sent, each to open or download, and listed with the pages under a button at the top. Tried in a chat; a task, and one on another computer (16 MB at most there), not tried. |
 | Interrupted marker | works | works | "You stopped this". |
 | Session recap after time away | works | works | Claude Code's recap line shows in the conversation (tried from a test record). |
 | Compaction | works | works | A marker where the conversation was summarized. |
@@ -234,3 +235,8 @@ they run is pull request 140, so it has no row.
 | 34 | Notified when the page is closed | Phone and desktop push. | Only while a page is open. | open |
 | 35 | A suggested next prompt | Offered in grey. | Missing. | open |
 | 36 | Fork from a message | A button on each message. | Missing (a channel is one conversation; a task could start from here). | open |
+| 37 | Files Claude sends you | Pictures and file cards in the conversation, each to preview or download. | The same, in a chat; a click previews (markdown drawn, CSV as a table, PDF in the browser). A task not tried live. | closed |
+| 38 | What a session has produced (Outputs) | A list of the artifacts and files sent. | A button at the top of a chat or task opens the same list. | closed |
+| 39 | Looking at an attachment | A picture or text file opens before and after sending. | Pictures, text, markdown, tables and PDFs open, before and after sending. | closed |
+| 40 | Reading and taking a file of the session | Markdown drawn, tables as tables. | The file view draws markdown and CSV (Source shows the text), downloads any file and opens a PDF. Not tried on a PDF in a browser. | closed |
+| 41 | Marking up a picture before sending | Annotate image. | Missing. | open |

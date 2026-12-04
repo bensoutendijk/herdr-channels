@@ -15,6 +15,7 @@ import { byFile, countHtml, diffHtml, hunksOf } from './diff.js';
 import * as C from './controls.js';
 import { createFiles, dialogHtml, rawSrc } from './files.js';
 import { createFind } from './find.js';
+import { createPreview, fileCard, outputsHtml, previewHtml, sentHtml } from './preview.js';
 import { highlight } from './highlight.js';
 import { ic, st } from './icons.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
@@ -718,7 +719,7 @@ const actbar = (at) => `<div class="acts">${whenHtml(at)}<button class="ib sm" d
 function filesHtml(files = []) {
   const shown = files.filter((f) => f.kind === 'image' && fileUrl(f));
   const rest = files.filter((f) => !(f.kind === 'image' && fileUrl(f)));
-  return `${shown.length ? `<div class="thumbs">${shown.map((f) => `<button class="thumb" data-act="zoom" data-url="${esc(fileUrl(f))}" data-name="${esc(f.name)}" aria-label="Open ${esc(f.name)}"><img src="${esc(fileUrl(f))}" alt="${esc(f.name)}"></button>`).join('')}</div>` : ''}${rest.map((f) => (fileUrl(f) ? `<a class="att sent" href="${esc(fileUrl(f))}" download="${esc(f.name)}"><span class="th">${ic('file', 16)}</span><span class="an">${esc(f.name)}</span></a>` : `<span class="att sent"><span class="th">${ic('file', 16)}</span><span class="an">${esc(f.name)}</span></span>`)).join('')}`;
+  return `${shown.length ? `<div class="thumbs">${shown.map((f) => `<button class="thumb" data-act="zoom" data-url="${esc(fileUrl(f))}" data-name="${esc(f.name)}" aria-label="Open ${esc(f.name)}"><img src="${esc(fileUrl(f))}" alt="${esc(f.name)}"></button>`).join('')}</div>` : ''}${rest.length ? `<div class="fcards">${rest.map((f) => (fileUrl(f) ? fileCard({ name: f.name, url: fileUrl(f) }) : `<span class="att sent"><span class="th">${ic('file', 16)}</span><span class="an">${esc(f.name)}</span></span>`)).join('')}</div>` : ''}`;
 }
 // One of the person's own messages: what it replies to, its files, its words.
 function mineHtml(it, { cls = '', attrs = '', cap = '', bar = true } = {}) {
@@ -796,6 +797,8 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       if (t) out.push(labelFor({ ...t, channel: t.channel }));
     } else if (it.t === 'artifact') {
       out.push(artCard(it, task));
+    } else if (it.t === 'files') {
+      if (th.session) out.push(`<div class="msg sentf" id="m-${esc(it.id)}">${sentHtml(th.session, it)}</div>`);
     } else if (it.t === 'artifact-off') {
       // A page that couldn't be published because artifacts aren't allowed here: said where its card would be.
       out.push(`<div class="acard flat off" id="m-${esc(it.id)}" role="status"><span class="ameta"><span class="ai">${ic('file', 16)}</span><span class="tt"><b>This page wasn’t published</b><small>${esc(it.text)}</small></span></span></div>`);
@@ -908,6 +911,12 @@ function archivedHtml() {
   return `<button class="row" data-act="archived" title="Archived channels" aria-label="Archived channels" aria-expanded="${open}"><span class="chi">${ic('archive', 15)}</span><span class="nm">Archived</span><span class="tail" style="display:inline-flex;color:var(--mut)">${ic(open ? 'down' : 'right', 13)}</span></button>${open ? gone.map((c) => `<a class="row off${c.name === S.route.channel ? ' sel' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}">${chi(c)}<span class="nm">${esc(c.name)}</span></a>`).join('') : ''}`;
 }
 
+// Files and pages the conversation handed over, once it has any.
+function outputsButton(session) {
+  const n = (session && S.threads.get(session)?.made?.length) || 0;
+  return n ? `<button class="ib" data-act="outputs" data-session="${esc(session)}" aria-label="Files and pages from this conversation, ${n}" title="Files and pages from this conversation">${ic('dl', 17)}</button>` : '';
+}
+
 function headHtml() {
   const c = current();
   if (!c) return '';
@@ -915,7 +924,7 @@ function headHtml() {
   const on = S.route.pane === 'tasks';
   return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${c.everything && !can('routines') ? '' : ic('down', 14)}</button>${c.archived_at ? `<span class="chip">Archived</span>${can('restore') ? '<button class="btn" data-act="restore" style="margin-left:8px">Restore</button>' : ''}` : ''}
 <span class="sp"></span>
-<button class="ib" data-act="files" aria-label="Files in this chat’s folder" title="Files in this chat’s folder">${ic('repo', 17)}</button>${S.arts.channel === c.name && S.arts.list.length ? `<button class="ib${S.overlay?.kind === 'pages' ? ' on' : ''}" data-act="pages" aria-haspopup="menu" aria-label="Pages in this channel, ${S.arts.list.length}">${ic('pages', 17)}</button>${S.overlay?.kind === 'pages' ? pagesPop() : ''}` : ''}
+${outputsButton(c.chat?.session_id)}<button class="ib" data-act="files" aria-label="Files in this chat’s folder" title="Files in this chat’s folder">${ic('repo', 17)}</button>${S.arts.channel === c.name && S.arts.list.length ? `<button class="ib${S.overlay?.kind === 'pages' ? ' on' : ''}" data-act="pages" aria-haspopup="menu" aria-label="Pages in this channel, ${S.arts.list.length}">${ic('pages', 17)}</button>${S.overlay?.kind === 'pages' ? pagesPop() : ''}` : ''}
 <a class="ib${on ? ' on' : ''}" href="${esc(href({ pane: on ? null : 'tasks' }))}" data-nav aria-label="Tasks${n ? `, ${n} need you` : ''}" style="position:relative;display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;color:inherit">${ic('panel', 17)}${n ? `<span class="badge" style="position:absolute;top:-2px;right:-4px">${n}</span>` : ''}</a>
 ${S.overlay?.kind === 'channel-menu' ? `<div class="pop" style="left:14px;top:46px;width:230px" role="menu">${c.everything ? '' : `<button class="mi" data-act="edit-channel">${ic('gear', 15)}<span>Channel settings</span></button>`}${can('routines') && !c.archived_at ? `<button class="mi" data-act="routines">${ic('refresh', 15)}<span>Routines</span></button>` : ''}<button class="mi" data-act="copy-link">${ic('link', 15)}<span>Copy link</span></button>${c.archived_at || c.everything ? '' : `<div class="sepr"></div><button class="mi" data-act="archive">${ic('archive', 15)}<span>Archive channel</span></button>`}</div>` : ''}`;
 }
@@ -1036,7 +1045,7 @@ function taskHtml() {
   const local = readable(t);
   return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('left', 17)}</a>
 <div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
-<span class="sp"></span><button class="ib" data-act="files" data-in="task" aria-label="Files in this task’s folder" title="Files in this task’s folder">${ic('repo', 17)}</button><button class="ib" data-act="task-menu" aria-label="More">${ic('more', 17)}</button>${S.overlay?.kind === 'task-menu' ? taskMenuHtml(t) : ''}${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
+<span class="sp"></span>${local ? outputsButton(t.session_id) : ''}<button class="ib" data-act="files" data-in="task" aria-label="Files in this task’s folder" title="Files in this task’s folder">${ic('repo', 17)}</button><button class="ib" data-act="task-menu" aria-label="More">${ic('more', 17)}</button>${S.overlay?.kind === 'task-menu' ? taskMenuHtml(t) : ''}${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
 ${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}${local ? factsHtml(th) : ''}`;
 }
 // A task's conversation, as the pieces its column holds.
@@ -1074,6 +1083,8 @@ function overlayHtml() {
 <div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.loading || o.busy ? 'disabled' : ''}>${o.busy ? 'Saving…' : 'Save'}</button></div></form></div>`;
   }
   if (o?.kind === 'files') return dialogHtml();
+  if (o?.kind === 'preview') return previewHtml(o);
+  if (o?.kind === 'outputs') return outputsHtml(o.session, S.threads.get(o.session)?.made);
   if (o?.kind === 'mcp' || o?.kind === 'usage') return formsHtml(o);
   if (o?.kind === 'claude') return claudeHtml(o);
   if (o?.kind === 'diff') return diffViewHtml(o);
@@ -1384,18 +1395,22 @@ function topHtml(box) {
   const r = key ? S.reply.get(key) : null;
   const list = key ? S.atts.get(key) ?? [] : [];
   const says = S.notes[box];
-  return `${r ? `<div class="rstrip">${ic('reply', 14)}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Replying to <b>${esc(r.who)}</b> · ${esc(r.text)}</span><span class="sp"></span><button type="button" class="ib sm" data-act="reply-cancel" data-box="${box}" aria-label="Cancel reply">${ic('x', 14)}</button></div>` : ''}${list.length ? `<div class="atts">${list.map((a) => `<div class="att${a.error ? ' bad' : ''}"><span class="th">${a.kind === 'image' && a.url ? `<img src="${esc(a.url)}" alt="">` : ic('file', 16)}</span><span class="an">${esc(a.name)}<small>${esc(a.error ?? (a.busy ? 'Sending…' : a.sub))}</small></span><button type="button" class="ib sm" data-act="att-remove" data-box="${box}" data-key="${esc(a.key)}" aria-label="Remove ${esc(a.name)}">${ic('x', 13)}</button></div>`).join('')}</div>` : ''}${says ? `<div class="cmp-note" role="status">${ic('mic', 15)}<span>${esc(says)}</span></div>` : ''}`;
+  return `${r ? `<div class="rstrip">${ic('reply', 14)}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Replying to <b>${esc(r.who)}</b> · ${esc(r.text)}</span><span class="sp"></span><button type="button" class="ib sm" data-act="reply-cancel" data-box="${box}" aria-label="Cancel reply">${ic('x', 14)}</button></div>` : ''}${list.length ? `<div class="atts">${list.map((a) => `<div class="att${a.error ? ' bad' : ''}"><button type="button" class="att-open" data-act="att-open" data-box="${box}" data-key="${esc(a.key)}" aria-label="Look at ${esc(a.name)}" title="Look at it"><span class="th">${a.kind === 'image' && fileUrl(a) ? `<img src="${esc(fileUrl(a))}" alt="">` : ic('file', 16)}</span><span class="an">${esc(a.name)}<small>${esc(a.error ?? (a.busy ? 'Sending…' : a.sub))}</small></span></button><button type="button" class="ib sm" data-act="att-remove" data-box="${box}" data-key="${esc(a.key)}" aria-label="Remove ${esc(a.name)}">${ic('x', 13)}</button></div>`).join('')}</div>` : ''}${says ? `<div class="cmp-note" role="status">${ic('mic', 15)}<span>${esc(says)}</span></div>` : ''}`;
 }
 
+const ATTACH_MAX = 12; // as the server has it
 // Files picked, dropped or pasted go to the server at once, and wait in the box as chips until the message is sent.
 async function addFiles(box, files, { label = null, sub = null } = {}) {
   const key = keyOf(box);
   if (!key || !boxOpen(box) || !files.length) return;
   delete S.notes[box];
-  const made = [...files].slice(0, 12).map((f, i) => {
+  // A message takes so many: the rest are said to be left out.
+  const room = Math.max(0, ATTACH_MAX - (S.atts.get(key)?.length ?? 0));
+  if (files.length > room) S.notes[box] = `A message takes ${ATTACH_MAX} files, so ${files.length - room} ${files.length - room === 1 ? 'was' : 'were'} left out.`;
+  const made = [...files].slice(0, room).map((f, i) => {
     const image = /^image\/(png|jpeg|gif|webp)$/.test(f.type);
     const pasted = image && /^image\.\w+$/.test(f.name ?? '');
-    return { f, a: { key: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}`, name: label ?? (pasted ? 'Pasted image' : f.name || 'file'), kind: image ? 'image' : 'file', url: image ? URL.createObjectURL(f) : null, sub: sub ?? sizeWords(f.size), busy: true } };
+    return { f, a: { key: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}`, name: label ?? (pasted ? 'Pasted image' : f.name || 'file'), kind: image ? 'image' : 'file', url: image ? URL.createObjectURL(f) : null, blob: f, sub: sub ?? sizeWords(f.size), busy: true } };
   });
   S.atts.set(key, [...(S.atts.get(key) ?? []), ...made.map((m) => m.a)]);
   render();
@@ -2133,6 +2148,7 @@ function formsHtml(o) {
 
 // ---------- a session's files, and finding in a conversation ----------
 const files = createFiles({ S, render, copy });
+const preview = createPreview({ S, render, copy, picture: (f) => { S.lightbox = { list: [f], i: 0, from: document.activeElement }; drawLightbox(); } });
 // The files of the chat shown, or of the task beside it; where there is no folder to read, the dialog says why.
 function openFiles(inTask, path = null, line = null) {
   const t = inTask && S.route.task ? taskByRef(S.route.task) : null;
@@ -2492,6 +2508,13 @@ const ACTS = {
   keys: () => openLayer('keys'),
   jump: (el) => { const f = $(`#${el.dataset.feed}`); f.scrollTop = f.scrollHeight; },
   attach: (el) => $(`#${el.dataset.box}-file`).click(),
+  'att-open': (el) => {
+    const a = (S.atts.get(keyOf(el.dataset.box)) ?? []).find((x) => x.key === el.dataset.key);
+    if (!a) return;
+    const name = a.name === 'Pasted text' ? 'pasted-text.txt' : a.name;
+    preview.open({ name, blob: a.blob ?? null, url: a.blob ? null : fileUrl(a), image: a.kind === 'image' });
+  },
+  outputs: (el) => { S.overlay = { kind: 'outputs', session: el.dataset.session }; render(); },
   'att-remove': (el) => { const key = keyOf(el.dataset.box); const list = (S.atts.get(key) ?? []).filter((a) => a.key !== el.dataset.key); if (list.length) S.atts.set(key, list); else S.atts.delete(key); render(); },
   'reply-cancel': (el) => { S.reply.delete(keyOf(el.dataset.box)); render(); $(`#${el.dataset.box}`).focus(); },
   mic: (el) => { if (S.voice) S.voice.stop(); else startVoice(el.dataset.box); },
@@ -2601,7 +2624,7 @@ function start() {
 <aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div><div class="col shells" id="tshells"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
 <div id="over"></div><div id="layer"></div><div id="lightbox"></div><div id="menu"></div><div id="tipl" class="tipl" role="status" hidden></div>`;
   const app = $('#app');
-  Object.assign(ACTS, files.acts);
+  Object.assign(ACTS, files.acts, preview.acts);
   // Which conversation was last used, for ⌘F.
   for (const ev of ['pointerdown', 'focusin']) app.addEventListener(ev, (e) => { if (e.target.closest?.('.findbar')) return; S.inPan = Boolean(e.target.closest?.('#pan')); }, true);
   app.addEventListener('click', (e) => {
@@ -2616,7 +2639,7 @@ function start() {
     if (artId && !link.closest('.art')) {
       const a = artOf(artId);
       const inTask = Boolean(link.closest('#pan')) && S.route.task;
-      if (a?.page) { e.preventDefault(); go({ pane: inTask ? 'tasks' : null, task: inTask ? S.route.task : null, art: artId }); return; }
+      if (a?.page) { e.preventDefault(); if (S.overlay?.kind === 'outputs') S.overlay = null; go({ pane: inTask ? 'tasks' : null, task: inTask ? S.route.task : null, art: artId }); return; }
       if (a) { markSeen(a); if (S.route.pages) render(); }
       if (sideWindow(link.href)) { e.preventDefault(); if (S.overlay?.kind === 'pages') { S.overlay = null; render(); } return; }
     }
@@ -2768,9 +2791,17 @@ function start() {
   });
   // Drop: files dragged anywhere over the chat go to its box, over the task panel to the task's.
   const dragBox = (e) => ([...(e.dataTransfer?.types ?? [])].includes('Files') ? (e.target.closest?.('#pan') && boxOpen('tsay') ? 'tsay' : boxOpen('say') ? 'say' : null) : null);
-  document.addEventListener('dragover', (e) => { const box = dragBox(e); if (!box) return; e.preventDefault(); if (S.dropBox !== box) { S.dropBox = box; render(); } });
+  // Where there is no message box to take them, the pointer says no, and the browser doesn't open a file in place of the app.
+  const filesDragged = (e) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+  document.addEventListener('dragover', (e) => {
+    if (!filesDragged(e)) return;
+    e.preventDefault();
+    const box = dragBox(e);
+    if (!box) { e.dataTransfer.dropEffect = 'none'; return; }
+    if (S.dropBox !== box) { S.dropBox = box; render(); }
+  });
   document.addEventListener('dragleave', (e) => { if (S.dropBox && !e.relatedTarget) { S.dropBox = null; render(); } });
-  document.addEventListener('drop', (e) => { const box = dragBox(e); if (!box) return; e.preventDefault(); S.dropBox = null; addFiles(box, [...e.dataTransfer.files]); });
+  document.addEventListener('drop', (e) => { if (!filesDragged(e)) return; e.preventDefault(); const box = dragBox(e); if (!box) return; S.dropBox = null; addFiles(box, [...e.dataTransfer.files]); });
   // A menu for what is under the pointer: by right-click, or by pressing and holding (a finger, or the mouse).
   document.addEventListener('contextmenu', (e) => {
     if (e.shiftKey) return; // the browser's own menu

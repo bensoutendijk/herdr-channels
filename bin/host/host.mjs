@@ -114,7 +114,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
 
   const sessionEnv = (spec) => {
     const base = cleanEnv(env());
-    const out = { ...base, ...(spec.env ?? {}), CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1', CLAUDE_CODE_ARTIFACT: '1' };
+    const out = { ...base, ...(spec.env ?? {}), CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1', CLAUDE_CODE_ARTIFACT: '1', CLAUDE_CODE_ATTACHMENTS_BY_PATH: '1' };
     if (spec.pathPrefix?.length) out.PATH = [...spec.pathPrefix, out.PATH ?? ''].join(delimiter);
     return out;
   };

@@ -22,7 +22,8 @@ import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zlib, gzipSync } from 'node:zlib';
 import { findTranscript, readLive } from './harness/claude.mjs';
 import { liveOutputs, plainOutput, tailOf } from './live.mjs';
-import { BrowseError, findFiles, listDir, pictureAt, readFileAt } from './web-files.mjs';
+import { BrowseError, findFiles, fileAt, listDir, pictureAt, readFileAt } from './web-files.mjs';
+import { SEND_TOOL, sendFile, sentOf, sentPath } from './sent-files.mjs';
 
 import * as P from './prompts.mjs';
 import { counted, gitChanges } from './changes.mjs';
@@ -95,6 +96,7 @@ export function stepOf(name, input = {}) {
     case 'SendMessage': return { kind: 'tool', verb: 'Sent a message to', what: oneLine(input.to ?? input.recipient, 60) || 'another session' };
     case 'Agent': case 'Task': return { kind: 'agent', verb: 'Asked a helper to', what: oneLine(input.description, 60) };
     case 'Workflow': return { kind: 'workflow', verb: 'Ran the workflow', what: oneLine(input.name || /name:\s*['"]([^'"]+)['"]/.exec(`${input.script ?? ''}`)?.[1] || 'workflow', 60) };
+    case SEND_TOOL: return { kind: 'send', verb: 'Sent', what: oneLine([input.files].flat().map((f) => file(f).split('/').pop()).join(', '), 90) };
     case 'AskUserQuestion': return { kind: 'ask', verb: 'Asked', what: oneLine(input.questions?.map((q) => q.question).join(' '), 90) };
     case 'Artifact': if ((input.action ?? 'publish') === 'publish' && !input.asset) return { kind: 'write', verb: 'Published', what: file(input.file_path) || oneLine(input.title, 60) || 'an artifact' };
     // falls through
@@ -254,8 +256,9 @@ export function stepsLine(steps) {
   const published = of('write').filter((s) => s.verb === 'Published').length;
   if (published) parts.push(say(published, 'published a page', 'published # pages'));
   if (n('agent')) parts.push(say(n('agent'), 'asked a helper', 'asked # helpers'));
+  if (n('send')) parts.push(say(n('send'), 'sent you a file', 'sent you files # times'));
   if (n('ask')) parts.push('asked you');
-  const rest = steps.filter((s) => !['command', 'read', 'fetch', 'search', 'edit', 'write', 'agent', 'ask'].includes(s.kind));
+  const rest = steps.filter((s) => !['command', 'read', 'fetch', 'search', 'edit', 'write', 'agent', 'send', 'ask'].includes(s.kind));
   if (rest.length) parts.push(rest.length === 1 && rest[0].verb === 'Used' ? `used ${rest[0].what}` : say(rest.length, 'used a tool', 'used # tools'));
   const line = parts.join(', ');
   return line ? line[0].toUpperCase() + line.slice(1) : '';
@@ -370,6 +373,9 @@ export function threadReader({ detail = false, side = false } = {}) {
     if (step) step.job = job.id;
   };
   const items = [];
+  // What the session handed the person: the files it sent and the pages it published, oldest first, each once.
+  const made = new Map();
+  const hand = (key, o) => { made.delete(key); made.set(key, o); if (made.size > 100) made.delete(made.keys().next().value); };
   const calls = new Map(); // tool_use id → its step, for the result that follows
   const open = new Map(); // tool_use id → a call of the session's own that hasn't answered yet
   const answered = (use) => { open.delete(use); const s = calls.get(use); if (s) delete s.running; };
@@ -540,6 +546,15 @@ export function threadReader({ detail = false, side = false } = {}) {
             const [a, b] = old ? [items[was - 1], items[was]] : [];
             if (a?.t === 'steps' && b?.t === 'steps') { a.steps.push(...b.steps); if (b.pics) a.pics = [...(a.pics ?? []), ...b.pics].slice(-PICS); a.line = stepsLine(a.steps); items.splice(was, 1); }
             push({ t: 'artifact', id: `${id}-p`, at, art: pub.id, url: pub.url, title: pub.title ?? old?.title ?? '', n: (old?.n ?? 0) + 1, page: pub.page, call: pub.call });
+            hand(pub.id, { t: 'page', art: pub.id, url: pub.url, title: pub.title ?? old?.title ?? '', at });
+          }
+          // Files sent to the person (bin/sent-files.mjs): cards of their own, where they were sent.
+          const call = inputs.get(b.tool_use_id);
+          const sent = call?.name === SEND_TOOL && !b.is_error && results.length === 1 ? sentOf(r.toolUseResult) : null;
+          if (sent) {
+            const files = sent.files.map(({ name, size, kind }) => ({ name, size, kind }));
+            push({ t: 'files', id: `${id}-f`, at, use: b.tool_use_id, caption: sent.caption, files });
+            for (const [n, f] of sent.files.entries()) hand(f.path, { t: 'file', use: b.tool_use_id, n, name: f.name, size: f.size, kind: f.kind, at });
           }
           const step = calls.get(b.tool_use_id);
           if (step && b.is_error) step.failed = true;
@@ -547,7 +562,6 @@ export function threadReader({ detail = false, side = false } = {}) {
           if (group) for (const [n] of imagesOf(b).entries()) group.pics = [...(group.pics ?? []), { use: b.tool_use_id, n, name: step.what || 'picture' }].slice(-PICS);
           if (step?.kind === 'command') seePrs(said);
           if (step && detail) step.detail = { ...step.detail, out: middle(plainOutput(answerText(said)), OUT_MAX) };
-          const call = inputs.get(b.tool_use_id);
           // A line that carries several answers has one `toolUseResult`: it can't be told whose it is.
           if (step && call && !b.is_error && results.length === 1 && r.toolUseResult && typeof r.toolUseResult === 'object') stepResult(step, call.name, call.input ?? {}, r.toolUseResult, { detail });
         }
@@ -623,7 +637,7 @@ export function threadReader({ detail = false, side = false } = {}) {
       if (out?.has(j.id)) return { ...j, state: 'stopped', ended: census.at ?? null };
       return !working && j.fg ? { ...j, state: 'stopped' } : { ...j };
     });
-    return { title, model, effort, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
+    return { title, model, effort, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, made: [...made.values()], items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
   };
   // When the turn under way began: the time of the line that set it going.
   const line = (text) => {
@@ -1546,6 +1560,28 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       res.writeHead(200, { 'content-type': picture.type, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' });
       return res.end(picture.data);
     }
+    if (req.method === 'GET' && path === 'sent') {
+      // A file the session sent the person: only one its own transcript says it sent.
+      const session = url.searchParams.get('session') ?? '';
+      const use = url.searchParams.get('use') ?? '';
+      const n = Number(url.searchParams.get('n')) || 0;
+      if (!SESSION.test(session) || !/^[\w-]{1,128}$/.test(use)) return send(res, 400, { error: 'No such file.' });
+      const cv = await conv(session);
+      let at = cv.file ? sentPath(readFileSync(cv.file, 'utf8'), use, n) : null;
+      if (!at) return send(res, 404, { error: 'This conversation didn’t send that file.' });
+      const name = basename(at);
+      // A task on another computer: the file is fetched from there, once.
+      if (cv.away) {
+        const into = join(dir, 'far', 'sent', createHash('sha1').update(`${session}\n${use}\n${n}`).digest('hex').slice(0, 16), name);
+        if (!existsSync(into)) {
+          const got = await far.fetch(cv.away.ref, at, into);
+          if (got.trouble) return send(res, 502, { error: `${cv.away.machine} didn’t answer, so the file couldn’t be fetched.` });
+        }
+        at = into;
+      }
+      if (sendFile(res, at, { name, view: url.searchParams.has('view') })) return undefined;
+      return send(res, 404, { error: cv.away ? `That file isn’t on ${cv.away.machine} any more, or is over 16 MB.` : 'That file isn’t there any more.' });
+    }
     if (req.method === 'GET' && path.startsWith('files/')) {
       // The session's folder (bin/web-files.mjs): list it, find a file in it, read one. Only on this computer.
       const session = url.searchParams.get('session') ?? '';
@@ -1560,6 +1596,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         if (what === 'list') return send(res, 200, { root: cwd, ...(await listDir(cwd, want, home)) });
         if (what === 'find') return send(res, 200, { root: cwd, ...(await findFiles(cwd, url.searchParams.get('q') ?? '')) });
         if (what === 'read') return send(res, 200, { root: cwd, ...(await readFileAt(cwd, want, home)) });
+        if (what === 'download') {
+          const f = fileAt(cwd, want, home);
+          if (sendFile(res, f.path, { name: f.name, view: url.searchParams.has('view') })) return undefined;
+        }
         if (what === 'raw') {
           const picture = pictureAt(cwd, want, home);
           res.writeHead(200, { 'content-type': picture.type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' });
@@ -1756,9 +1796,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const id = decodeURIComponent(path.slice('file/'.length));
       const at = uploads && UPLOAD.test(id) ? join(uploads, id) : null;
       if (!at || !existsSync(at)) return send(res, 404, { error: 'That file is gone.' });
-      const type = PICTURES[extname(id).toLowerCase()];
-      res.writeHead(200, { 'content-type': type ?? 'application/octet-stream', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', ...(type ? {} : { 'content-disposition': `attachment; filename="${id.slice(13)}"` }) });
-      return res.end(readFileSync(at));
+      if (sendFile(res, at, { name: id.slice(13), view: url.searchParams.has('view'), cache: 'private, max-age=86400' })) return undefined;
+      return send(res, 404, { error: 'That file is gone.' });
     }
     if (req.method !== 'POST') return send(res, 405, { error: 'Not something this page can do.' });
     if (path === 'upload') {

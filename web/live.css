@@ -453,3 +453,34 @@ li.check.done>.cbx{background:var(--acc);border-color:var(--acc);color:#fff}
 .find-n{font-size:12px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px}
 ::highlight(find){background-color:rgba(240,160,97,.35)}
 ::highlight(find-at){background-color:#f08a3c;color:#1c1206}
+
+/* Files sent, files attached, and a look at one (web/preview.js). */
+.msg.sentf{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.sent-cap{color:var(--mut);font-size:12.5px}
+.sent-pics .thumb{width:240px;height:170px}
+.sent-pics .thumb img{object-fit:contain}
+.fcards{display:flex;flex-wrap:wrap;gap:8px;max-width:100%}
+.msg.me .fcards{justify-content:flex-end}
+.fcard{display:flex;align-items:center;gap:2px;padding-right:6px;border-radius:10px;background:var(--bub);color:var(--tx);max-width:100%}
+.fc-open{display:flex;align-items:center;gap:8px;min-width:0;min-height:44px;padding:4px 6px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;text-decoration:none;cursor:pointer}
+.fx{min-width:34px;height:32px;border-radius:6px;background:var(--bg);display:grid;place-items:center;font-size:10.5px;color:var(--ico)}
+.fn{display:flex;flex-direction:column;min-width:0;font-size:12.5px;line-height:1.3}
+.fn b{font-weight:500;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fn small{color:var(--mut);font-size:11.5px}
+.fcard a.ib{display:inline-grid;place-items:center;color:var(--mut)}
+.att-open{display:flex;align-items:center;gap:8px;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.dlg.outs{width:420px;max-height:80vh}
+.outs .dlg-bd{display:flex;flex-direction:column;gap:6px;overflow-y:auto}
+.out-row .fcard{width:100%}
+.out-row .fc-open{flex:1}
+.dlg.pv{width:min(860px,94vw);height:min(700px,86vh)}
+.pv-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dlg.pv .code-cp,.fv-hd a.code-cp{text-decoration:none;display:inline-flex;align-items:center;font-size:12px;flex:none}
+.pv-bd{flex:1;min-height:0;overflow:auto;padding:12px 16px}
+.pv-md.bub{background:transparent;max-width:none;padding:0}
+.fv-scroll>.pv-md.bub{padding:10px 14px}
+.pv-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px}
+.pv-table{overflow:auto}
+.pv-table table{border-collapse:collapse;font-size:12.5px}
+.pv-table th,.pv-table td{border:1px solid var(--line);padding:4px 10px;text-align:left;white-space:pre-wrap;vertical-align:top}
+.pv-table th{background:var(--bub);position:sticky;top:0}
