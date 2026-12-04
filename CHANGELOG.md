@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.5.2](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.1...v3.5.2) (2026-12-04)
+
+### Bug Fixes
+
+* Archiving a channel closes its chat instead of leaving it running ([#147](https://github.com/bensoutendijk/herdr-channels/issues/147)) ([c60a8a7](https://github.com/bensoutendijk/herdr-channels/commit/c60a8a718bdcceb12a74d481b879a8a932c83774))
+
 ## [3.5.1](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.0...v3.5.1) (2026-12-04)
 
 ### Bug Fixes
