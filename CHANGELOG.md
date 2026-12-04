@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.5.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.4.3...v3.5.0) (2026-12-04)
+
+### Features
+
+* Channels installs and updates itself on a Linux server, with no terminal app ([#145](https://github.com/bensoutendijk/herdr-channels/issues/145)) ([d78d62f](https://github.com/bensoutendijk/herdr-channels/commit/d78d62f37b620ffe5fc8221a81326f2c119930e0))
+
 ## [3.4.3](https://github.com/bensoutendijk/herdr-channels/compare/v3.4.2...v3.4.3) (2026-12-04)
 
 ### Bug Fixes
