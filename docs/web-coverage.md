@@ -70,7 +70,7 @@ before the terminal parts were removed.
 | Reading back through a long conversation | works | works | Opens at its end; older messages load as you scroll up. |
 | Tool calls, folded | works | works | One line, opens to commands, output and edits. |
 | Pictures a tool made or read (screenshots, charts) | works | works | Thumbnails under the work, which open large. A subagent's pictures are not shown. |
-| Notification when it needs you or finishes | partly | partly | A browser notification while the page is open but not in front (permission asked at your first message). Nothing once the page is closed; no phone push. |
+| Notification when it needs you or finishes | partly | partly | A browser notification while the page is open but not in front (permission asked at your first message). With the page closed, Web Push once turned on in Channel settings (row 34); only the test message was tried with a real push service. |
 | Working indicator | works | works | Each call under way and how long for, else Thinking, Writing, Working or Compacting with the turn’s time and tokens; “Needs your input” while it waits on you (the last not tried). Another computer’s task: Working and the calls only. |
 | To-do list | works | works | Drawn as it changes. |
 | Subagents | works | works | In the strip, each marked Helper, with what it is on, its steps and how long it has run; opens to its work. Also for a task on another computer. |
@@ -232,7 +232,7 @@ they run is pull request 140, so it has no row.
 | 31 | Copying a code block's command or a step's output | A copy button on each. | Code blocks, and a step’s command and output. Not tried in a browser. | closed |
 | 32 | Asking aside without disturbing the turn (side chat) | A side chat (⌘;). | Missing. | open |
 | 33 | Find in the conversation | ⌘F over the whole conversation. | ⌘F loads the older messages and finds in the whole conversation (not inside folded work). Not tried in a browser. | closed |
-| 34 | Notified when the page is closed | Phone and desktop push. | Only while a page is open. | open |
+| 34 | Notified when the page is closed | Phone and desktop push. | Web Push, turned on per browser in Channel settings: finished responses, questions and permissions, scheduled tasks and code updates (tasks), each with its toggle, sent while no page is in view, under the channel’s quiet and blocked-only rules. Needs localhost or https, and the server and browser running. A chat’s finish is told only for chats the session host runs. Tried in Chrome in a chat’s settings: subscribed, and a test message arrived through its real push service. Events were tested against a fake push service only; not tried: a task, a pressed notification, Safari, a phone. | partly |
 | 35 | A suggested next prompt | Offered in grey. | Offered as the box’s grey text; Tab or → takes it. Tried in a chat; not tried in a task. | closed |
 | 36 | Fork from a message | A button on each message. | Missing (a channel is one conversation; a task could start from here). | open |
 | 37 | Files Claude sends you | Pictures and file cards in the conversation, each to preview or download. | The same, in a chat; a click previews (markdown drawn, CSV as a table, PDF in the browser). A task not tried live. | closed |
@@ -244,7 +244,7 @@ they run is pull request 140, so it has no row.
 | 43 | The network gone and back, or the computer asleep | Says the connection was lost; tries again on request. | Says so, and opens its stream again by itself when the network is back or after a long sleep. Not tried on another device. | closed |
 | 44 | A reload | The message being written is kept. | Drafts are kept, and the chat and a task open where they were being read (the task not tried). | closed |
 | 45 | A conversation still loading | A loading state. | "Opening the conversation…" instead of the empty channel’s greeting. Not tried in a browser. | closed |
-| 46 | Told while away that a turn failed, and how much waits | Push notifications for finished responses and questions. | The notification says "stopped on an error"; the installed app’s icon carries the count of what needs you. Not tried. Only while a page is open (row 34). | partly |
+| 46 | Told while away that a turn failed, and how much waits | Push notifications for finished responses and questions. | The notification says "stopped on an error"; the installed app’s icon carries the count of what needs you. Not tried. With the page closed, a failed turn is pushed too (row 34); how much waits is only on the icon while a page is open. | partly |
 | 47 | A reply as it is written | Words come in evenly, and the markdown never shows half-typed. | Paced onto the page word by word; an open bold, code or link and a table not yet begun are tidied (tried in a chat). | closed |
 | 48 | The list of helpers and commands | "Running N" with each one’s name, time and stop; a helper’s own sub-jobs nested under it. | A count of what is working, each with its name, kind, what it is on, time and stop. A helper’s own background commands are not listed under it. | partly |
 | 49 | Compacting | "Compacting session" while it runs, then how many tokens it compacted from. | The same two lines (tried in a chat). | closed |

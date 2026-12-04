@@ -19,6 +19,7 @@ import { createFind } from './find.js';
 import { createPreview, fileCard, outputsHtml, previewHtml, sentHtml } from './preview.js';
 import { mentionAt, mentionHtml, mentionPut } from './mention.js';
 import { canQueue, laterOf, queueHint, queueHtml, suggestionOf, unreadCap, unreadOf } from './queue.js';
+import { drawPush, loadPush, pushActs, pushOn, startPush } from './push.js';
 import { highlight } from './highlight.js';
 import { ic, st } from './icons.js';
 import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
@@ -1171,7 +1172,7 @@ function overlayHtml() {
   if (o?.kind === 'edit-channel') {
     return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:480px;max-height:90vh" data-form="edit-channel" role="dialog" aria-label="Channel settings"><div class="dlg-hd"><span style="flex:1">Channel settings</span></div>
 <div class="dlg-bd" style="overflow-y:auto"><div style="display:flex;gap:12px"><div class="fld" style="width:84px"><label for="ec-icon">Icon</label><input id="ec-icon" name="icon" value="${esc(o.icon)}" autocomplete="off" maxlength="8" placeholder="🛒"></div><div class="fld" style="flex:1"><label for="ec-name">Name</label><input id="ec-name" name="name" value="${esc(o.name)}" autocomplete="off" required pattern="[a-z0-9][a-z0-9._\\-]*" title="Lower case letters, digits, dots, dashes and underscores" maxlength="48"></div></div>
-<div class="fld"><label for="ec-desc">Instructions</label><textarea id="ec-desc" name="description" style="min-height:140px" ${o.loading ? 'disabled placeholder="Opening…"' : 'placeholder="What this channel is for, and anything its chat should always know."'}>${esc(o.description ?? '')}</textarea><span class="help">The chat reads this every time it starts. A change reaches a running chat when it next restarts.</span></div>${can('notify') ? `<div class="fld"><label for="ec-notify">When tasks interrupt the chat</label><textarea id="ec-notify" name="notify" maxlength="1500" ${o.loading ? 'disabled' : ''} placeholder="One rule a line, e.g. Only when a task is blocked or fails. Quiet 22:00 to 07:00.">${esc(o.notify ?? '')}</textarea><span class="help">Empty: it is told when a task it started finishes, fails or asks.</span></div>` : ''}${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
+<div class="fld"><label for="ec-desc">Instructions</label><textarea id="ec-desc" name="description" style="min-height:140px" ${o.loading ? 'disabled placeholder="Opening…"' : 'placeholder="What this channel is for, and anything its chat should always know."'}>${esc(o.description ?? '')}</textarea><span class="help">The chat reads this every time it starts. A change reaches a running chat when it next restarts.</span></div>${can('notify') ? `<div class="fld"><label for="ec-notify">When tasks interrupt the chat</label><textarea id="ec-notify" name="notify" maxlength="1500" ${o.loading ? 'disabled' : ''} placeholder="One rule a line, e.g. Only when a task is blocked or fails. Quiet 22:00 to 07:00.">${esc(o.notify ?? '')}</textarea><span class="help">Empty: it is told when a task it started finishes, fails or asks.</span></div>` : ''}<div id="ec-push"></div>${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
 <div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.loading || o.busy ? 'disabled' : ''}>${o.busy ? 'Saving…' : 'Save'}</button></div></form></div>`;
   }
   if (o?.kind === 'files') return dialogHtml();
@@ -1348,6 +1349,7 @@ function render() {
   // What a command printed is first shown at its end, as it was while it ran; scrolled from there, it stays put.
   for (const el of document.querySelectorAll('pre[data-end]:not([data-seen])')) { if (!el.clientHeight) continue; el.dataset.seen = ''; el.scrollTop = el.scrollHeight; }
   put('over', overlayHtml());
+  drawPush();
   files.draw();
   find.refresh();
   drawJump('feed', 'col', c?.id ?? null);
@@ -1425,6 +1427,8 @@ function tellOutside() {
 }
 function notify(key, w) {
   if ((document.visibilityState === 'visible' && document.hasFocus()) || globalThis.Notification?.permission !== 'granted') return;
+  // A browser subscribed to push is told by the server while the page is hidden: not twice.
+  if (document.visibilityState !== 'visible' && pushOn()) return;
   try {
     const n = new Notification(w.title, { body: w.body, tag: key, icon: '/icon.svg' });
     n.onclick = () => { window.focus(); go(w.to); n.close(); };
@@ -2637,6 +2641,7 @@ async function loadRuns(name, all = false) {
 }
 
 const ACTS = {
+  ...pushActs,
   'cc-tab': (el) => openClaude(S.overlay.who, el.dataset.view),
   'cc-remove': async (el) => { if (await claudeDo('claude-permission', { scope: el.dataset.scope, list: el.dataset.list, value: el.dataset.value, remove: true })) loadClaude(); },
   'cc-plugin': async (el) => {
@@ -2760,6 +2765,7 @@ const ACTS = {
   'edit-channel': async () => {
     const c = current();
     if (!c) return;
+    loadPush();
     S.overlay = { kind: 'edit-channel', was: c.name, name: c.name, icon: c.icon ?? '', description: '', loading: true };
     render();
     const d = await fetch(`/api/describe?channel=${encodeURIComponent(c.name)}`).then((r) => r.json()).catch(() => ({}));
@@ -3221,6 +3227,7 @@ function start() {
     if (hiddenAt && Date.now() - hiddenAt > 5 * 60_000) again();
     hiddenAt = null;
   });
+  startPush({ open: (to) => go(to) });
   S.route = readRoute();
   // The page came with the list and the conversations its address shows: they are drawn before anything is asked.
   let came = null;

@@ -42,11 +42,12 @@ import { mentionList } from './web-mention.mjs';
 import { QUEUE_ACTIONS, QUEUE_PROTOCOL, queueAction, queuedView } from './web-queue.mjs';
 import { middle, startShell } from './shell.mjs';
 import { createShellRuns } from './web-shell.mjs';
+import { createPush } from './web-push.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
 // what isn't ready yet before it goes without; `window` how much of a conversation a page is first given.
-export const WEB = { commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
+export const WEB = { commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, pushMs: 5000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const CODE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(CODE, 'web');
 // What a server exits with to be started again on the code that is installed now (see `web` below).
@@ -965,7 +966,9 @@ export function chatAnswer(record, data) {
 // `ask(cwd, wants)` asks a headless Claude Code started in `cwd` (bin/slash.mjs, askClaude); `chatCwd` is the folder
 // a chat runs in before it has said anything. `warm` keeps the list, and the open channels' chats, ready while no page
 // is open, so the first page to open waits for neither (what `channels web` runs with).
-export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null, startCommand = startShell }) {
+export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null, startCommand = startShell, pushing = null }) {
+  // Notifications with no page open (bin/web-push.mjs), kept in the store: a server without one sends none.
+  const pushes = dir ? createPush({ dir, log, ...pushing }) : null;
   const can = (f) => !features || features.includes(f);
   // This command's own store moves a chat to the host when it is written to. A store with its own command says
   // itself which chats are hosted (runs_on): the page never moves one there.
@@ -1009,7 +1012,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const viewHere = (h) => ({ ...hostedView(h), ...(h && hostProtocol >= QUEUE_PROTOCOL ? { queued: queuedView(h, messageParts), suggestion: h.suggestion ?? null } : {}) });
   const hostChanged = (session) => {
     if (session) look(session);
-    listSoon ??= setTimeout(() => { listSoon = null; if (clients.size) lookList(); }, 60);
+    listSoon ??= setTimeout(() => { listSoon = null; if (clients.size || pushes?.watching()) lookList(); }, 60);
   };
   const sayPartial = (session) => {
     for (const c of clients) if (c.threads.has(session)) event(c.res, 'partial', { session, text: partials.get(session) ?? '' });
@@ -1409,6 +1412,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       listText = text;
       listHash = hash;
       listAt = Date.now();
+      if (pushes?.watching()) pushes.look(JSON.parse(text)).catch((err) => log(`push: ${err.message}`));
       return { text, changed };
     }).finally(() => { listing = null; });
     return mine.then(({ text, changed }) => {
@@ -1498,7 +1502,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const releases = clients.size || keepUpdating;
     if (releases && !releaseTimer) { releaseTimer = setInterval(lookRelease, WEB.updateMs); releaseTimer.unref?.(); lookRelease(); }
     if (!releases && releaseTimer) { clearInterval(releaseTimer); releaseTimer = null; }
-    if (!listTimer && (clients.size || warm)) { listTimer = setInterval(() => { if (clients.size || Date.now() - listAt >= WEB.idleMs) lookList(); }, WEB.listMs); listTimer.unref?.(); }
+    if (!listTimer && (clients.size || warm)) { listTimer = setInterval(() => { if (clients.size || Date.now() - listAt >= (pushes?.watching() ? WEB.pushMs : WEB.idleMs)) lookList(); }, WEB.listMs); listTimer.unref?.(); }
     if (clients.size && !threadTimer) { threadTimer = setInterval(lookThreads, WEB.threadMs); threadTimer.unref?.(); }
     if (!clients.size && threadTimer) { clearInterval(threadTimer); threadTimer = null; }
     if (!clients.size && listTimer && !warm) { clearInterval(listTimer); listTimer = null; }
@@ -1627,10 +1631,34 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     return text ? JSON.parse(text) : {};
   }
 
+  // The page's side of notifications with no page open: the server's key, this browser's subscription, and whether
+  // a page is being looked at.
+  async function pushApi(req, res, path) {
+    if (!pushes) return send(res, 422, { error: 'This server has nowhere to keep subscriptions, so it can’t send notifications.' });
+    if (req.method === 'GET' && path === 'push') return send(res, 200, { key: pushes.publicKey() });
+    if (req.method !== 'POST') return send(res, 405, { error: 'Not something this page can do.' });
+    const data = await body(req);
+    const endpoint = `${data.endpoint ?? ''}`;
+    if (path === 'push-presence') { pushes.presence(data.page, data.visible === true); return send(res, 200, { ok: true }); }
+    if (path === 'push-status') return send(res, 200, pushes.status(endpoint));
+    if (path === 'push-subscribe') {
+      const first = !pushes.watching();
+      const from = `${req.headers.origin ?? ''}`.startsWith('https://') ? req.headers.origin : null;
+      const said = pushes.subscribe(data, { from });
+      // What is already so isn't news to the one who just asked: where things stand is taken now.
+      if (first) await fresh().then((text) => pushes.look(JSON.parse(text))).catch((err) => log(`push: ${err.message}`));
+      return send(res, 200, said);
+    }
+    if (path === 'push-unsubscribe') return send(res, 200, pushes.unsubscribe(endpoint));
+    if (path === 'push-test') { const r = await pushes.test(endpoint); return send(res, r.ok ? 200 : 502, r); }
+    return send(res, 404, { error: 'No such thing.' });
+  }
+
   async function api(req, res, url) {
     const path = url.pathname.slice('/api/'.length);
     if (req.method === 'GET' && path === 'state') return send(res, 200, await fresh());
     if (req.method === 'GET' && path === 'version') return send(res, 200, hello());
+    if (path === 'push' || path.startsWith('push-')) return pushApi(req, res, path);
     let farTrouble = null;
     if (req.method === 'GET' && FAR_WEB.GET.includes(path)) {
       const away = await farTask(url.searchParams.get('ref') ?? url.searchParams.get('session'));
@@ -2177,7 +2205,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   // import map sends each to its marked address, and each is fetched at once, not when app.js asks).
   let shellHtml = { sig: '', html: '' };
   function shell() {
-    const names = readdirSync(root).filter((n) => /\.(js|css)$/.test(n)).sort();
+    // The service worker is registered at its own address, never loaded by the page.
+    const names = readdirSync(root).filter((n) => /\.(js|css)$/.test(n) && n !== 'sw.js').sort();
     const marks = Object.fromEntries(names.map((n) => [n, asset(join(root, n))?.mark]).filter(([, m]) => m));
     const page = asset(join(root, 'index.html'));
     const sig = `${page?.mark}:${JSON.stringify(marks)}`;
