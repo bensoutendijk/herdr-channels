@@ -165,8 +165,8 @@ test('a command on another machine is seen as it runs there, typed to, and stopp
   const handle = far.startShell('desk/e350c233-7594', 'echo hello; printf "name: "; read n; echo hi $n; sleep 60', { onData: (s) => { out += s; }, onExit: (e) => { ended = e; } });
   await until(() => /name: /.test(out));
   assert.equal(ended, null);
-  handle.write('ben\r');
-  await until(() => /hi ben/.test(out));
+  handle.write('ada\r');
+  await until(() => /hi ada/.test(out));
   handle.stop();
   await until(() => ended);
   assert.equal(ended.code, 130);
