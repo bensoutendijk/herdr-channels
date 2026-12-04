@@ -1,27 +1,25 @@
-// A channel's chat run by the session host (bin/host/) instead of a terminal: what the host is told to run, moving a
-// chat there and back, and `channels attend`, which does for those chats what a terminal chat's listener does
-// (task notices, routine runs, the prompt kept current). docs/programmatic-sessions-research.md.
+// Chats and tasks run by the session host (bin/host/), with no terminal: what the host is told to run, taking over
+// one still in a terminal or background job from before, and `channels attend`, which the host keeps running beside it
+// for its chats (task notices, routine runs, the prompt kept current). docs/programmatic-sessions-research.md.
 //
-// A chat the host runs is marked `chat.runs_on: "host"` in the store. It is the same Claude Code session, with the
-// same id and transcript; only who runs it changes, and one of the two runs it at a time: while it is marked, `channels
-// chat` opens nothing.
+// A chat or task the host runs is marked `runs_on: "host"` in the store. It is the same Claude Code session, with the
+// same id and transcript; only who runs it changes, and one of the two runs it at a time.
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  chatBusy, chatHarnessOf, ensureEverything, chatPrompt, chatRunning, chatSettings, cloudLook, cloudOn, listenTick, LISTEN, LOCAL, probeAttachLater,
-  readBuild, readStore, RESTART, runJudge, updateStore, useChatHarness,
+  ensureEverything, chatPrompt, chatSettings, cloudLook, cloudOn, listenTick, LISTEN, LOCAL, probeAttachLater,
+  readBuild, readStore, RESTART, runJudge, updateStore, useDefaultChat,
   dueNotices, noticeShown,
 } from './channels.mjs';
 import * as claude from './harness/claude.mjs';
 import { alive, exited, findTranscript, readLive } from './harness/claude.mjs';
 import * as P from './prompts.mjs';
-import { waitingFor } from './feed.mjs';
+import { inboxDir, waitingFor } from './feed.mjs';
 import { DEFAULT_HARNESS, harnessId } from './harness/index.mjs';
 import { hostClient } from './host/client.mjs';
 import { checkoutOf } from './host/host.mjs';
-import { killLeft } from './host/procs.mjs';
-import { readJournal, writeJournal } from './host/store.mjs';
+import { readJournal } from './host/store.mjs';
 
 export const ATTEND = { specMs: 60_000, stopMs: 30_000, moveMs: 30_000 };
 export const isHosted = (c) => c?.chat?.runs_on === 'host';
@@ -31,8 +29,8 @@ export const NO_HOST = 'The session host isn’t running on this computer. Insta
 // chat the same way.
 const CHAT_ENV = ['CHANNELS_MACHINE', 'CHANNELS_BIN', 'CHANNELS_REMOTE_CONTROL', 'CHANNELS_CLOUD', 'CHANNELS_CODEX', 'CHANNELS_CLAUDE'];
 
-// The permission mode a terminal chat would start in. A programmatic session starts in "default" unless told, so what
-// the person's settings say is passed on, and auto mode otherwise, as their terminal chats have.
+// The permission mode Claude Code itself would start in. A programmatic session starts in "default" unless told, so what
+// the person's settings say is passed on, and auto mode otherwise, as an interactive session would.
 export function permissionModeOf({ home, cwd }) {
   for (const file of [join(cwd, '.claude', 'settings.local.json'), join(cwd, '.claude', 'settings.json'), join(home, '.claude', 'settings.json')]) {
     try {
@@ -50,8 +48,8 @@ export function hostedSpec({ dir, deps, channel: c, env = process.env }) {
     cwd: deps.projects,
     claude: deps.claude,
     permissionMode: permissionModeOf({ home: deps.home, cwd: deps.projects }),
-    append: chatPrompt(dir, c.name, { projects: deps.projects, hosted: true }),
-    settings: chatSettings(dir, c.id, { hosted: true }),
+    append: chatPrompt(dir, c.name, { projects: deps.projects }),
+    settings: chatSettings(dir, c.id),
     env: own,
     ...(env.CHANNELS_BIN ? { pathPrefix: [dirname(env.CHANNELS_BIN)] } : {}),
     extraArgs: { name: `#${c.name}` },
@@ -63,15 +61,37 @@ export function hostedSpec({ dir, deps, channel: c, env = process.env }) {
 const register = (client, { dir, deps, channel: c }) => client.register(c.chat.session_id, { name: `#${c.name}`, tag: { kind: 'chat', channel: c.id }, spec: hostedSpec({ dir, deps, channel: c }) });
 const named = (dir, name) => readStore(dir).channels.find((c) => c.name === name && !c.archived_at);
 
-// Makes the host the one that runs a channel's chat. A chat open in a terminal moves only when it is idle with
-// nothing typed in its prompt; it is closed there first. Answers { hosted: true, session_id, moved } or
-// { hosted: false, why, stays } (`stays`: the chat is the host's already, and can't be reached now).
+// What a process of an earlier version recorded of a chat it ran in a terminal (chat-<channel id>.json), while it
+// still runs: { pid, session_id }.
+function terminalChat(dir, channelId) {
+  try {
+    const info = JSON.parse(readFileSync(join(dir, `chat-${channelId}.json`), 'utf8'));
+    return Number.isInteger(info?.pid) && alive(info.pid) ? info : null;
+  } catch { return null; }
+}
+// Ends an idle chat's Claude Code from before the host, and the process of this command around it. Answers why not,
+// or null once both are gone.
+async function stopTerminalChat({ deps, running, live }) {
+  if (live) {
+    if (live.status !== 'idle') return 'it is working';
+    try { process.kill(live.pid, 'SIGTERM'); } catch (err) { if (err.code !== 'ESRCH') return `it couldn’t be stopped (${err.code ?? err.message})`; }
+    if (!(await exited(deps, live.pid, ATTEND.stopMs))) return 'it didn’t close';
+  } else if (running) {
+    // No Claude Code of its own to close: the process around it is ended, which passes that on to one just starting.
+    try { process.kill(running.pid, 'SIGTERM'); } catch (err) { if (err.code !== 'ESRCH') return `it couldn’t be stopped (${err.code ?? err.message})`; }
+  }
+  if (running && alive(running.pid) && !(await exited(deps, running.pid, ATTEND.stopMs))) return 'it didn’t close';
+  return null;
+}
+
+// Makes the host the one that runs a channel's chat. One still open in a terminal from before is closed first, once it
+// is idle. Answers { hosted: true, session_id, moved } or { hosted: false, why, stays } (`stays`: the chat is the
+// host's already, and can't be reached now).
 export async function moveChat({ dir, deps, name, client = hostClient(dir) }) {
   let c = named(dir, name);
   if (!c) return { hosted: false, why: `There is no channel #${name}.` };
-  if (chatHarnessOf(c) !== DEFAULT_HARNESS) return { hosted: false, why: 'This channel’s chat runs on Codex, which stays in a terminal.' };
   if (!(await client.running())) return { hosted: false, why: NO_HOST, ...(isHosted(c) ? { stays: true } : {}) };
-  updateStore(dir, (s) => { const x = s.channels.find((y) => y.id === c.id); useChatHarness(x, DEFAULT_HARNESS); });
+  updateStore(dir, (s) => { useDefaultChat(s.channels.find((y) => y.id === c.id)); });
   c = named(dir, name);
   if (c.chat && c.chat.machine !== LOCAL) return { hosted: false, why: 'This chat was started on another computer.' };
   if (isHosted(c)) {
@@ -80,19 +100,13 @@ export async function moveChat({ dir, deps, name, client = hostClient(dir) }) {
   }
 
   const id = c.chat?.session_id ?? randomUUID();
-  const running = chatRunning(dir, c.id);
-  const live = readLive(deps.home).get(id);
-  const open = live && alive(live.pid) ? live.pid : null;
-  if (!running && open) return { hosted: false, why: 'This chat is open in Claude Code somewhere else. It moves here once that is closed.' };
-  if (running) {
-    if (!running.terminal) return { hosted: false, why: 'This chat is open in a terminal. It moves here once that is closed.' };
-    const busy = await chatBusy({ deps, chat: { terminal: running.terminal, suggestions: running.suggestions !== false, session_id: id, claude_pid: open, harness: DEFAULT_HARNESS } });
-    if (busy) return { hosted: false, why: `Its terminal chat can’t be moved just now: ${busy.why}.`, busy: true };
-  }
+  const running = terminalChat(dir, c.id);
+  const seen = readLive(deps.home).get(id);
+  const live = seen && alive(seen.pid) ? seen : null;
+  if (!running && live) return { hosted: false, why: 'This chat is open in Claude Code somewhere else. It moves here once that is closed.' };
 
   const was = c.chat;
-  // Marked first: from here on nothing opens it in a terminal.
-  updateStore(dir, (s) => {
+  const mark = () => updateStore(dir, (s) => {
     const x = s.channels.find((y) => y.id === c.id);
     x.chat = { ...(x.chat ?? { machine: LOCAL, session_id: id, started_at: new Date().toISOString() }), runs_on: 'host' };
     delete x.chat.keep;
@@ -101,42 +115,19 @@ export async function moveChat({ dir, deps, name, client = hostClient(dir) }) {
     updateStore(dir, (s) => { const x = s.channels.find((y) => y.id === c.id); x.chat = was; });
     return { hosted: false, why };
   };
-  if (running && open) {
-    try { process.kill(open, 'SIGTERM'); } catch (err) { if (err.code !== 'ESRCH') return back(`Its terminal chat couldn’t be stopped (${err.code ?? err.message}).`); }
-    if (!(await exited(deps, open, ATTEND.stopMs)) || !(await exited(deps, running.pid, ATTEND.stopMs))) return back('Its terminal chat didn’t close.');
+  if (running && live && live.status !== 'idle') return { hosted: false, why: 'Its terminal chat is working. It moves here once its turn is over.', busy: true };
+  // Marked first: from here on nothing opens it in a terminal.
+  mark();
+  if (running) {
+    const why = await stopTerminalChat({ deps, running, live });
+    if (why) return back(`Its terminal chat can’t be moved just now: ${why}.`);
   }
   try { await register(client, { dir, deps, channel: named(dir, name) }); } catch (err) { return back(err.message); }
   return { hosted: true, session_id: id, moved: Boolean(running) || Boolean(findTranscript(deps.home, id)) };
 }
 
-// Gives a channel's chat back to a terminal. Answers { released: true } or { released: false, why }.
-export async function releaseChat({ dir, deps, name, force = false, client = hostClient(dir) }) {
-  const c = named(dir, name);
-  if (!c) return { released: false, why: `There is no channel #${name}.` };
-  if (!isHosted(c)) return { released: false, why: 'Its chat runs in a terminal already.' };
-  const id = c.chat.session_id;
-  if (await client.running()) {
-    const r = await client.forget(id, { force });
-    if (r.busy) return { released: false, why: 'It is working, or has a message waiting. Try again once it is idle, or add --force to stop it.' };
-  } else {
-    // No host: its record is taken out, so a host that starts later doesn't open it a second time.
-    const journal = readJournal(dir);
-    const record = journal.sessions[id];
-    if (record) {
-      if (record.child) await killLeft(record.child, { sleep: deps.sleep });
-      delete journal.sessions[id];
-      writeJournal(dir, journal);
-    }
-  }
-  // Given back on purpose: it stays in its terminal until it is moved or messaged from the web app again.
-  updateStore(dir, (s) => { const x = s.channels.find((y) => y.id === c.id); if (x?.chat) { delete x.chat.runs_on; x.chat.keep = 'terminal'; } });
-  // The helper's lock on the channel goes with it: the terminal chat's own listener gives up when it finds one held.
-  rmSync(listenLock(dir, c.id), { force: true });
-  return { released: true, session_id: id };
-}
-
-// An archived channel's chat is closed as soon as it is free: let go by the session host, or its terminal's process
-// ended and the terminal removed. The conversation stays on disk, so a restored channel's chat carries on from it.
+// An archived channel's chat is closed as soon as it is free: let go by the session host, or, one still in a terminal
+// from before, its process ended. The conversation stays on disk, so a restored channel's chat carries on from it.
 // `only` is one channel's id. Answers [{ channel, closed }] for the chats that were running.
 export async function closeArchived({ dir, deps, only = null, client = hostClient(dir) }) {
   const out = [];
@@ -150,19 +141,11 @@ export async function closeArchived({ dir, deps, only = null, client = hostClien
       out.push({ channel: c.name, closed: !r.busy });
       continue;
     }
-    const running = chatRunning(dir, c.id);
+    const running = terminalChat(dir, c.id);
     if (!running) continue;
-    const live = readLive(deps.home).get(id);
-    const pid = live && alive(live.pid) ? live.pid : null;
-    const busy = running.terminal && deps.hc
-      ? await chatBusy({ deps, chat: { terminal: running.terminal, suggestions: running.suggestions !== false, session_id: id, claude_pid: pid, harness: chatHarnessOf(c) } })
-      : live?.status === 'busy' ? { why: 'it is working' } : null;
-    // A draft someone typed there is no reason to keep a channel they archived.
-    if (busy && !busy.draft) { out.push({ channel: c.name, closed: false }); continue; }
-    try { process.kill(pid ?? running.pid, 'SIGTERM'); } catch (err) { if (err.code !== 'ESRCH') throw err; }
-    const closed = await exited(deps, running.pid, ATTEND.stopMs);
-    if (closed && running.terminal && deps.hc) await deps.run(deps.hc, ['rm', running.terminal], { timeout: 15_000 });
-    out.push({ channel: c.name, closed });
+    const seen = readLive(deps.home).get(id);
+    const live = seen && alive(seen.pid) ? seen : null;
+    out.push({ channel: c.name, closed: !(await stopTerminalChat({ deps, running, live })) });
   }
   return out;
 }
@@ -280,23 +263,19 @@ export async function answerPrompt({ dir, record, answer, client = hostClient(di
   return 'applied';
 }
 
-// Moves a task that runs as a background session or in a terminal of its own to the host, only while nothing of it is
-// under way. Answers { hosted: true } or { hosted: false, why }.
+// Takes over a task that runs as a background session or in a terminal from before, only while nothing of it is under
+// way. Answers { hosted: true } or { hosted: false, why }.
 export async function moveTask({ dir, deps, channel, task: t, client = hostClient(dir) }) {
   const sid = t.session_id;
-  if (waitingFor(dir, sid).length) return { hosted: false, why: 'a message waits for it' };
   const live = readLive(deps.home).get(sid) ?? null;
   const running = live && alive(live.pid) ? live : null;
+  // A running one is given what waits for it by its channel; one that has ended gets it from the host.
+  if (running && waitingFor(dir, sid).length) return { hosted: false, why: 'a message waits for it' };
   const job = t.terminal ? claude.terminalJob(deps.home, sid, running) : claude.readJobs(deps.home).get(sid) ?? null;
   if (running) {
     if (!t.terminal && running.kind === 'interactive') return { hosted: false, why: 'it is open in Claude Code somewhere else' };
     const st = claude.sessionState(deps.home, sid, { live: running, job });
     if (running.status !== 'idle' || st.background || ['working', 'waiting_on_user', 'waiting_on_job'].includes(st.state)) return { hosted: false, why: `it isn’t idle (${st.state})` };
-    // Someone typing in its terminal keeps it there until the words are gone.
-    if (t.terminal) {
-      const busy = await chatBusy({ deps, chat: { terminal: t.terminal, suggestions: true, session_id: sid, claude_pid: running.pid, harness: DEFAULT_HARNESS } });
-      if (busy) return { hosted: false, why: busy.why };
-    }
   }
   if (!findTranscript(deps.home, sid)) return { hosted: false, why: 'it has no transcript here' };
   const name = running?.nameSource === 'derived' ? t.name : job?.name || running?.name || t.name;
@@ -314,6 +293,10 @@ export async function moveTask({ dir, deps, channel, task: t, client = hostClien
   mark((x) => { x.runs_on = 'host'; x.name = name; if (x.job) x.moved_from_job = x.job; x.job = null; delete x.terminal; });
   try {
     await registerTask(client, { dir, deps, channel, task: { ...t, name } });
+    for (const m of waitingFor(dir, sid)) {
+      await client.send(sid, { uuid: messageId(`waiting ${sid} ${m.id}`), text: m.content, from: 'person' });
+      rmSync(join(inboxDir(dir, sid), `${m.id}.queued`), { force: true });
+    }
   } catch (err) {
     mark((x) => { delete x.runs_on; x.job = was.job; if (was.terminal) x.terminal = was.terminal; });
     return { hosted: false, why: err.message };
@@ -321,11 +304,10 @@ export async function moveTask({ dir, deps, channel, task: t, client = hostClien
   return { hosted: true };
 }
 
-// Every chat still in a terminal moves to the host as soon as it is free, with nothing to send it. `tried` keeps when
+// Every chat not yet on the host moves to it as soon as it is free, with nothing to send it. `tried` keeps when
 // each was last looked at: a busy one is looked at again after ATTEND.moveMs.
 export async function moveIdle({ dir, deps, client, tried, log, now = Date.now() }) {
-  const waiting = readStore(dir).channels.filter((c) => !c.archived_at && c.chat && c.chat.machine === LOCAL && !isHosted(c)
-    && c.chat.keep !== 'terminal' && chatHarnessOf(c) === DEFAULT_HARNESS);
+  const waiting = readStore(dir).channels.filter((c) => !c.archived_at && c.chat && c.chat.machine === LOCAL && !isHosted(c));
   for (const c of waiting) {
     if (now - (tried.get(c.id)?.at ?? -Infinity) < ATTEND.moveMs) continue;
     let r;
@@ -367,22 +349,6 @@ export async function restResolved({ dir, client }) {
       await client.forget(t.session_id);
     }
   }
-}
-
-// `channels chat <name>` on a chat the host runs: it opens no second one. It waits, so that a terminal made for the
-// chat says where it is, and starts the chat there once it is given back.
-export async function waitHosted({ dir, channelId, name, loop, deps }) {
-  console.log(`#${name}'s chat runs in the web app now (channels web), without a terminal.\nTo bring it back here: channels host release ${name}`);
-  let over = false;
-  const stop = () => { over = true; };
-  for (const sig of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.once(sig, stop);
-  while (!over) {
-    const c = readStore(dir).channels.find((x) => x.id === channelId);
-    if (!c || c.archived_at) return 0;
-    if (!isHosted(c)) return loop ? RESTART : 0;
-    await deps.sleep(2000);
-  }
-  return 0;
 }
 
 // The same words are the same message to the host, however often they are handed over.

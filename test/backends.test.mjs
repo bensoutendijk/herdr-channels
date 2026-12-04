@@ -19,7 +19,7 @@ const note = (m, a) => appendFileSync(${JSON.stringify(log)}, JSON.stringify({ m
 export default function createBackend({ machine }) {
   return {
     id: 'fake',
-    features: ['machines', 'refresh'],
+    features: ['machines', 'seen'],
     async machines() { return [{ name: machine, connected: true }, { name: 'far', connected: true }]; },
     async call(name, op, args) {
       note(op, { name, args });
@@ -64,7 +64,7 @@ test('an adapter adds its features, and read and send on its machines go through
   const { adapter, run, calls } = setup(t);
   const extra = { CHANNELS_ADAPTER: adapter };
   const caps = JSON.parse(run(['capabilities', '--json'], extra).stdout);
-  assert.deepEqual(caps.features, [...FEATURES, 'machines']); // 'refresh' was already there: no repeat
+  assert.deepEqual(caps.features, [...FEATURES, 'machines']); // 'seen' was already there: no repeat
 
   const read = run(['read', `far/${ID}`, '--json'], extra);
   assert.equal(read.status, 0, read.stderr);

@@ -1,5 +1,7 @@
 # One system: herdr-channels is the core, the hub is an adapter
 
+> Written before the Herdr mod and the terminal parts were removed; channels is used in the web app now.
+
 Status: done, 2026-12-04. Replaces the plan of 2026-11-30 (a wide per-method adapter), which predates
 the web app and the session host.
 

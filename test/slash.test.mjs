@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { askClaude, commandList, NEVER, refusal, modelList, pickerRows, pickModel, promptShown, serverList, slashOf, turnRunning, typeSlash, usageList } from '../bin/slash.mjs';
+import { askClaude, commandList, NEVER, refusal, modelList, serverList, slashOf, usageList } from '../bin/slash.mjs';
 import { AS_SKILL, createApp, parseThread, relayOf } from '../bin/web.mjs';
 import { clearedTo } from '../bin/harness/claude.mjs';
 
@@ -101,55 +101,6 @@ test('a headless Claude Code is asked, and MCP servers are waited for', async ()
   await assert.rejects(askClaude('claude', '/work', ['initialize'], { spawner: () => { throw new Error('no claude'); } }), /no claude/);
 });
 
-const IDLE = 'said\n────\n❯ \n────\n  ⏵⏵ auto mode on';
-const PANEL = ' Settings\n ❯ 1. Theme\n   2. Other\n Esc to close';
-const BUSY = '❯ /context\n  ⎿  Queued\n────\n❯ Press up to edit queued messages\n────\n  ⏵⏵ auto mode on · esc to interrupt';
-const PICKER = ' Select model\n   1. Default (recommended)  Opus 5.5\n ❯ 2. Opus 5.5 ✔  For complex work\n   3. Haiku 5.5  Fastest\n s to use this session only';
-// A stand-in terminal: `screens` are what it shows on each read, the last one from then on.
-function fakeHc(screens) {
-  const calls = [];
-  let n = 0;
-  const hc = async (args) => { calls.push(args); return args[0] === 'read' ? { code: 0, out: screens[Math.min(n++, screens.length - 1)], err: '' } : { code: 0, out: '', err: '' }; };
-  return { hc, calls, keys: () => calls.filter((c) => c[0] === 'keys').map((c) => c.slice(2).join(' ')) };
-}
-
-test('a typed command is seen through: run, queued behind a turn, or closed when it drew a screen', async () => {
-  assert.equal(promptShown(IDLE), true);
-  assert.equal(promptShown(PANEL), false);
-  assert.equal(turnRunning(BUSY), true);
-  const ran = fakeHc([IDLE]);
-  assert.deepEqual(await typeSlash(ran.hc, 'w:1', '/compact', { ms: 1 }), { ok: true });
-  assert.deepEqual(ran.calls[0], ['send', 'w:1', '--', '/compact']);
-  const queued = fakeHc([BUSY]);
-  assert.deepEqual(await typeSlash(queued.hc, 'w:1', '/context', { ms: 1 }), { ok: true, queued: true });
-  assert.deepEqual(queued.keys(), [], 'Escape would stop the turn: never pressed while one runs');
-  const panel = fakeHc([PANEL, PANEL, PANEL, PANEL, IDLE]);
-  const r = await typeSlash(panel.hc, 'w:1', '/config', { tries: 3, ms: 1 });
-  assert.equal(r.ok, false);
-  assert.match(r.why, /\/config opens a screen that only works in a terminal/);
-  assert.deepEqual(panel.keys(), ['escape']);
-  const confirm = fakeHc([' Switch model?\n ❯ 1. Yes', IDLE]);
-  assert.deepEqual(await typeSlash(confirm.hc, 'w:1', '/model haiku', { ms: 1 }), { ok: true });
-  assert.deepEqual(confirm.keys(), ['enter']);
-});
-
-test('the model is switched for the session in Claude Code’s own picker', async () => {
-  assert.deepEqual(pickerRows(PICKER), [{ n: 1, label: 'Default (recommended)', at: false }, { n: 2, label: 'Opus 5.5', at: true }, { n: 3, label: 'Haiku 5.5', at: false }]);
-  const t = fakeHc([IDLE, PICKER, IDLE]);
-  assert.deepEqual(await pickModel(t.hc, 'w:1', 'Haiku 5.5', { ms: 1 }), { ok: true });
-  assert.deepEqual(t.calls.find((c) => c[0] === 'send'), ['send', 'w:1', '--', '/model']);
-  assert.deepEqual(t.keys(), ['down', 's']);
-  const up = fakeHc([IDLE, PICKER, IDLE]);
-  await pickModel(up.hc, 'w:1', 'Default (recommended)', { ms: 1 });
-  assert.deepEqual(up.keys(), ['up', 's']);
-  const busy = fakeHc([BUSY]);
-  assert.match((await pickModel(busy.hc, 'w:1', 'Haiku 5.5', { ms: 1 })).why, /Wait for this turn/);
-  assert.equal(busy.calls.some((c) => c[0] === 'send'), false);
-  const none = fakeHc([IDLE, PICKER, PICKER, IDLE]);
-  assert.match((await pickModel(none.hc, 'w:1', 'Nope 9', { ms: 1 })).why, /isn’t a model this session offers/);
-  assert.deepEqual(none.keys(), ['escape']);
-});
-
 const line = (o) => JSON.stringify(o);
 const AT = '2026-01-05T10:00:00.000Z';
 const user = (text, extra = {}) => line({ type: 'user', uuid: `u${Math.random()}`, timestamp: AT, message: { content: text }, ...extra });
@@ -225,33 +176,44 @@ test('a cleared chat is followed to the session it became', (t) => {
 // ---------- the server ----------
 const CHAT = 'bbbbbbbb-0000-4000-8000-000000000001';
 const TASK = 'bbbbbbbb-0000-4000-8000-000000000002';
-const TERM = 'bbbbbbbb-0000-4000-8000-000000000003';
-async function serving(t, { screens = [IDLE], features = null, far = false } = {}) {
+const HOSTED = 'bbbbbbbb-0000-4000-8000-000000000003';
+// A stand-in for the session host, with the chat as one it runs.
+function fakeHost() {
+  const calls = [];
+  const record = (name) => async (...args) => { calls.push([name, ...args]); return { ok: true }; };
+  return {
+    calls,
+    running: async () => true,
+    status: async () => ({ protocol: 2, sessions: [CHAT, HOSTED].map((id) => ({ id, state: 'idle', live: true, requests: [], queue: [], waiting: 0 })) }),
+    watch: () => () => {},
+    send: record('send'),
+    interrupt: record('interrupt'),
+    model: record('model'),
+  };
+}
+async function serving(t) {
   const home = mkdtempSync(join(tmpdir(), 'slash-'));
   const root = join(home, 'web');
   mkdirSync(root);
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>Channels</title>');
   const projects = join(home, '.claude', 'projects', '-work');
   mkdirSync(projects, { recursive: true });
-  for (const id of [CHAT, TASK, TERM]) writeFileSync(join(projects, `${id}.jsonl`), [user('Hello.', { cwd: home }), said('Hi.')].join('\n'));
-  const list = { machine: 'studio', channels: [{ id: 'ch_1', name: 'ops', chat: { session_id: CHAT }, tasks: [
-    { id: `studio/${TASK}`, machine: 'studio', session_id: TASK, terminal: null },
-    { id: `studio/${TERM}`, machine: 'studio', session_id: TERM, terminal: 'task-1' },
-    { id: `server/${TASK}`, machine: 'server', session_id: 'cccccccc-0000-4000-8000-000000000001', terminal: null },
+  for (const id of [CHAT, TASK, HOSTED]) writeFileSync(join(projects, `${id}.jsonl`), [user('Hello.', { cwd: home }), said('Hi.')].join('\n'));
+  const list = { machine: 'studio', channels: [{ id: 'ch_1', name: 'ops', chat: { session_id: CHAT, runs_on: 'host' }, tasks: [
+    { id: `studio/${TASK}`, machine: 'studio', session_id: TASK },
+    { id: `studio/${HOSTED}`, machine: 'studio', session_id: HOSTED, runs_on: 'host' },
+    { id: `server/${TASK}`, machine: 'server', session_id: 'cccccccc-0000-4000-8000-000000000001' },
   ] }] };
   const runs = [];
   const run = async (args, opts = {}) => {
     runs.push({ args, input: opts.input });
     if (args[0] === 'list') return { code: 0, out: `${JSON.stringify(list)}\n`, err: '' };
-    if (args[0] === 'chat' && args.includes('--follow')) return { code: 0, out: '{"session_id":"x","changed":true}\n', err: '' };
-    if (args[0] === 'chat') return { code: 0, out: '{"address":"w:chat","started":false}\n', err: '' };
-    if (args[0] === 'terminal') return { code: 0, out: '{"address":"w:task"}\n', err: '' };
     return { code: 0, out: '', err: '' };
   };
-  const term = fakeHc(screens);
+  const host = fakeHost();
   const asks = [];
   const ask = async (cwd, wants) => { asks.push({ cwd, wants }); return { initialize: ANSWER, mcp_status: { mcpServers: [{ name: 'db', status: 'connected', tools: [1] }] }, get_usage: { rate_limits: { limits: [{ kind: 'weekly_all', percent: 10 }] } } }; };
-  const make = (port) => createApp({ run, hc: term.hc, home, root, port, dir: join(home, 'store'), ask, chatCwd: home, features });
+  const make = (port) => createApp({ run, host, home, root, port, dir: join(home, 'store'), ask, chatCwd: home });
   const probe = make(0);
   await new Promise((done) => probe.listen(0, '127.0.0.1', done));
   const { port } = probe.address();
@@ -262,13 +224,14 @@ async function serving(t, { screens = [IDLE], features = null, far = false } = {
   const at = `http://127.0.0.1:${port}`;
   const post = async (path, body) => { const r = await fetch(`${at}/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: at }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
   const get = async (path) => (await fetch(`${at}/api/${path}`)).json();
-  return { post, get, runs, term, asks, home };
+  const sent = () => host.calls.filter((c) => c[0] === 'send').map((c) => [c[1], c[2].text]);
+  return { post, get, runs, host, sent, asks, home };
 }
 
 test('the page is told what a chat and each kind of task can run', async (t) => {
-  const { get, asks, home } = await serving(t, { features: ['chat-follow', 'task-terminal'] });
+  const { get, asks, home } = await serving(t);
   const chat = await get('commands?channel=ops');
-  assert.equal(chat.how, 'terminal');
+  assert.equal(chat.how, 'full');
   assert.equal(chat.commands.some((c) => c.name === 'clear'), false, 'a channel is one long conversation');
   assert.deepEqual(chat.models.map((m) => m.name), ['Default (recommended)', 'Haiku 5.5']);
   assert.deepEqual(asks[0], { cwd: home, wants: ['initialize'] });
@@ -276,11 +239,11 @@ test('the page is told what a chat and each kind of task can run', async (t) => 
   assert.equal(asks.length, 1, 'asked once, then kept');
   const words = await get(`commands?ref=studio/${TASK}`);
   assert.equal(words.how, 'words');
-  assert.deepEqual(words.commands.map((c) => c.name), ['tidy', 'count', 'docs'], 'a task with no terminal: its skills only');
+  assert.deepEqual(words.commands.map((c) => c.name), ['tidy', 'count', 'docs'], 'a task the host doesn’t run: its skills only');
   assert.deepEqual(words.models, []);
-  const term = await get(`commands?ref=studio/${TERM}`);
-  assert.equal(term.how, 'terminal');
-  assert.ok(term.commands.some((c) => c.name === 'compact') && !term.commands.some((c) => c.name === 'clear'), 'a task keeps its conversation');
+  const full = await get(`commands?ref=studio/${HOSTED}`);
+  assert.equal(full.how, 'full');
+  assert.ok(full.commands.some((c) => c.name === 'compact') && !full.commands.some((c) => c.name === 'clear'), 'a task keeps its conversation');
   const away = await get(`commands?ref=server/${TASK}`);
   assert.equal(away.how, 'none');
   assert.match(away.why, /runs on server/);
@@ -288,10 +251,10 @@ test('the page is told what a chat and each kind of task can run', async (t) => 
   assert.deepEqual((await get('usage')).limits, [{ label: 'This week, all models', percent: 10, resets: null }]);
 });
 
-test('words that would swap or end a session are answered, and never typed', async (t) => {
-  const { post, term, runs } = await serving(t, { features: ['chat-follow', 'task-terminal'] });
+test('words that would swap or end a session are answered, and never sent', async (t) => {
+  const { post, runs, sent } = await serving(t);
   for (const text of ['/clear', ' /clear ', '/CLEAR', '/reset', '/new', '/clear\nand more', '/resume', '/resume abc', '/continue', '/rewind', '/branch x', '/fork', '/exit', '/quit', '/logout', '/login', '/stop', '/restart', '/background', '/tui classic', '/cd /tmp', 'exit', 'Quit', ':q!']) {
-    for (const [path, body] of [['chat-send', { channel: 'ops' }], ['task-send', { ref: `studio/${TERM}` }], ['task-send', { ref: `studio/${TASK}` }], ['task-send', { ref: `server/${TASK}` }]]) {
+    for (const [path, body] of [['chat-send', { channel: 'ops' }], ['task-send', { ref: `studio/${HOSTED}` }], ['task-send', { ref: `studio/${TASK}` }], ['task-send', { ref: `server/${TASK}` }]]) {
       const r = await post(path, { ...body, text });
       assert.equal(r.status, 422, `${path} ${JSON.stringify(text)}`);
       assert.match(r.error, /isn’t used in channels|would switch|would end|from here|would move|quits Claude Code/);
@@ -300,51 +263,44 @@ test('words that would swap or end a session are answered, and never typed', asy
   // A file going with it changes nothing: Claude Code would still read the command.
   assert.equal((await post('chat-send', { channel: 'ops', text: '/clear', files: ['0123456789ab-a.txt'] })).status, 422);
   assert.equal((await post('task-start', { channel: 'ops', brief: '/exit' })).status, 422);
-  assert.equal(term.calls.filter((c) => c[0] === 'send').length, 0, 'nothing reached a terminal');
+  assert.deepEqual(sent(), [], 'nothing reached the host');
   assert.equal(runs.some((r) => r.args[0] === 'send' || r.args[0] === 'start'), false, 'nothing reached a task');
   assert.match((await post('chat-send', { channel: 'ops', text: '/clear' })).error, /^\/clear isn’t used in channels/);
   assert.equal(refusal('how do I exit vim?'), null);
   assert.equal(refusal('/tmp/exit is full'), null);
 });
 
-test('a command sent to a chat is typed, and one that can’t run says so', async (t) => {
-  const { post, term } = await serving(t, { features: ['chat-follow', 'task-terminal'] });
+test('a command sent to a chat goes to it, and one that can’t run says so', async (t) => {
+  const { post, sent } = await serving(t);
   assert.equal((await post('chat-send', { channel: 'ops', text: '/compact keep it short' })).ok, true);
-  assert.deepEqual(term.calls.find((c) => c[0] === 'send'), ['send', 'w:chat', '--', '/compact keep it short']);
-  const sends = () => term.calls.filter((c) => c[0] === 'send').length;
+  assert.deepEqual(sent(), [[CHAT, '/compact keep it short']]);
   for (const [text, why] of [['/focus', /only does something in a terminal/], ['/nope x', /isn’t a command this chat can run/], ['/effort', /needs <low\|high>/], ['/mcp', /view of its own/], ['/usage-credits', /opens a browser/]]) {
     const r = await post('chat-send', { channel: 'ops', text });
     assert.equal(r.status, 422, text);
     assert.match(r.error, why);
   }
-  assert.equal(sends(), 1, 'nothing was typed for those');
+  assert.equal(sent().length, 1, 'nothing was sent for those');
   assert.equal((await post('chat-send', { channel: 'ops', text: '/effort high' })).ok, true);
   assert.equal((await post('chat-send', { channel: 'ops', text: '/tmp/x is full' })).ok, true, 'a path is a message');
 });
 
-test('a command that draws a screen anyway is closed, and the person is told', async (t) => {
-  const { post, term } = await serving(t, { screens: [PANEL] });
-  const r = await post('chat-send', { channel: 'ops', text: '/compact' });
-  assert.equal(r.status, 422);
-  assert.match(r.error, /opens a screen that only works in a terminal/);
-  assert.ok(term.keys().includes('escape'));
-});
-
-test('a task takes commands in its terminal, or its skills as words when it has none', async (t) => {
-  const { post, term, runs } = await serving(t, { features: ['task-terminal'] });
-  assert.equal((await post('task-send', { ref: `studio/${TERM}`, text: '/compact' })).ok, true);
-  assert.deepEqual(term.calls.find((c) => c[0] === 'send'), ['send', 'w:task', '--', '/compact']);
-  assert.match((await post('task-send', { ref: `studio/${TERM}`, text: '/clear' })).error, /isn’t used in channels/);
+test('a task takes commands when the host runs it, or its skills as words when it doesn’t', async (t) => {
+  const { post, runs } = await serving(t);
+  assert.equal((await post('task-send', { ref: `studio/${HOSTED}`, text: '/compact' })).ok, true);
+  const sends = () => runs.filter((r) => r.args[0] === 'send');
+  assert.deepEqual(sends(), [{ args: ['send', `studio/${HOSTED}`, '--by', 'user', '--as-typed', '-'], input: '/compact' }]);
   assert.equal((await post('task-send', { ref: `studio/${TASK}`, text: '/count src' })).ok, true);
   assert.deepEqual(runs.at(-1), { args: ['send', `studio/${TASK}`, '--by', 'user', '-'], input: `/count src\n\n${AS_SKILL}` });
   assert.match((await post('task-send', { ref: `studio/${TASK}`, text: '/compact' })).error, /only its skills can be sent/);
   assert.match((await post('task-send', { ref: `server/${TASK}`, text: '/tidy' })).error, /runs on server/);
 });
 
-test('the model is switched from the page, for sessions with a terminal', async (t) => {
-  const { post, term } = await serving(t, { screens: [IDLE, PICKER, IDLE], features: ['task-terminal'] });
+test('the model is switched from the page, for sessions the host runs', async (t) => {
+  const { post, host } = await serving(t);
   assert.equal((await post('chat-model', { channel: 'ops', model: 'Haiku 5.5' })).ok, true);
-  assert.deepEqual(term.keys(), ['down', 's']);
+  assert.deepEqual(host.calls.at(-1), ['model', CHAT, 'haiku']);
+  assert.equal((await post('task-model', { ref: `studio/${HOSTED}`, model: 'Haiku 5.5' })).ok, true);
+  assert.deepEqual(host.calls.at(-1), ['model', HOSTED, 'haiku']);
   assert.match((await post('chat-model', { channel: 'ops', model: 'GPT' })).error, /isn’t a model this session offers/);
   assert.equal((await post('task-model', { ref: `studio/${TASK}`, model: 'Haiku 5.5' })).status, 422);
 });

@@ -170,7 +170,7 @@ expected), a LaunchAgent, the host. Nothing in the design needs a channel, a plu
 | 5 | Codex chats with no terminal (try it first) | 300 |
 | 6 | The hub: use the host's API, move its channels onto the core | 800 |
 | 7 | Other machines: a host on each, store verbs for send, answer and an event stream | 500 |
-| 8 | Remove the Herdr mod, herdr-core, the typing code and, for host sessions, the prompt hook | (deletes) |
+| 8 | **Done.** Remove the Herdr mod, herdr-core, the typing code and, for host sessions, the prompt hook | (deletes) |
 
 About 5,000 lines before tests (tests about as much again). It adds the repo's first npm dependency.
 

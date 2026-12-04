@@ -24,7 +24,7 @@ import { readLive } from './harness/claude.mjs';
 
 import * as P from './prompts.mjs';
 import { changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
-import { commandList, modelList, pickModel, refusal, serverList, slashOf, typeSlash, usageList, WEB as SLASH } from './slash.mjs';
+import { commandList, modelList, refusal, serverList, slashOf, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
 import { createCatalog } from './catalog.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
@@ -32,7 +32,7 @@ import { cloneVersion } from './release.mjs';
 import { hostClient } from './host/client.mjs';
 import { workingOf } from './hosted.mjs';
 import { middle, startShell } from './shell.mjs';
-import { createShellRuns, SHELLS } from './web-shell.mjs';
+import { createShellRuns } from './web-shell.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
@@ -745,7 +745,6 @@ export function stuckOf(ids, live, held, since, { now = Date.now(), after = STUC
 }
 
 // The server. `run(args, { input })` runs the store's `channels` command and answers { code, out, err };
-// `hc(args)` runs herdr-core, which holds the chats' terminals.
 // A chat's held prompt as the page draws it: a question's options, or what a permission is for.
 export function promptView(p) {
   return {
@@ -779,7 +778,7 @@ export function chatAnswer(record, data) {
 // `ask(cwd, wants)` asks a headless Claude Code started in `cwd` (bin/slash.mjs, askClaude); `chatCwd` is the folder
 // a chat runs in before it has said anything. `warm` keeps the list, and the open channels' chats, ready while no page
 // is open, so the first page to open waits for neither (what `channels web` runs with).
-export function createApp({ dir = null, run, hc, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null, startCommand = startShell }) {
+export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null, startCommand = startShell }) {
   const can = (f) => !features || features.includes(f);
   // This command's own store moves a chat to the host when it is written to. A store with its own command says
   // itself which chats are hosted (runs_on): the page never moves one there.
@@ -798,7 +797,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     return had.answer ?? had.going;
   };
   // The chats the session host runs (bin/host/), each as the host says it stands. `host` is its client; without one
-  // (a store with a command of its own) every chat is a terminal's.
+  // (a store with a command of its own) no chat can be written to from here.
   const hosted = new Map(); // session id → the host's summary
   const hostedIds = new Set(); // the chats and tasks the store says the host runs, whether or not the host answers
   const hostedChats = new Set();
@@ -849,7 +848,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   const hostedTaskRef = (ref) => hostedIds.has(`${ref ?? ''}`.split('/').pop());
 
   // The session the page speaks of: a channel's chat, or a task, with the folder it runs in and how a command
-  // reaches it: 'terminal' (typed into its own terminal), or 'none'.
+  // reaches it: 'full' (the session host runs it: any command), 'words' (only its skills, as words) or 'none'.
   async function sessionOf({ channel, ref }) {
     const data = JSON.parse(await knowing((d) => ref != null || (d.channels ?? []).some((x) => x.name === channel)));
     if (ref != null) {
@@ -859,29 +858,28 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       const local = t.machine === data.machine;
       const cwd = local && t.session_id ? (await conv(t.session_id)).th?.facts().cwd ?? null : null;
       const mine = Boolean(host) && local && t.runs_on === 'host';
-      const how = !local ? 'none' : mine || (t.terminal && can('task-terminal')) ? 'terminal' : 'words';
+      const how = !local ? 'none' : mine ? 'full' : 'words';
       return { task: t, ref, hosted: mine, cwd: cwd && existsSync(cwd) ? cwd : null, how, why: !local ? `This task runs on ${t.machine}: commands can’t reach it from here.` : null };
     }
     const c = (data.channels ?? []).find((x) => x.name === need(channel, NAME, 'a channel'));
     if (!c) throw new Error('That channel is gone.');
     const cwd = (c.chat?.session_id ? (await conv(c.chat.session_id)).th?.facts().cwd : null) ?? chatCwd ?? home;
-    const codex = (c.chat?.harness ?? 'claude') !== 'claude';
-    // A chat the host runs takes commands as messages: to the page it is the same as one typed into.
-    return { channel: c, hosted: Boolean(host) && c.chat?.runs_on === 'host', cwd: cwd && existsSync(cwd) ? cwd : null, how: codex ? 'none' : 'terminal', why: codex ? 'This chat doesn’t run on Claude Code: it has no slash commands here.' : null };
+    // A chat takes commands as messages.
+    return { channel: c, hosted: Boolean(host) && c.chat?.runs_on === 'host', cwd: cwd && existsSync(cwd) ? cwd : null, how: 'full', why: null };
   }
-  // A task with no terminal of its own takes its skills as words through its channel, and none of Claude Code's own
-  // commands: those are only run by typing them.
+  // A task the session host doesn't run takes its skills as words through its channel, and none of Claude Code's own
+  // commands.
   const listFor = (s, a) => commandList(a).filter((c) => s.how !== 'words' || c.own);
   const commandsOf = async (s) => (s.how === 'none' || !s.cwd ? null : Promise.resolve(whatIn(s.cwd)).then((a) => (a ? listFor(s, a) : null)));
   // Whether "/name args" can run in that session, before anything is typed: { error } when it can't.
   async function slashCheck(s, sl) {
     if (s.how === 'none') return { error: s.why };
     const list = await commandsOf(s).catch(() => null);
-    if (!list) return s.how === 'words' ? { error: 'Claude Code didn’t say which skills this task has. Ask it in words.' } : {}; // Claude Code couldn't say: it is typed, and watched
+    if (!list) return s.how === 'words' ? { error: 'Claude Code didn’t say which skills this task has. Ask it in words.' } : {}; // Claude Code couldn't say: it is sent as typed
     const cmd = list.find((c) => c.name === sl.name || c.aliases.includes(sl.name));
     const what = s.task ? 'task' : 'chat';
     if (!cmd) {
-      if (s.how === 'words') return { error: `/${sl.name} can’t run in this task from here: it has no terminal of its own, so only its skills can be sent to it.` };
+      if (s.how === 'words') return { error: `/${sl.name} can’t run in this task from here: it isn’t run by the session host, so only its skills can be sent to it.` };
       return { error: SLASH[sl.name]?.no ? `/${sl.name} ${SLASH[sl.name].no}.` : `/${sl.name} isn’t a command this ${what} can run from here.` };
     }
     if (cmd.arg && !sl.args) return { error: `/${cmd.name} needs ${cmd.hint || 'an argument'}: typed bare, it opens a screen that only works in a terminal.` };
@@ -893,14 +891,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     if (!can('claude-config') || !home) return { error: 'These settings are changed on the computer the session runs on.' };
     const s = await sessionOf(ref ? { ref } : { channel });
     if (s.task && s.why) return { error: s.why };
-    if (s.channel && s.how === 'none') return { error: s.why };
     if (!s.cwd) return { error: 'This session’s folder isn’t there.' };
     return { cwd: s.cwd, session_id: s.task ? s.task.session_id : s.channel.chat?.session_id ?? null, hosted: s.hosted };
-  }
-  // A task's own terminal, started when it had stopped: its address, or null.
-  async function taskAddress(ref) {
-    const t = await run(['terminal', ref, '--json']);
-    try { return t.code === 0 ? JSON.parse(t.out.trim().split('\n').pop()).address ?? null : null; } catch { return null; }
   }
   // The `!` commands running now (bin/web-shell.mjs): the open pages are told of each as it prints.
   const shells = createShellRuns({ emit: (name, data) => { for (const c of clients) event(c.res, name, data); }, words: shellWords, log });
@@ -923,7 +915,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   const hello = () => ({ version: running?.version ?? null, build: running?.server ?? null, page: pageNow, since });
   const leave = () => {
     // A command still running would die with the server: the update waits for it.
-    if (leaving || !restart || active > 0 || lines.size || shells.busy()) return;
+    if (leaving || !restart || active > 0 || shells.busy()) return;
     leaving = true;
     log('The code under this server changed (an update): starting again on it.');
     for (const c of clients) event(c.res, 'restarting', {});
@@ -965,7 +957,6 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
   let threadTimer = null;
   let listing = null;
   const threads = createThreads({ makeReader: () => threadReader() });
-  const lines = new Map(); // a chat's address → the last thing being typed into it, so messages land in order
 
   const uploads = dir ? join(dir, 'uploads') : null;
   const artDir = dir ? join(dir, 'artifacts') : null;
@@ -1281,40 +1272,20 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     } catch (err) { log(`warming up: ${err.message}`); }
   }
 
-  // The channel's chat, running, as { address }: `channels chat <name> --bg --json` starts it when it isn't.
-  async function chatOf(channel) {
-    const r = await run(['chat', channel, '--bg', '--json']);
-    try { const t = JSON.parse(r.out.trim().split('\n').pop()); if (r.code === 0 && t.address) return t; } catch { /* below */ }
-    throw new Error(oneLine(r.err || r.out || `Couldn't start #${channel}'s chat.`, 300));
-  }
-
-  // A chat just started isn't listening yet: wait until its terminal shows a prompt (a line that opens with the
-  // prompt mark), or long enough that it must be, before typing the person's first message into it.
-  async function ready(address, { tries = 60, ms = 500 } = {}) {
-    for (let i = 0; i < tries; i++) {
-      const r = await hc(['read', address]);
-      if (r.code === 0 && /^\s*[❯›>]\s*$/m.test(r.out)) return true;
-      await new Promise((done) => setTimeout(done, ms));
-    }
-    return false;
-  }
-
-  // A chat the session host runs, or is about to: what the page asks of it. Answers { code, body } when that is all
-  // there is to do, { note } when the message is to be typed into its terminal after all (and why), else null (a
-  // chat in a terminal).
+  // What the page asks of a chat. The session host runs it; one still marked otherwise is taken over when written to.
+  // Answers { code, body }.
   async function byHost(path, channel, data, sl) {
-    if (!host) return null;
-    const c = (JSON.parse(await knowing((d) => (d.channels ?? []).some((x) => x.name === channel))).channels ?? []).find((x) => x.name === channel);
-    if (!c || (c.harness?.chat ?? c.chat?.harness ?? 'claude') !== 'claude') return null;
-    const mine = c.chat?.runs_on === 'host';
-    if (!mine && !ownHost) return null;
     const done = (body, code = 200) => ({ code, body });
+    if (!host) return done({ error: 'This chat can’t be reached from here.' }, 422);
+    const c = (JSON.parse(await knowing((d) => (d.channels ?? []).some((x) => x.name === channel))).channels ?? []).find((x) => x.name === channel);
+    if (!c) return done({ error: 'That channel is gone.' }, 422);
+    const mine = c.chat?.runs_on === 'host';
     await hostNow();
     // Opening a channel starts nothing and moves nothing.
-    if (path === 'chat-open') return mine || hostUp ? done({ ok: true, started: false }) : null;
-    if (path === 'chat-unstick') return mine ? done({ ok: true }) : null;
+    if (path === 'chat-open') return done({ ok: true, started: false });
     if (path === 'chat-stop') {
-      if (!mine) return null;
+      // Nothing of it runs, so there is nothing to stop.
+      if (!mine) return done({ ok: true });
       try { await host.interrupt(c.chat.session_id); } catch (err) { return done({ error: err.message }, 502); }
       lookList({ all: true });
       return done({ ok: true });
@@ -1322,12 +1293,13 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     let session = mine ? c.chat.session_id : null;
     let moved = false;
     // A chat the host doesn't know (the list is a moment old, or it was given back since) is asked about again.
-    if (!mine || !hosted.has(session)) {
+    if (!mine && !ownHost) return done({ error: 'This chat can’t be reached from here.' }, 422);
+    if (ownHost && (!mine || !hosted.has(session))) {
       const r = await run(['host', 'move', channel, '--json']);
       let how = null;
       try { how = JSON.parse(r.out.trim().split('\n').pop()); } catch { /* below */ }
       if (!how) return done({ error: oneLine(r.err || r.out || 'The chat couldn’t be reached.', 300) }, 502);
-      if (!how.hosted) return how.stays ? done({ error: how.why }, 502) : { note: how.why };
+      if (!how.hosted) return done({ error: how.why }, how.stays ? 502 : 422);
       session = how.session_id;
       moved = !mine && Boolean(how.moved);
       listAt = 0;
@@ -1480,7 +1452,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
         return send(res, 200, a.error ? { servers: [], how: s.how, error: a.error } : { servers: serverList(a.mcp_status), how: s.how });
       }
       const a = s.how === 'none' || !s.cwd ? null : await Promise.resolve(whatIn(s.cwd)).catch(() => null);
-      return send(res, 200, { how: s.how, why: s.why ?? null, commands: a ? listFor(s, a) : [], models: a && s.how === 'terminal' ? modelList(a) : [] });
+      return send(res, 200, { how: s.how, why: s.why ?? null, commands: a ? listFor(s, a) : [], models: a && s.how === 'full' ? modelList(a) : [] });
     }
     if (req.method === 'GET' && path === 'claude') {
       // /status, /permissions, /memory, /hooks, /plugin: what the session in this chat or task reads and runs with.
@@ -1599,91 +1571,36 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       data.text = withFiles(data.text, files);
     }
     if (path === 'chat-model' || path === 'task-model') {
-      // The model, for this session only: picked in the session's own picker, as a person would in its terminal.
+      // The model, for this session only.
       const s = await sessionOf(path === 'task-model' ? { ref: data.ref } : { channel: data.channel });
-      if (s.how !== 'terminal') return send(res, 422, { error: s.why ?? 'The model can’t be switched from here.' });
+      if (s.how !== 'full') return send(res, 422, { error: s.why ?? 'The model can’t be switched from here.' });
       const models = s.cwd ? modelList(await Promise.resolve(whatIn(s.cwd)).catch(() => null)) : [];
       const m = models.find((x) => x.name === data.model);
       if (!m) return send(res, 422, { error: 'That isn’t a model this session offers.' });
-      // A channel with no chat yet starts one on the host first.
-      if (!s.hosted && !s.task && host && ownHost && !s.channel.chat?.session_id) {
-        await hostNow();
-        if (hostUp) {
-          const r = await run(['host', 'move', s.channel.name, '--json']);
-          let how = null;
-          try { how = JSON.parse(r.out.trim().split('\n').pop()); } catch { /* below */ }
-          if (!how?.hosted) return send(res, 422, { error: how?.why ?? oneLine(r.err || r.out || 'The chat couldn’t be started.', 300) });
-          try { await host.model(how.session_id, m.value); } catch (err) { return send(res, 502, { error: err.message }); }
-          listAt = 0;
-          return send(res, 200, { ok: true });
-        }
-      }
-      if (s.hosted) {
-        try { await host.model(s.task ? s.task.session_id : s.channel.chat.session_id, m.value); } catch (err) { return send(res, 502, { error: err.message }); }
-        return send(res, 200, { ok: true });
-      }
-      const address = s.task ? await taskAddress(s.ref) : (await chatOf(s.channel.name)).address;
-      if (!address) return send(res, 422, { error: 'The session has no terminal to switch it in.' });
-      const r = await pickModel(hc, address, m.name);
-      return r.ok ? send(res, 200, { ok: true }) : send(res, 422, { error: r.why });
+      let id = s.task ? s.task.session_id : s.channel.chat?.session_id ?? null;
+      // A chat the host doesn't run yet is started on it first.
+      if (!s.task && !s.hosted && host && ownHost) {
+        const r = await run(['host', 'move', s.channel.name, '--json']);
+        let how = null;
+        try { how = JSON.parse(r.out.trim().split('\n').pop()); } catch { /* below */ }
+        if (!how?.hosted) return send(res, 422, { error: how?.why ?? oneLine(r.err || r.out || 'The chat couldn’t be started.', 300) });
+        id = how.session_id;
+        listAt = 0;
+      } else if (!s.hosted) return send(res, 422, { error: 'The model can’t be switched from here.' });
+      try { await host.model(id, m.value); } catch (err) { return send(res, 502, { error: err.message }); }
+      return send(res, 200, { ok: true });
     }
-    if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open' || path === 'chat-unstick') {
+    if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open') {
       const channel = need(data.channel, NAME, 'a channel');
       const text = path === 'chat-send' ? words(data.text) : null;
-      // A slash command: checked against what the chat has, then typed and seen through.
+      // A slash command: checked against what the chat has before it is sent.
       const sl = text && !data.files?.length ? slashOf(text) : null;
       if (sl) { const ok = await slashCheck(await sessionOf({ channel }), sl); if (ok.error) return send(res, 422, { error: ok.error }); }
       const own = await byHost(path, channel, data, sl);
-      if (own?.code) return send(res, own.code, own.body);
-      const note = own?.note ? { note: `${own.note} Your message went to its terminal.` } : {};
-      const chat = await chatOf(channel);
-      if (path === 'chat-open') return send(res, 200, { ok: true, started: Boolean(chat.started) });
-      // Nothing was running, so there is nothing to stop (asking for the chat has started it, ready for next time).
-      if (path === 'chat-stop' && chat.started) return send(res, 200, { ok: true, started: true });
-      // Words typed while a dialog is up would go into the dialog: they are held back and the person told.
-      const dialog = () => { if (!listText || !home || !existsSync(join(home, '.claude', 'sessions'))) return false; const sid = JSON.parse(listText).channels?.find((c) => c.name === channel)?.chat?.session_id; return Boolean(sid) && readLive(home).get(sid)?.waitingFor === 'dialog open'; };
-      if (path === 'chat-send' && dialog()) return send(res, 422, { error: 'The chat has a dialog open in its terminal. Close it first.' });
-      // A shell command for a chat in a terminal: run here, seen as it goes, and typed to the chat when it ends.
-      const command = path === 'chat-send' ? commandOf(text) : null;
-      const its = command ? await sessionOf({ channel }) : null;
-      if (its?.how === 'terminal' && its.cwd) {
-        const give = async (what) => {
-          const before = lines.get(chat.address) ?? Promise.resolve();
-          const mine = before.catch(() => {}).then(async () => {
-            if (chat.started) await ready(chat.address);
-            if (dialog()) throw new Error('The chat has a dialog open in its terminal. Close it, then try again.');
-            const sent = await hc(['send', chat.address, '--', what]);
-            if (sent.code !== 0) throw new Error(oneLine(sent.err || sent.out || 'The chat didn\'t take it.', 300));
-          });
-          lines.set(chat.address, mine);
-          try { await mine; } finally { if (lines.get(chat.address) === mine) lines.delete(chat.address); }
-          lookList();
-        };
-        return send(res, 200, { ok: true, started: Boolean(chat.started), shell: shells.start({ key: `chat:${channel}`, command, start: runsIn(its.cwd), give, max: SHELLS.typedMax }), ...note });
-      }
-      let r;
-      if (path === 'chat-stop') r = await hc(['interrupt', chat.address]);
-      else if (path === 'chat-unstick') r = await hc(['keys', chat.address, 'esc']);
-      else {
-        // One message at a time into a chat, each after the one before it, and the first only once a chat just
-        // started shows its prompt. "--" keeps words that open with a dash from being read as an option.
-        const before = lines.get(chat.address) ?? Promise.resolve();
-        const mine = before.catch(() => {}).then(async () => {
-          if (chat.started) await ready(chat.address);
-          if (!sl) return hc(['send', chat.address, '--', text]);
-          const typed = await typeSlash(hc, chat.address, text);
-          if (!typed.ok) return { code: 1, out: '', err: typed.why, plain: true };
-          return { code: 0, out: '', err: '' };
-        });
-        lines.set(chat.address, mine);
-        try { r = await mine; } finally { if (lines.get(chat.address) === mine) lines.delete(chat.address); }
-      }
-      if (r.code !== 0) return send(res, r.plain ? 422 : 502, { error: oneLine(r.err || r.out || 'The chat didn\'t take it.', 300) });
-      lookList();
-      return send(res, 200, { ok: true, started: Boolean(chat.started), ...note });
+      return send(res, own.code, own.body);
     }
     if (path === 'task-send' || path === 'task-stop') {
-      // A task the session host runs: no terminal to type into.
+      // A task the session host runs.
       const s = host ? await sessionOf({ ref: need(data.ref, REF, 'a task') }).catch(() => null) : null;
       if (s?.hosted) {
         if (path === 'task-stop') {
@@ -1724,38 +1641,18 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
         if (cwd && existsSync(cwd)) start = runsIn(cwd);
       }
       if (start) return send(res, 200, { ok: true, shell: shells.start({ key: `task:${ref}`, command, start, give: giveTask(ref) }) });
-      // No folder known for it here (another kind of session, say): typed into its terminal, when it has one.
-      const t = await run(['terminal', ref, '--json']);
-      let address = null;
-      try { address = JSON.parse(t.out.trim().split('\n').pop()).address; } catch { /* below */ }
-      if (t.code !== 0 || !address) return send(res, 422, { error: 'A shell command can only run in a task that works on this computer.' });
-      const r = await hc(['send', address, '--', words(data.text)]);
-      return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 502, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
+      return send(res, 422, { error: 'A shell command can only run in a task that works on this computer.' });
     }
     if (path === 'task-send' && !hostedTaskRef(data.ref) && !data.files?.length && slashOf(`${data.text ?? ''}`)) {
-      // A slash command for a task: typed into the task's own terminal, where Claude Code runs it.
+      // A slash command for a task the host doesn't run: one of its skills, as words.
       const sl = slashOf(data.text);
       const s = await sessionOf({ ref: data.ref });
       const ok = await slashCheck(s, sl);
       if (ok.error) return send(res, 422, { error: ok.error });
-      if (s.how === 'words') {
-        const r = await run(['send', s.ref, '--by', 'user', '-'], { input: `${words(data.text)}\n\n${AS_SKILL}` });
-        return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
-      }
-      const address = await taskAddress(s.ref);
-      if (!address) return send(res, 422, { error: 'This task’s terminal didn’t start, so the command wasn’t run.' });
-      const typed = await typeSlash(hc, address, words(data.text));
-      return typed.ok ? send(res, 200, { ok: true }) : send(res, 422, { error: typed.why });
+      const r = await run(['send', s.ref, '--by', 'user', '-'], { input: `${words(data.text)}\n\n${AS_SKILL}` });
+      return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
     }
-    if (path === 'task-stop') {
-      // Stops a task's turn, as Escape does in its terminal. Only a task that runs in a terminal of its own.
-      const t = await run(['terminal', need(data.ref, REF, 'a task'), '--json']);
-      let address = null;
-      try { address = JSON.parse(t.out.trim().split('\n').pop()).address; } catch { /* below */ }
-      if (t.code !== 0 || !address) return send(res, 422, { error: oneLine(t.err || t.out || 'That task can\'t be stopped from here.', 300) });
-      const r = await hc(['interrupt', address]);
-      return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 502, { error: oneLine(r.err || r.out || 'The task didn\'t stop.', 300) });
-    }
+    if (path === 'task-stop') return send(res, 422, { error: 'That task can’t be stopped from here: the session host doesn’t run it.' });
     if (path === 'chat-answer') {
       const own = await answerHosted(data);
       if (own) return send(res, own.code, own.body);
@@ -1908,11 +1805,11 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
 // with RESTART once nothing is being answered. The first then starts it again, on the new code, at the same address.
 // The open pages see the address answer again a moment later and, when the page's own code changed, reload
 // themselves (web/app.js: what is typed is kept).
-export async function web({ dir = null, run, hc, home, port = WEB.port, open = false, opener = null, origins = [], far = null, features = null, promptDir = dir, listen = '127.0.0.1', again = false, version = null, ask = null, chatCwd = null }) {
+export async function web({ dir = null, run, home, port = WEB.port, open = false, opener = null, origins = [], far = null, features = null, promptDir = dir, listen = '127.0.0.1', again = false, version = null, ask = null, chatCwd = null }) {
   const running = { version: cloneVersion(CODE) ?? version, ...codeOf() };
   let restart = null;
   const asked = new Promise((done) => { restart = () => done(RESTART); });
-  const app = createApp({ dir, run, hc, home, port, origins, far, features, promptDir, ask, chatCwd, warm: true, host: (!features || features.includes('session-host')) && dir ? hostClient(dir) : null, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir), keepUpdating: Boolean(process.env.CHANNELS_WEB_SERVICE) });
+  const app = createApp({ dir, run, home, port, origins, far, features, promptDir, ask, chatCwd, warm: true, host: (!features || features.includes('session-host')) && dir ? hostClient(dir) : null, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir), keepUpdating: Boolean(process.env.CHANNELS_WEB_SERVICE) });
   await new Promise((done, fail) => { app.once('error', fail); app.listen(port, listen, done); });
   const at = `http://${listen === '127.0.0.1' ? 'localhost' : listen}:${port}`;
   const v = running.version ? ` ${running.version}` : '';

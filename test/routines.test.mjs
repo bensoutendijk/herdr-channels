@@ -1,14 +1,17 @@
 // Routines: schedule parsing, which runs are due, the catch-up window, no double fire, the routine commands, and a
-// routine starting a chat that isn't running, against a fake home with stand-ins for `claude` and `hc`.
+// routine reaching its chat on the session host, against a fake home with stand-ins for `claude` and the host.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { defaultCatchup, describeCron, due, lastDue, matches, nextDue, ON_TIME_MS, parseCron, parseSchedule, ScheduleError, scheduleWarnings, skippedTimes } from '../bin/schedule.mjs';
 import { HERE_NAME } from '../bin/release.mjs';
+import { socketPath } from '../bin/host/store.mjs';
+import { attendChat } from '../bin/hosted.mjs';
 
 const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
 const at = (y, mo, d, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
@@ -95,55 +98,11 @@ test('a routine is due on time, late within its catch-up window, and missed outs
 
 // ---------- the commands, the tick and the chat ----------
 
-// hc as the tests need it: terminals by name (hc-terms.json), `run` records its argv and makes a live terminal,
-// `send` records what was typed, `attach` records where it went.
-const FAKE_HC = (home) => `#!/usr/bin/env node
-const fs = require('fs'); const path = require('path');
-const home = ${JSON.stringify(home)};
-const args = process.argv.slice(2);
-const file = path.join(home, 'hc-terms.json');
-const terms = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-const log = (f, x) => fs.appendFileSync(path.join(home, f), JSON.stringify(x) + '\\n');
-const legacy = path.join(home, 'hc-legacy.json'); // terminals as an earlier version left them: { address: argv }
-if (args[0] === 'ls') { const l = fs.existsSync(legacy) ? JSON.parse(fs.readFileSync(legacy, 'utf8')) : {}; process.stdout.write(JSON.stringify({ terminals: Object.keys(l).map((a) => ({ address: a, state: 'live' })) })); process.exit(0); }
-if (args[0] === 'get' && fs.existsSync(legacy) && JSON.parse(fs.readFileSync(legacy, 'utf8'))[args[1]]) { process.stdout.write(JSON.stringify({ address: args[1], state: 'live', argv: JSON.parse(fs.readFileSync(legacy, 'utf8'))[args[1]] })); process.exit(0); }
-// terms: name -> { address, argv, state }; a lost terminal is one the test turned into a shell, a killed one has finished.
-const save = () => fs.writeFileSync(file, JSON.stringify(terms));
-if (args[0] === 'get') {
-  const t = terms[args[1]];
-  process.stdout.write(JSON.stringify(t ? { address: t.address, name: args[1], argv: t.argv, state: t.state, status: 'idle' } : { address: args[1], status: 'idle' })); process.exit(0);
-}
-if (args[0] === 'kill') {
-  for (const t of Object.values(terms)) if (t.address === args[1]) t.state = 'finished';
-  save(); log('hc-kills.jsonl', { terminal: args[1] }); process.exit(0);
-}
-if (args[0] === 'run') {
-  const name = args[args.indexOf('--name') + 1];
-  if (terms[name]?.state === 'live') { process.stderr.write(JSON.stringify({ error: { kind: 'name_taken' } })); process.exit(1); }
-  const argv = args.slice(args.indexOf('--') + 1);
-  const count = path.join(home, 'hc-count'); const n = fs.existsSync(count) ? Number(fs.readFileSync(count, 'utf8')) : 0; fs.writeFileSync(count, String(n + 1));
-  terms[name] = { address: 't' + (n + 10), argv, state: 'live' };
-  save();
-  log('hc-runs.jsonl', { argv, name, cwd: args[args.indexOf('--cwd') + 1] });
-  process.stdout.write(JSON.stringify({ address: terms[name].address, name, state: 'live' })); process.exit(0);
-}
-if (args[0] === 'send') { log('hc-sends.jsonl', { terminal: args[1], text: args[2] }); process.exit(0); }
-if (args[0] === 'attach') { log('hc-attach.jsonl', { terminal: args[1] }); process.exit(0); }
-process.exit(2);
-`;
-
-// claude as a chat: records its launch and stays up until the listener has typed what the test waits for.
-const FAKE_CLAUDE = (home) => `#!/usr/bin/env node
-const fs = require('fs'); const path = require('path');
-const home = ${JSON.stringify(home)};
+const FAKE_CLAUDE = `#!/usr/bin/env node
 const args = process.argv.slice(2);
 if (args[0] === 'agents') { process.stdout.write('[]'); process.exit(0); }
 if (args[0] === '--version') { process.stdout.write('2.1.329 (Claude Code)\\n'); process.exit(0); }
-fs.appendFileSync(path.join(home, 'chat-launches.jsonl'), JSON.stringify({ args, dir: process.env.CHANNELS_DIR }) + '\\n');
-const want = Number(process.env.FAKE_WAIT_SENDS || 0);
-const sends = () => { const f = path.join(home, 'hc-sends.jsonl'); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\\n').filter(Boolean).length : 0; };
-const until = Date.now() + 15000;
-const t = setInterval(() => { if (sends() >= want || Date.now() > until) { clearInterval(t); process.exit(0); } }, 50);
+process.exit(1);
 `;
 
 function setup(t) {
@@ -152,18 +111,15 @@ function setup(t) {
   const projects = join(home, 'projects');
   mkdirSync(projects, { recursive: true });
   mkdirSync(join(home, 'bin'), { recursive: true });
-  writeFileSync(join(home, 'bin', 'hc'), FAKE_HC(home));
-  writeFileSync(join(home, 'bin', 'claude'), FAKE_CLAUDE(home));
-  chmodSync(join(home, 'bin', 'hc'), 0o755);
+  writeFileSync(join(home, 'bin', 'claude'), FAKE_CLAUDE);
   chmodSync(join(home, 'bin', 'claude'), 0o755);
   const dir = join(home, 'store');
   const env = (extra = {}) => ({
     ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: projects, CHANNELS_MACHINE: 'testmac',
-    CHANNELS_CLAUDE: join(home, 'bin', 'claude'), CHANNELS_HC: join(home, 'bin', 'hc'), HC_TERMINAL_ID: '', CHANNELS_BIN: '', ...extra,
+    CHANNELS_CLAUDE: join(home, 'bin', 'claude'), ...extra,
   });
   const run = (args, input, extra) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', input, env: env(extra), timeout: 30000 });
   const ok = (args, input, extra) => { const r = run(args, input, extra); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}${r.stdout}`); return r.stdout; };
-  const lines = (f) => (existsSync(join(home, f)) ? readFileSync(join(home, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const store = () => JSON.parse(readFileSync(join(dir, 'channels.json'), 'utf8'));
   // One tick at a given time, in its own process, the way launchd runs it (with `now` fixed for the test).
   const tickAt = (now) => new Promise((done) => {
@@ -173,7 +129,31 @@ function setup(t) {
     p.stdout.on('data', (d) => { out += d; });
     p.on('close', () => done(JSON.parse(out || '{}')));
   });
-  return { home, dir, projects, run, ok, lines, store, tickAt, env };
+  // A stand-in for the session host on its socket, and the command run beside it (it can't be run synchronously then).
+  const hostUp = async () => {
+    const calls = [];
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        if (body) calls.push([req.url.slice(1), JSON.parse(body)]);
+        res.end(JSON.stringify(req.url === '/status' ? { protocol: 2, sessions: [] } : { ok: true }));
+      });
+    });
+    const socket = socketPath(dir);
+    mkdirSync(dirname(socket), { recursive: true });
+    await new Promise((done) => server.listen(socket, done));
+    t.after(() => { server.close(); server.closeAllConnections(); rmSync(socket, { force: true }); });
+    const command = (args) => new Promise((done) => {
+      const p = spawn(process.execPath, [cli, ...args], { env: env() });
+      let out = '';
+      p.stdout.on('data', (d) => { out += d; });
+      p.stderr.on('data', (d) => { out += d; });
+      p.on('close', (status) => done({ status, out }));
+    });
+    return { calls, command };
+  };
+  return { home, dir, projects, run, ok, store, tickAt, env, hostUp };
 }
 
 const nextNine = () => { const d = new Date(); d.setHours(9, 0, 0, 0); if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1); return d.getTime(); }; // the next 09:00, today or tomorrow
@@ -207,21 +187,16 @@ test('routine add, list, edit, on, off and rm keep a routine in the channel\'s s
   assert.equal(JSON.parse(ok(['list', '--json'])).channels[0].routines.length, 1);
 });
 
-test('a tick fires a due routine once into a running chat, marked as a routine; the listener types it in', async (t) => {
-  const { ok, dir, store, tickAt, lines, run } = setup(t);
+test('a tick fires a due routine once, marked as a routine; the listener hands it to the chat', async (t) => {
+  const { ok, store, tickAt, run } = setup(t);
   ok(['create', 'general']);
   ok(['routine', 'add', 'general', 'morning-plan', '--schedule', 'daily 09:00', 'Ask me for my plan.']);
   const c = store().channels[0];
-  // The chat is running in terminal t7 (its record, as `channels chat` writes it, with a live pid).
-  const sleeper = spawn('sleep', ['30'], { stdio: 'ignore' });
-  t.after(() => sleeper.kill());
-  writeFileSync(join(dir, `chat-${c.id}.json`), JSON.stringify({ pid: sleeper.pid, terminal: 't7', session_id: 'x' }));
   const nine = nextNine();
   assert.deepEqual((await tickAt(nine - MIN)).runs, [], 'not yet');
   const fired = await tickAt(nine + 30_000);
   assert.deepEqual(fired.runs.map((x) => [x.routine, x.action]), [['morning-plan', 'fire']]);
   assert.deepEqual((await tickAt(nine + 90_000)).runs, [], 'the same run never fires twice');
-  assert.equal(lines('hc-runs.jsonl').length, 0, 'a running chat isn\'t started again');
   const s = store().channels[0];
   assert.equal(s.queue.length, 1);
   assert.match(s.queue[0].text, new RegExp(`^\\[routine morning-plan · scheduled (\w+ )?09:00 · run ${c.routines[0].id}@${new Date(nine).toISOString().replace(/\./g, '\\.')}\\] #general\n`));
@@ -230,7 +205,7 @@ test('a tick fires a due routine once into a running chat, marked as a routine; 
   assert.match(s.queue[0].text, /<routine-prompt>\nAsk me for my plan.\n<\/routine-prompt>/);
   assert.doesNotMatch(s.queue[0].text, /running/);
   assert.deepEqual([s.routines[0].last.status, s.routines[0].last.kind, s.routines[0].done], ['queued', 'scheduled', new Date(nine).toISOString()]);
-  // The listener's look types it into the chat's terminal and marks it delivered.
+  // The listener's look hands it over and marks it delivered.
   const out = run(['listen', 'general', '--once']).stdout;
   assert.match(out, /\[routine morning-plan · scheduled (\w+ )?09:00 · run rt_/);
   const after = store().channels[0];
@@ -268,71 +243,30 @@ test('a run the Mac slept through fires late inside the catch-up window and says
   assert.deepEqual((await tickAt(wake + MIN)).runs, [], 'a missed run is recorded once, and not retried');
 });
 
-test('a routine whose chat isn\'t running starts it in the background, where its listener types the prompt in; opening the chat attaches to it', async (t) => {
-  const { ok, dir, home, store, tickAt, lines, env } = setup(t);
+test('a tick puts the chat of a waiting run on the session host, which is handed the run once', async (t) => {
+  const { ok, dir, home, projects, store, tickAt, hostUp } = setup(t);
   ok(['create', 'general']);
   ok(['routine', 'add', 'general', 'morning-plan', '--schedule', 'daily 09:00', 'Ask me for my plan.']);
+  const nine = nextNine();
+  // No host to reach: the run waits, and says why.
+  await tickAt(nine);
+  assert.match(store().channels[0].routines[0].last.waiting.why, /session host/);
+  assert.match(readFileSync(join(dir, 'tick.log'), 'utf8'), /couldn't reach #general's chat/);
+  const { calls } = await hostUp();
+  await tickAt(nine + MIN);
   const c = store().channels[0];
-  await tickAt(nextNine());
-  // The tick started one herdr-core terminal named after the channel, running this command's chat.
-  const [started] = lines('hc-runs.jsonl');
-  assert.equal(started.name, `chat-${c.id}`);
-  assert.deepEqual(started.argv.slice(-2), ['chat', 'general']);
-  assert.ok(started.argv.includes(`CHANNELS_DIR=${dir}`));
-  // Another tick, or the mod opening the chat, while it comes up: the same terminal, not a second one.
-  assert.deepEqual(JSON.parse(ok(['chat', 'general', '--bg', '--json'])), { address: 't10', started: false });
-  assert.equal(lines('hc-runs.jsonl').length, 1);
-  // Run what the tick started, in that terminal: the chat launches and its listener types the routine in.
-  const r = spawnSync(started.argv[0], started.argv.slice(1), { encoding: 'utf8', env: env({ HC_TERMINAL_ID: 't10', FAKE_WAIT_SENDS: '1' }), timeout: 30000 });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(lines('chat-launches.jsonl').length, 1);
-  const [sent] = lines('hc-sends.jsonl');
-  assert.equal(sent.terminal, 't10');
-  assert.match(sent.text, /^\[routine morning-plan · scheduled (\w+ )?09:00 · run /);
-  assert.equal(store().channels[0].routines[0].last.status, 'delivered');
-  // While that chat runs, `channels chat` elsewhere attaches to its terminal instead of starting a second claude.
-  const sleeper = spawn('sleep', ['30'], { stdio: 'ignore' });
-  t.after(() => sleeper.kill());
-  writeFileSync(join(dir, `chat-${c.id}.json`), JSON.stringify({ pid: sleeper.pid, terminal: 't10', session_id: 'x' }));
-  ok(['chat', 'general'], '', { HC_TERMINAL_ID: 't99' });
-  assert.deepEqual(lines('hc-attach.jsonl'), [{ terminal: 't10' }]);
-  assert.equal(lines('chat-launches.jsonl').length, 1);
-  assert.deepEqual(JSON.parse(ok(['list', '--json'])).channels[0].chat_terminal, 't10');
-  assert.ok(existsSync(join(dir, 'tick.log')) && /started #general's chat in the background in t10/.test(readFileSync(join(dir, 'tick.log'), 'utf8')));
-  assert.ok(home);
-});
-
-test('a chat whose terminal ended, or that herdr-core replaced with a shell, is started again; the shell is ended first', (t) => {
-  const { ok, home, lines } = setup(t);
-  ok(['create', 'general']);
-  assert.deepEqual(JSON.parse(ok(['chat', 'general', '--bg', '--json'])), { address: 't10', started: true });
-  const terms = () => JSON.parse(readFileSync(join(home, 'hc-terms.json'), 'utf8'));
-  const edit = (fn) => { const all = terms(); for (const x of Object.values(all)) fn(x); writeFileSync(join(home, 'hc-terms.json'), JSON.stringify(all)); };
-  // Still running the chat: the same terminal.
-  assert.deepEqual(JSON.parse(ok(['chat', 'general', '--bg', '--json'])), { address: 't10', started: false });
-  // The core lost it (an update, a restart) and gave its address and name a shell: that isn't the chat.
-  edit((x) => { x.argv = ['/bin/zsh', '-l']; });
-  assert.deepEqual(JSON.parse(ok(['chat', 'general', '--bg', '--json'])), { address: 't11', started: true, replaced: 't10' });
-  assert.deepEqual(lines('hc-kills.jsonl'), [{ terminal: 't10' }]);
-  assert.deepEqual(lines('hc-runs.jsonl').map((r) => r.argv.slice(-2)), [['chat', 'general'], ['chat', 'general']]);
-  // /exit: the terminal finished. A new one starts, and there is nothing to end.
-  edit((x) => { x.state = 'finished'; });
-  assert.deepEqual(JSON.parse(ok(['chat', 'general', '--bg', '--json'])), { address: 't12', started: true });
-  assert.equal(lines('hc-kills.jsonl').length, 1);
-});
-
-test('a chat opened by an earlier version (no record, no inbox in its listener) gets the routine typed in by the tick, not a second chat', async (t) => {
-  const { ok, home, store, tickAt, lines } = setup(t);
-  ok(['create', 'general']);
-  ok(['routine', 'add', 'general', 'morning-plan', '--schedule', 'daily 09:00', 'Ask me for my plan.']);
-  writeFileSync(join(home, 'hc-legacy.json'), JSON.stringify({ t3: ['zsh'], t5: ['sh', '-c', 'PATH="$0:$PATH" exec "$@"', '/x', '/home/.local/bin/channels', 'chat', 'general'] }));
-  await tickAt(nextNine());
-  assert.equal(lines('hc-runs.jsonl').length, 0);
-  const [sent] = lines('hc-sends.jsonl');
-  assert.equal(sent.terminal, 't5');
-  assert.match(sent.text, /^\[routine morning-plan · scheduled (\w+ )?09:00 · run /);
-  const c = store().channels[0];
-  assert.deepEqual([c.queue.length, c.routines[0].last.status], [0, 'delivered']);
+  assert.equal(c.chat.runs_on, 'host');
+  assert.deepEqual(calls.map(([what, x]) => [what, x.id]), [['register', c.chat.session_id]]);
+  const sent = [];
+  const client = { register: async () => ({}), send: async (id, m) => { sent.push([id, m]); return {}; } };
+  const look = () => attendChat({ dir, deps: { home, projects, claude: join(home, 'bin', 'claude'), sleep: async () => {} }, channel: store().channels[0], client, seen: new Map(), log: () => {} });
+  await look();
+  await look();
+  assert.equal(sent.length, 1, 'once');
+  assert.match(sent[0][1].text, /^\[routine morning-plan · scheduled /);
+  assert.deepEqual([sent[0][0], sent[0][1].from], [c.chat.session_id, 'other']);
+  const after = store().channels[0];
+  assert.deepEqual([after.queue.length, after.routines[0].last.status], [0, 'delivered']);
 });
 
 test('routine preview says a schedule in words with its next runs, or what is wrong with it', (t) => {
@@ -345,15 +279,21 @@ test('routine preview says a schedule in words with its next runs, or what is wr
   assert.equal(run(['routine', 'preview', 'nonsense']).status, 1);
 });
 
-test('run now sends the prompt at once, marked as run now, and leaves the schedule alone', (t) => {
-  const { ok, store, lines } = setup(t);
+test('run now sends the prompt at once, marked as run now, and leaves the schedule alone', async (t) => {
+  const { ok, run, store, hostUp } = setup(t);
   ok(['create', 'general']);
   ok(['routine', 'add', 'general', 'morning-plan', '--schedule', 'daily 09:00', 'Ask me for my plan.']);
-  assert.match(ok(['routine', 'run', 'general', 'morning-plan']), /started in the background \(terminal t10\)/);
+  // With no host to take it, the command fails and the run waits.
+  const none = run(['routine', 'run', 'general', 'morning-plan']);
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /session host/);
   const c = store().channels[0];
   assert.match(c.queue[0].text, /^\[routine morning-plan · run now · run rt_\w+@manual-[^\]]+\] #general/);
   assert.deepEqual([c.routines[0].last.kind, c.routines[0].last.status, c.routines[0].done], ['manual', 'queued', null]);
-  assert.equal(lines('hc-runs.jsonl').length, 1);
+  const { command } = await hostUp();
+  const r = await command(['routine', 'run', 'general', 'morning-plan']);
+  assert.equal(r.status, 0, r.out);
+  assert.equal(store().channels[0].chat.runs_on, 'host');
 });
 
 test('the chat prompt tells the chat how to set up a routine when the user asks, and points to routine help for the rest', async (t) => {
@@ -397,11 +337,11 @@ test('a slot that comes due while a run of the routine still waits for the chat 
 });
 
 test('switching a routine off drops its scheduled runs still waiting for the chat, keeps a run now, and says so', async (t) => {
-  const { ok, store, tickAt } = setup(t);
+  const { ok, run, store, tickAt } = setup(t);
   ok(['create', 'general']);
   ok(['routine', 'add', 'general', 'morning-plan', '--schedule', 'daily 09:00', 'Ask me for my plan.']);
   await tickAt(nextNine() + 20_000);
-  ok(['routine', 'run', 'general', 'morning-plan']);
+  run(['routine', 'run', 'general', 'morning-plan']);
   assert.deepEqual(store().channels[0].queue.map((e) => e.kind), ['scheduled', 'manual']);
   assert.match(ok(['routine', 'off', 'general', 'morning-plan']), /^Switched #general's routine morning-plan off:\n[^]*Status: {4}off: it won't run on its schedule[^]*Dropped: {3}1 run that was waiting for the chat$/m);
   assert.deepEqual(store().channels[0].queue.map((e) => e.kind), ['manual'], 'the run now stays: the user asked for it');
@@ -701,10 +641,10 @@ test('--by says who asked: a run now\'s message names it, and off records who sw
   assert.equal(c.routines[0].paused, null);
   assert.throws(() => R.byName('two words'), /--by is who asked/);
   // Through the command: stored, shown in list --json, and in the list's words.
-  const { ok, store } = setup(t);
+  const { ok, run, store } = setup(t);
   ok(['create', 'general']);
   ok(['routine', 'add', 'general', 'morning-plan', '--schedule', 'daily 09:00', 'Plan.']);
-  ok(['routine', 'run', 'general', 'morning-plan', '--by', 'cli']);
+  run(['routine', 'run', 'general', 'morning-plan', '--by', 'cli']);
   assert.deepEqual([store().channels[0].queue[0].by, store().channels[0].routines[0].last.by], ['cli', 'cli']);
   ok(['routine', 'off', 'general', 'morning-plan', '--by', 'you']);
   const shown = JSON.parse(ok(['list', '--json'])).channels[0].routines[0];
@@ -890,7 +830,7 @@ test('routine runs, report, off --note, --grace and --fail-after through the com
   assert.match(run(['routine', 'add', 'general', 'x', '--schedule', 'daily 09:00', '--grace', '20h', 'X.']).stderr, /at most 12 hours/);
   assert.match(run(['routine', 'edit', 'general', 'check', '--fail-after', '0']).stderr, /--fail-after is how many bad runs/);
   assert.match(ok(['routine', 'runs', 'general', 'check']), /check hasn't run yet/);
-  ok(['routine', 'run', 'general', 'check', '--by', 'cli']);
+  run(['routine', 'run', 'general', 'check', '--by', 'cli']);
   const id = store().channels[0].runs[0].id;
   assert.ok(run(['routine', 'report', 'general', 'rt_nope@x', 'ok']).stderr.includes(`no run rt_nope@x. Its runs waiting for a report: ${id} (check, queued)`));
   assert.match(run(['start', 'general', '--run', 'rt_nope@x', 'Do it.']).stderr, /no run rt_nope@x/, 'a bad --run fails before the session starts');
@@ -907,7 +847,7 @@ test('routine runs, report, off --note, --grace and --fail-after through the com
   ok(['routine', 'on', 'general', 'check']);
   assert.equal(store().channels[0].routines[0].paused, null, 'on clears the note');
   // A tick sweeps: a run that hasn't reached the chat past its grace time turns undelivered, in the log too.
-  ok(['routine', 'run', 'general', 'check']);
+  run(['routine', 'run', 'general', 'check']);
   await tickAt(Date.now() + 20 * MIN);
   assert.equal(store().channels[0].runs[1].state, 'undelivered');
   assert.match(readFileSync(join(dir, 'tick.log'), 'utf8'), /of #general check undelivered/);

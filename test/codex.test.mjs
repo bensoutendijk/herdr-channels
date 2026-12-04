@@ -36,7 +36,7 @@ async function setup(t, { codex = 'on' } = {}) {
   t.after(async () => { await fake.close(); rmSync(root, { recursive: true, force: true }); });
   const env = {
     ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: projects, CHANNELS_MACHINE: HERE, CHANNELS_CLAUDE: judge,
-    CHANNELS_HC: join(root, 'no-hc'), CHANNELS_UPDATE_CHECK: 'off', CODEX_HOME: codexHome, CHANNELS_CODEX_SOCKET: socket, CHANNELS_CODEX_BIN: bin,
+    CHANNELS_UPDATE_CHECK: 'off', CODEX_HOME: codexHome, CHANNELS_CODEX_SOCKET: socket, CHANNELS_CODEX_BIN: bin,
     CHANNELS_CODEX: codex, CHANNELS_PERMISSION_MODE: '',
   };
   delete env.CLAUDECODE;
@@ -194,16 +194,6 @@ test('a Codex turn nothing runs any more is failed, found after the fact; a mome
   assert.deepEqual(await standing(), ['working', 'working', false]);
   utimesSync(th.path, days, days);
   assert.deepEqual(await standing(), ['ready', 'failed', true]);
-});
-
-test('an empty Codex session (the panel\'s New Codex session) has a name and no turn', async (t) => {
-  const { ok, run, fake } = await setup(t);
-  const out = JSON.parse(await ok(['start', 'site', '--harness', 'codex', '--empty', '--name', 'New session', '--json']));
-  assert.equal(out.harness, 'codex');
-  assert.equal(fake.threads.get(out.session_id).name, 'New session');
-  assert.equal(fake.calls.filter((c) => c.method === 'turn/start').length, 0);
-  // A Claude Code one starts in a hidden terminal of its own (none here: no herdr-core).
-  assert.match((await run(['start', 'site', '--empty'])).stderr, /herdr-core didn't start a terminal/);
 });
 
 test('with Codex tasks off, nothing calls Codex: start refuses, and filed tasks stay listed', async (t) => {
