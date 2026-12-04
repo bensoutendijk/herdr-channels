@@ -18,7 +18,7 @@ the channels' own store on a computer does. One still in a terminal (a store on 
 not moved yet) lacks what the host adds. "Design limit" marks what typing into a terminal and reading its transcript
 can't do properly; see [the programmatic sessions research](programmatic-sessions-research.md).
 
-144 rows. In a chat: 56 work, 35 partly, 41 missing, 0 silent, 12 n/a. In a task: 56 work, 35 partly, 41 missing, 0 silent, 12 n/a.
+149 rows. In a chat: 59 work, 35 partly, 43 missing, 0 silent, 12 n/a. In a task: 59 work, 35 partly, 43 missing, 0 silent, 12 n/a.
 
 | What | Chat | Task | In the web app |
 | --- | --- | --- | --- |
@@ -39,7 +39,12 @@ can't do properly; see [the programmatic sessions research](programmatic-session
 | Send a message | works | works | Enter sends. |
 | A message sent while it is working | works | works | It reads it mid-turn, as yours. |
 | Multi-line message | works | works | Shift+Enter. \+Enter and Ctrl+J are terminal habits and not needed. |
-| ! shell command | works | works | Runs in the session's folder; command and output are shown and given to the session. |
+| ! shell command: its output as it is printed | works | works | Seen line by line from the first byte, for as long as it runs: stdout and stderr, a question without a new line, a progress bar redrawn in place, colour codes dropped. The session gets the command, what it printed and a failing exit code when it ends. Tried: a line then 30 s of waiting, in a chat and a task. A task on another computer needs a store with `task-shell-live`; without it the page says the output shows when the command ends. |
+| ! command: stop it | works | works | Stop on its card interrupts it, and kills it if it carries on. The session is told it was stopped. Tried in a chat. |
+| ! command: long output | works | works | The card follows the end and stays put once scrolled; the last 2,000 lines are kept on screen, and the session gets the start and the end (30,000 characters). Tried in a chat with 4,000 lines. |
+| ! command that asks for input (yes/no, a password, an arrow-key list) | works | works | A line under the output takes the answer; a hidden one is neither shown nor given to the session; a list that reads single keys gets ↑ ↓ Space ⏎ buttons. Tried: all three in a chat, a yes/no in a task. Where no pseudo-terminal can be had (no python3) the card says it can't be given input. |
+| ! command that takes over the screen (vim, top) | missing | missing | The card says the page can't draw it, and to stop it and use a terminal. Tried with vim in a chat. |
+| ! commands sharing a shell: cd, variables, your shell's aliases | missing | missing | Each runs on its own in the session's folder, without your shell's profile. A bare cd says it doesn't carry over. |
 | @ file mention | works | works | The file is attached. |
 | # to save a memory | n/a | n/a | Gone from Claude Code itself: sent as a plain message there too. |
 | ? for the shortcut list | partly | partly | ⌘/ lists the page's keys; a typed ? is sent as a message, as a pasted one is in the terminal. |

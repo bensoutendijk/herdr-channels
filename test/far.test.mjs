@@ -38,6 +38,8 @@ function hub({ list = null, features = FAR_FEATURES } = {}) {
     if (cmd === 'task-file') return ok(h.files.has(a) ? { size: h.files.get(a).length, gz: gz(h.files.get(a)) } : { gone: true });
     if (cmd === 'task-put') { h.put.push([a, `${input}`]); return ok({ path: `/desk/uploads/${a}` }); }
     if (cmd === 'task-shell') return ok({ out: `ran ${input}\n`, err: '' });
+    // A machine that runs it to its end, whichever way it is asked.
+    if (cmd === 'task-shell-live') return ok({ out: `ran ${JSON.parse(input).command}\n`, err: '' });
     return { code: 2, out: '', err: `unknown ${cmd} ${ref}` };
   };
   return h;
@@ -137,6 +139,7 @@ test('a task on another machine shows its conversation, takes a file and a shell
 
   // A shell command runs in its folder on its machine, and it is handed what was printed.
   assert.equal((await post('task-send', { ref: REF, text: '!git status' })).status, 200);
+  for (let i = 0; i < 200 && !h.sent.at(-1).startsWith('<bash'); i++) await new Promise((done) => setTimeout(done, 10));
   assert.equal(h.sent.at(-1), '<bash-input>git status</bash-input>\n<bash-stdout>ran git status\n</bash-stdout><bash-stderr></bash-stderr>');
 });
 
