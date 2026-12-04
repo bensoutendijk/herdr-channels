@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.5.4](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.3...v3.5.4) (2026-12-04)
+
+### Bug Fixes
+
+* The list names the chats a channel keeps aside, so they are still known as its own ([#149](https://github.com/bensoutendijk/herdr-channels/issues/149)) ([4d43b12](https://github.com/bensoutendijk/herdr-channels/commit/4d43b12940e51f3786bbebd4ac16abc04be3bf2b))
+
 ## [3.5.3](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.2...v3.5.3) (2026-12-04)
 
 ### Bug Fixes
