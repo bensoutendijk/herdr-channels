@@ -13,18 +13,17 @@ what couldn't be set up there; things that are the page's own (paste, copy, dict
 - **silent**: something happens, or should, and the page does or says nothing about it. The worst kind.
 - **n/a**: has no meaning in a web page, or is left out on purpose; the line says why.
 
-"Chat" and "task" are ones the [session host](programmatic-sessions-research.md) runs, with no terminal, which is what
-the channels' own store on a computer does. One still in a terminal (a store on another machine, a Codex session, or one
-not moved yet) lacks what the host adds. "Design limit" marks what typing into a terminal and reading its transcript
-can't do properly; see [the programmatic sessions research](programmatic-sessions-research.md).
+"Chat" and "task" are ones the [session host](programmatic-sessions-research.md) runs, with no terminal. A task the
+host doesn't run (Codex, or a computer where the host can't run) lacks what the host adds. "Design limit" below is from
+before the terminal parts were removed.
 
 150 rows. In a chat: 58 work, 35 partly, 42 missing, 0 silent, 12 n/a. In a task: 61 work, 35 partly, 42 missing, 0 silent, 12 n/a.
 
 | What | Chat | Task | In the web app |
 | --- | --- | --- | --- |
 | **Open gaps, most painful first** | | | |
-| Dialogs at a session's start: folder trust, .mcp.json or CLAUDE.md import approval | partly | partly | A session the host runs shows no dialogs: a task starts only in a folder you have already trusted in Claude Code (else it says so), and a folder's .mcp.json servers connect without their own approval (CLAUDE.md import approval not tried). A session still in a terminal: answer them once there; the page may say nothing (not tried). |
-| Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | A session the host runs has no terminal screens to get stuck on; an MCP server asking for input gets Allow or Decline and its link, not its form (not tried). A session still in a terminal: the page says it is waiting there and it can’t be answered from the page. |
+| Dialogs at a session's start: folder trust, .mcp.json or CLAUDE.md import approval | partly | partly | A session the host runs shows no dialogs: a task starts only in a folder you have already trusted in Claude Code (else it says so), and a folder's .mcp.json servers connect without their own approval (CLAUDE.md import approval not tried). |
+| Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | A session the host runs has no terminal screens to get stuck on; an MCP server asking for input gets Allow or Decline and its link, not its form (not tried). A background task (a computer the host can’t run on) waiting on one is said to be waiting on something the page can’t show. |
 | @ completion of files, folders and agents | missing | missing | No list pops up while typing @. |
 | Context left, and how close to a usage limit | partly | partly | Only by asking (/context, /usage view); nothing on screen warns you. |
 | Thinking | missing | missing | Never shown, not even collapsed. |

@@ -117,7 +117,20 @@ test('what the page asks becomes channels words, and anything else is refused', 
   assert.throws(() => ACTIONS['channel-archive']({ channel: 'a b' }), /isn't a channel/);
 });
 
-async function serving(t, { run, hc = async () => ({ code: 0, out: '❯ \n', err: '' }) }) {
+// The session host, as one that runs the chat of #storefront.
+function fakeHost() {
+  const sent = [];
+  return {
+    sent,
+    running: async () => true,
+    status: async () => ({ protocol: 2, sessions: [{ id: SID, state: 'idle', live: true, requests: [], queue: [], waiting: 0 }] }),
+    watch: () => () => {},
+    send: async (id, m) => { sent.push([id, m.text]); return { ok: true }; },
+  };
+}
+const HOSTED_LIST = `${JSON.stringify({ machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat: { session_id: SID, runs_on: 'host' }, tasks: [] }] })}\n`;
+
+async function serving(t, { run, host = null }) {
   const home = mkdtempSync(join(tmpdir(), 'web-'));
   const root = join(home, 'web');
   mkdirSync(root);
@@ -127,12 +140,12 @@ async function serving(t, { run, hc = async () => ({ code: 0, out: '❯ \n', err
   mkdirSync(projects, { recursive: true });
   writeFileSync(join(projects, `${SID}.jsonl`), [user('The brief.'), said({ type: 'text', text: 'Done.' }), turnEnd].join('\n'));
   const dir = join(home, 'store');
-  const app = createApp({ run, hc, home, root, port: 0, dir });
+  const app = createApp({ run, host, home, root, port: 0, dir });
   await new Promise((done) => app.listen(0, '127.0.0.1', done));
   const { port } = app.address();
   // The app checks the port it was told: tell it the one it got.
   app.close();
-  const real = createApp({ run, hc, home, root, port, dir });
+  const real = createApp({ run, host, home, root, port, dir });
   await new Promise((done) => real.listen(port, '127.0.0.1', done));
   t.after(() => { real.close(); real.closeAllConnections?.(); rmSync(home, { recursive: true, force: true }); });
   const at = `http://127.0.0.1:${port}`;
@@ -156,26 +169,21 @@ test('the server gives the list, a conversation, and the page at every address',
   assert.equal((await fetch(`${at}/..%2f..%2fetc%2fpasswd.txt`)).status, 404);
 });
 
-test('a message to a chat starts it when needed, waits for its prompt, and types into its terminal', async (t) => {
+test('what the command refuses reaches the person, and a chat with no host says it can’t be reached', async (t) => {
   const ran = [];
-  const typed = [];
-  let chats = 0;
   const { post } = await serving(t, {
-    run: async (args, o) => { ran.push({ args, input: o?.input }); return args[0] === 'chat' ? { code: 0, out: `{"address":"t7","started":${chats++ === 0}}\n`, err: '' } : args[0] === 'send' ? { code: 1, out: '', err: 'It is working: wait for its turn.' } : { code: 0, out: '{}', err: '' }; },
-    hc: async (args) => { typed.push(args); return { code: 0, out: '❯ \n', err: '' }; },
+    run: async (args, o) => { ran.push({ args, input: o?.input }); return args[0] === 'send' ? { code: 1, out: '', err: 'It is working: wait for its turn.' } : { code: 0, out: '{}', err: '' }; },
   });
-  assert.equal((await post('chat-send', { channel: 'storefront', text: 'Hello there' })).status, 200);
-  assert.deepEqual(ran[0].args, ['chat', 'storefront', '--bg', '--json']);
-  assert.deepEqual(typed, [['read', 't7'], ['send', 't7', '--', 'Hello there']]);
-  assert.equal((await post('chat-stop', { channel: 'storefront' })).status, 200);
-  assert.deepEqual(typed.at(-1), ['interrupt', 't7']);
-  // What the command refuses reaches the person in its own words.
+  const chat = await post('chat-send', { channel: 'storefront', text: 'Hello there' });
+  assert.equal(chat.status, 422);
+  assert.match((await chat.json()).error, /be reached from here/);
   const no = await post('task-send', { ref: REF, text: 'Skip it' });
   assert.equal(no.status, 422);
   assert.match((await no.json()).error, /wait for its turn/);
   assert.deepEqual(ran.find((r) => r.args[0] === 'send'), { args: ['send', REF, '--by', 'user', '-'], input: 'Skip it' });
   assert.equal((await post('rm-rf', {})).status, 404);
   assert.equal((await post('chat-send', { channel: 'a b', text: 'x' })).status, 400);
+  assert.equal((await post('chat-send', { channel: 'storefront', text: '  ' })).status, 400);
 });
 
 test('a message is cut into bubbles, with a lead-in kept on what it introduces', () => {
@@ -215,10 +223,9 @@ test('a held question gives its options, and a time its age', () => {
 const question = { v: 1, id: 'aaaaaaaaaaaa', session_id: SID, kind: 'question', tool: 'AskUserQuestion', digest: 'd', asked_at: '2026-01-05T10:00:00.000Z', pid: process.pid, input: { questions: [{ question: 'Which carrier?', options: [{ label: 'UPS', description: 'Cheaper' }, { label: 'Both' }] }, { question: 'Which days?', multiSelect: true, options: [{ label: 'Mon' }, { label: 'Tue' }] }] } };
 const permission = { v: 1, id: 'bbbbbbbbbbbb', session_id: SID, kind: 'permission', tool: 'Bash', digest: 'd', asked_at: '2026-01-05T10:00:00.000Z', pid: process.pid, input: { command: 'rm -rf build', description: 'Clear the build' } };
 
-test('a chat is started with the hook that holds its own prompts', () => {
-  const hooks = chatSettings('/tmp/store', 'ch_1', { remote: false }).hooks;
-  assert.match(hooks.PermissionRequest[0].hooks[0].command, /^CHANNELS_DIR='\/tmp\/store' .* prompt-hook$/);
-  assert.match(hooks.UserPromptSubmit[0].hooks[0].command, /pending 'ch_1' --hook$/);
+test('a chat is started with the hook that brings what waits for it', () => {
+  const { hooks } = chatSettings('/tmp/store', 'ch_1');
+  assert.match(hooks.UserPromptSubmit[0].hooks[0].command, /^CHANNELS_DIR='\/tmp\/store' .* pending 'ch_1' --hook$/);
 });
 
 test('a chat\'s held prompt is drawn from its record, and the page\'s answer becomes the hook\'s', () => {
@@ -242,11 +249,11 @@ test('the list carries what a chat waits on, and an answer reaches its hook', as
   t.after(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(join(home, 'web'));
   const list = JSON.stringify({ machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat: { session_id: SID }, tasks: [] }] });
-  const probe = createApp({ dir, run: async () => ({ code: 0, out: list, err: '' }), hc: async () => ({ code: 0, out: '', err: '' }), home, root: join(home, 'web'), port: 0 });
+  const probe = createApp({ dir, run: async () => ({ code: 0, out: list, err: '' }), home, root: join(home, 'web'), port: 0 });
   await new Promise((done) => probe.listen(0, '127.0.0.1', done));
   const { port } = probe.address();
   probe.close();
-  const app = createApp({ dir, run: async () => ({ code: 0, out: list, err: '' }), hc: async () => ({ code: 0, out: '', err: '' }), home, root: join(home, 'web'), port });
+  const app = createApp({ dir, run: async () => ({ code: 0, out: list, err: '' }), home, root: join(home, 'web'), port });
   await new Promise((done) => app.listen(port, '127.0.0.1', done));
   t.after(() => { app.close(); app.closeAllConnections?.(); });
   const at = `http://127.0.0.1:${port}`;
@@ -338,15 +345,12 @@ test('the server gives a picture out of a conversation', async (t) => {
   assert.equal((await fetch(`${at}/api/picture?session=${SID}&use=toolu_other&n=0`)).status, 404);
 });
 
-test('the server gives one run of steps in full, and stops a task through its terminal', async (t) => {
-  const typed = [];
-  const { at, post } = await serving(t, {
-    run: async (args) => (args[0] === 'terminal' ? { code: 0, out: '{"terminal":"task-x","address":"t9","started":false}\n', err: '' } : { code: 0, out: '{}', err: '' }),
-    hc: async (args) => { typed.push(args); return { code: 0, out: '', err: '' }; },
-  });
+test('the server gives one run of steps in full, and says it can’t stop a task the host doesn’t run', async (t) => {
+  const { at, post } = await serving(t, { run: async () => ({ code: 0, out: '{}', err: '' }) });
   assert.equal((await fetch(`${at}/api/steps?session=${SID}&id=nope`)).status, 404);
-  assert.equal((await post('task-stop', { ref: REF })).status, 200);
-  assert.deepEqual(typed, [['interrupt', 't9']]);
+  const stop = await post('task-stop', { ref: REF });
+  assert.equal(stop.status, 422);
+  assert.match((await stop.json()).error, /can’t be stopped from here/);
 });
 
 test('a message into a task loses the line that says how it came, however it was written', () => {
@@ -388,29 +392,6 @@ test('a message sent mid-turn shows, Stop ends the turn without words of its own
   assert.equal(woke.working, true);
 });
 
-test('messages to one chat are typed in order, a dash is words, and Stop starts nothing', async (t) => {
-  const typed = [];
-  let reads = 0;
-  let started = true;
-  const run = async (args) => (args[0] === 'chat' ? { code: 0, out: JSON.stringify({ address: 't7', started }), err: '' } : { code: 0, out: '{"channels":[]}', err: '' });
-  const hc = async (args) => {
-    typed.push(args);
-    if (args[0] === 'read') { reads++; started = false; await new Promise((done) => setTimeout(done, 60)); return { code: 0, out: reads > 1 ? '❯ ' : 'starting', err: '' }; }
-    return { code: 0, out: '', err: '' };
-  };
-  const { post } = await serving(t, { run, hc });
-  // The second is sent while the first still waits for the chat's prompt: it lands after it.
-  const [a, b] = await Promise.all([post('chat-send', { channel: 'storefront', text: '- first, a list item' }), new Promise((done) => setTimeout(done, 20)).then(() => post('chat-send', { channel: 'storefront', text: 'second' }))]);
-  assert.equal(a.status, 200);
-  assert.equal(b.status, 200);
-  assert.deepEqual(typed.filter((x) => x[0] === 'send'), [['send', 't7', '--', '- first, a list item'], ['send', 't7', '--', 'second']]);
-  started = true;
-  typed.length = 0;
-  assert.equal((await post('chat-stop', { channel: 'storefront' })).status, 200);
-  assert.deepEqual(typed, []);
-  assert.equal((await post('chat-send', { channel: 'storefront', text: '  ' })).status, 400);
-});
-
 test('markdown a session really writes: lists that keep their numbers, code and lists inside items, bold around code', () => {
   const loose = '1. one\n\n2. two\n\n3. three';
   assert.deepEqual(blocksOf(loose), [loose]);
@@ -439,11 +420,8 @@ test('links pick the right task: a one-word name keeps its id as the link, the l
 });
 
 test('a file attached in the page is kept in the store, named in the message, shown again from the conversation, and read without asking', async (t) => {
-  const typed = [];
-  const { at, post, dir } = await serving(t, {
-    run: async (args) => (args[0] === 'chat' ? { code: 0, out: '{"address":"t7","started":false}', err: '' } : { code: 0, out: '{}', err: '' }),
-    hc: async (args) => { typed.push(args); return { code: 0, out: '❯ \n', err: '' }; },
-  });
+  const host = fakeHost();
+  const { at, post, dir } = await serving(t, { host, run: async () => ({ code: 0, out: HOSTED_LIST, err: '' }) });
   const up = await fetch(`${at}/api/upload?name=${encodeURIComponent('Screen Shot (1).PNG')}`, { method: 'POST', headers: { 'content-type': 'image/png', origin: at }, body: Buffer.from('not really a picture') });
   assert.equal(up.status, 200);
   const file = await up.json();
@@ -459,7 +437,7 @@ test('a file attached in the page is kept in the store, named in the message, sh
   assert.equal(await got.text(), 'not really a picture');
 
   assert.equal((await post('chat-send', { channel: 'storefront', text: 'What is this?', files: [file.id] })).status, 200);
-  const sent = typed.find((x) => x[0] === 'send')[3];
+  const sent = host.sent[0][1];
   assert.equal(sent, `What is this?\n\n[Attached image: ${path}]`);
   assert.equal((await post('chat-send', { channel: 'storefront', text: 'x', files: ['../../etc/passwd'] })).status, 400);
   assert.equal((await post('chat-send', { channel: 'storefront', text: 'x', files: ['0123456789ab-gone.png'] })).status, 400);
@@ -711,28 +689,16 @@ test('a message that opens with "!" is a shell command: it is drawn as one, and 
   const got = parseThread([user(`<channel source="channel">\n#storefront panel — ${words}\n</channel>`, { origin: { kind: 'channel' } })].join('\n')).items;
   assert.deepEqual(got.map((i) => [i.t, i.command, i.out]), [['shell', 'echo one; echo two 1>&2', 'one\ntwo']]);
 
-  // A task with a terminal has it typed there; one without, and with no folder on this computer, says why not.
-  const typed = [];
-  let terminal = true;
-  const { post } = await serving(t, {
-    run: async (args) => (args[0] === 'terminal' ? (terminal ? { code: 0, out: '{"terminal":"task-x","address":"t9"}\n', err: '' } : { code: 1, out: '', err: 'no terminal' }) : { code: 0, out: '{}', err: '' }),
-    hc: async (args) => { typed.push(args); return { code: 0, out: '', err: '' }; },
-  });
-  assert.equal((await post('task-send', { ref: REF, text: '!git status' })).status, 200);
-  assert.deepEqual(typed, [['send', 't9', '--', '!git status']]);
-  terminal = false;
+  // A task the host doesn't run, with no folder on this computer, says why not.
+  const { post } = await serving(t, { run: async () => ({ code: 0, out: '{}', err: '' }) });
   const r = await post('task-send', { ref: REF, text: '!git status' });
   assert.equal(r.status, 422);
   assert.match((await r.json()).error, /works on this computer/);
 });
 
-test('a chat in a terminal: its command is run here, seen as it goes, and typed to it when it ends', async (t) => {
-  const typed = [];
-  const { at, post } = await serving(t, {
-    run: async (args) => (args[0] === 'chat' ? { code: 0, out: '{"address":"t3"}\n', err: '' }
-      : { code: 0, out: `${JSON.stringify({ machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat: { session_id: SID }, tasks: [] }] })}\n`, err: '' }),
-    hc: async (args) => { typed.push(args); return { code: 0, out: '❯ \n', err: '' }; },
-  });
+test('a chat’s shell command is run here, seen as it goes, and handed to it when it ends', async (t) => {
+  const host = fakeHost();
+  const { at, post } = await serving(t, { host, run: async () => ({ code: 0, out: HOSTED_LIST, err: '' }) });
   const events = await fetch(`${at}/api/events`);
   const reader = events.body.getReader();
   t.after(() => reader.cancel().catch(() => {}));
@@ -742,7 +708,7 @@ test('a chat in a terminal: its command is run here, seen as it goes, and typed 
   while (!/"state":"sent"/.test(seen)) seen += new TextDecoder().decode((await reader.read()).value);
   assert.match(seen, /event: shell\n/);
   assert.match(seen, /from here/);
-  assert.deepEqual(typed.filter((a) => a[0] === 'send'), [['send', 't3', '--', '<bash-input>echo from here</bash-input>\n<bash-stdout>from here\n</bash-stdout><bash-stderr></bash-stderr>']]);
+  assert.deepEqual(host.sent, [[SID, '<bash-input>echo from here</bash-input>\n<bash-stdout>from here\n</bash-stdout><bash-stderr></bash-stderr>']]);
   assert.equal((await post('shell-input', { id: r.shell, text: 'late' })).status, 422);
 });
 

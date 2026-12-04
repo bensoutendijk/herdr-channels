@@ -1,17 +1,12 @@
-// The dev rig: Codex's app-server client against a stand-in WebSocket server on a unix socket, and the sandbox
-// command's guards (it never starts anything here).
+// Codex's app-server client against a stand-in WebSocket server on a unix socket.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { connect } from '../bin/codex-rpc.mjs';
-
-const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 // A tiny WebSocket server: answers the handshake, unmasks client frames, replies in unmasked frames.
 function fakeServer(path, handle) {
@@ -72,18 +67,4 @@ test('codex-rpc: handshake, initialize, a call, an error, and a server request a
   c.close();
   assert.deepEqual(events, ['item/commandExecution/requestApproval', 'thread/status/changed']);
   assert.deepEqual(seen, ['initialize', 'initialized', 'thread/list', 'reply:900', 'thread/read']);
-});
-
-test('dev/sandbox: prints its commands, and refuses a folder it would not own', () => {
-  const run = (args, env = {}) => spawnSync(process.execPath, [join(repo, 'dev', 'sandbox'), ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
-  const help = run([]);
-  assert.equal(help.status, 0);
-  assert.match(help.stdout, /dev\/sandbox up \[--codex real\|mock\|none\]/);
-  assert.match(help.stdout, /dev\/sandbox down/);
-  const deep = run(['up'], { HC_SANDBOX: join(tmpdir(), 'a', 'b') });
-  assert.equal(deep.status, 1);
-  assert.match(deep.stderr, /one folder right under \/tmp/);
-  const none = run(['down'], { HC_SANDBOX: '/private/tmp/hc-no-such-sandbox' });
-  assert.equal(none.status, 0);
-  assert.match(none.stdout, /no sandbox/);
 });

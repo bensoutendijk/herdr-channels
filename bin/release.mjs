@@ -10,7 +10,7 @@
 //   CHECK_MS old, so every minute, and `channels update --check` asks at once. Unchanged, GitHub answers 304 with no
 //   body. The feed is github.com's, not the REST API's: an unauthenticated API request counts against 60 an hour
 //   for the whole IP even when it answers 304 (tested 2026-11-30), and the feed has no such limit.
-// - The update, only when asked (the sidebar's Update button, or `channels update`): the clone is fast-forwarded to
+// - The update, only when asked (the web app, or `channels update`): the clone is fast-forwarded to
 //   the release tag, and install.mjs runs again with this Mac's options as the last install recorded them
 //   (install.json in the store). That install starts the restart of the chats and tasks on the new build in a
 //   process of its own and doesn't wait for it (see "updates" in channels.mjs), so the update is over in seconds
@@ -161,7 +161,7 @@ function alive(pid) {
 
 export class UpdateRefused extends Error {}
 
-// Fast-forwards the clone to `tag` (fetched first), or refuses with why, in a line short enough for the sidebar's
+// Fast-forwards the clone to `tag` (fetched first), or refuses with why, in a line short enough for the page's
 // updates toast (`channels update` names the clone). Answers { from, to, already }.
 export function fastForward({ repo = CLONE, tag, git = gitRunner(repo) }) {
   const dirty = git(['status', '--porcelain', '--untracked-files=no']);
@@ -201,7 +201,7 @@ export function reinstall({ repo = CLONE, args, node = process.execPath, run = s
   return { summary: chats ? chats[1].trim() : null };
 }
 
-// The whole update, recording its state for the sidebar. Answers { to, from, already, summary } or throws.
+// The whole update, recording its state. Answers { to, from, already, summary } or throws.
 // `say` gets a line as each step starts (the command line prints them), so no step sits silent.
 export async function update({ dir, repo = CLONE, look = fetchLatest, ff = fastForward, install = reinstall, say = () => {} } = {}) {
   const now = readUpdate(dir);
@@ -228,7 +228,7 @@ export async function update({ dir, repo = CLONE, look = fetchLatest, ff = fastF
   }
 }
 
-// The same in its own process, for the sidebar: it outlives the mod, which the install reloads.
+// The same in its own process, for the web app: it outlives whoever asked.
 export function updateInBackground({ dir, script, env = process.env }) {
   const now = readUpdate(dir);
   if (now?.state === 'running' && alive(now.pid) && Date.now() - Date.parse(now.at) < UPDATE_MS) return { started: false, why: 'An update is running already.' };

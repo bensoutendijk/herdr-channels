@@ -1,5 +1,7 @@
 # Remote Control for channel sessions: research
 
+> Written before the Herdr mod and the terminal parts were removed; channels is used in the web app now.
+
 Can every Claude Code session that herdr-channels runs (each channel's chat and every task) have Remote Control
 on, so that it shows up and can be answered at claude.ai/code and in the Claude phone app? This is the other
 direction from [cloud-tasks-research.md](cloud-tasks-research.md): the tasks stay local, and the phone gets to

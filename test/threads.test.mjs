@@ -223,7 +223,7 @@ async function serving(t, { turns = 60, warm = false } = {}) {
   const calls = [];
   const state = { machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat: { session_id: SID }, tasks: [{ machine: 'studio', session_id: TASK, name: 'Fix the badge', standing: 'ready' }] }, { id: 'ch_2', name: 'ops', tasks: [] }] };
   const run = async (args) => { calls.push(args.join(' ')); return { code: 0, out: JSON.stringify(state), err: '' }; };
-  const make = (port) => createApp({ dir: join(home, 'store'), run, hc: async () => ({ code: 0, out: '', err: '' }), home, port, warm });
+  const make = (port) => createApp({ dir: join(home, 'store'), run, home, port, warm });
   const probe = make(0);
   await new Promise((done) => probe.listen(0, '127.0.0.1', done));
   const { port } = probe.address();

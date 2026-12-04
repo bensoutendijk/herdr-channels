@@ -8,9 +8,8 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from '../bin/harness/index.mjs';
-import { startupPrompt, terminalArgs } from '../bin/harness/claude-terminal.mjs';
-import { bgOptions, codeMode, launchOf, mergeSettings, remoteFor, remoteOffWhy, withOwn, withSettings } from '../bin/harness/claude.mjs';
-import claude, { holders, procStarts, promptDraft, readLive, sessionState, standingOf, stateOf, turnEnded, turnStartedSince } from '../bin/harness/claude.mjs';
+import { bgOptions, codeMode, launchKey, mergeSettings, respawnWith,remoteFor, remoteOffWhy, withOwn, withSettings } from '../bin/harness/claude.mjs';
+import claude, { holders, procStarts, readLive, sessionState, standingOf, stateOf, turnEnded, turnStartedSince } from '../bin/harness/claude.mjs';
 
 const SHAPE = ['installed', 'start', 'scan', 'look', 'startedSince', 'withLast', 'row', 'find', 'read', 'send', 'rename'];
 
@@ -287,24 +286,13 @@ test('idle while a background command it started runs: its own standing, since i
   assert.equal(claude.row(claude.scan({ deps: { home: h } }), { machine: 'studio', session_id: S1, job: 'j1' }, { local: 'studio' }).standing, 'needs');
 });
 
-test('promptDraft reads Claude Code\'s prompt off a screen', () => {
-  assert.equal(promptDraft('x\n❯ From the user: hi\n⏺ 4\n----\n❯ \n----\n  ⏺ main'), '');
-  assert.equal(promptDraft('----\n❯ half\n----'), 'half');
-  assert.equal(promptDraft('no prompt here'), null);
-});
-
-// Issue #82: a task's own settings go under channels' own, and its other flags on every terminal start.
-test('a task\'s own settings merge under channels\' own, and its flags go before the brief in a terminal', () => {
+// Issue #82: a task's own settings go under channels' own, and its other flags on every start.
+test('a task\'s own settings merge under channels\' own, and its flags go before the brief', () => {
   assert.deepEqual(mergeSettings({ outputStyle: 'Mine', env: { A: '1', B: '2' }, hooks: { Stop: [1], PermissionRequest: ['mine'] }, x: 1 }, { outputStyle: 'Proactive', env: { B: 'ours' }, hooks: { PermissionRequest: ['ours'] } }),
     { outputStyle: 'Proactive', env: { A: '1', B: 'ours' }, hooks: { Stop: [1], PermissionRequest: ['ours'] }, x: 1 });
   assert.deepEqual(withSettings(['--settings', '{"enabledPlugins":{"feed":true}}', '--channels', 'plugin:feed'], { outputStyle: 'Proactive' }, { enabledPlugins: { other: true, feed: false }, env: { A: '1' } }),
     ['--settings', JSON.stringify({ enabledPlugins: { other: true, feed: true }, env: { A: '1' }, outputStyle: 'Proactive' }), '--channels', 'plugin:feed', '--']);
   assert.deepEqual(withSettings([], { outputStyle: 'Proactive' }), ['--settings', '{"outputStyle":"Proactive"}', '--'], 'unchanged without the user\'s');
-  const a = terminalArgs({ dir: '/s', sessionId: 'sid', name: 'T', settings: { env: { A: '1' } }, args: ['--effort', 'high'], brief: 'Go' });
-  assert.deepEqual(JSON.parse(a[a.indexOf('--settings') + 1]), { disableAgentView: true, tui: 'fullscreen', env: { A: '1' } });
-  assert.deepEqual(a.slice(-4), ['--effort', 'high', '--', 'Go']);
-  const r = terminalArgs({ dir: '/s', sessionId: 'sid', resume: true, name: 'T', args: ['--effort', 'high'] });
-  assert.deepEqual(r.slice(-2), ['--effort', 'high'], 'kept on a resume, which passes everything again');
 });
 
 test('a copy\'s empty flags get the task\'s own back; flags that have them stay as they are', () => {
@@ -316,7 +304,7 @@ test('a copy\'s empty flags get the task\'s own back; flags that have them stay 
 });
 
 // Issue #87: Code Mode (its env variable, from --env or --settings) turns Remote Control off for the task, as
-// --no-remote-control (launch.remote false) does, on every start and restart.
+// --no-remote-control (launch.remote false) does, on every start.
 test('Code Mode and --no-remote-control keep a task off Remote Control', () => {
   const was = process.env.CHANNELS_REMOTE_CONTROL;
   process.env.CHANNELS_REMOTE_CONTROL = '1';
@@ -332,23 +320,15 @@ test('Code Mode and --no-remote-control keep a task off Remote Control', () => {
     const deps = { home: mkdtempSync(join(tmpdir(), 'rc-')), bin: null, feedApproved: () => false };
     assert.equal(bgOptions(deps, { mode: 'auto' })[0], '--remote-control');
     assert.equal(bgOptions(deps, { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' } }).includes('--remote-control'), false);
-    assert.equal(terminalArgs({ dir: '/x', sessionId: 's', name: 'n', remote: remoteFor({ remote: false }) }).includes('--remote-control'), false);
   } finally { process.env.CHANNELS_REMOTE_CONTROL = was ?? ''; }
 });
 
-test('a background Code Mode task is behind on where it runs, even where tasks are background sessions', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'cm-'));
-  mkdirSync(join(home, '.claude', 'jobs', 'j1'), { recursive: true });
-  writeFileSync(join(home, '.claude', 'jobs', 'j1', 'state.json'), JSON.stringify({ sessionId: 's1', respawnFlags: ['--settings', '{}'] }));
-  const deps = { home, hc: '/bin/true', taskMode: 'bg', bin: null, feedApproved: () => true };
-  const cm = await launchOf({ deps, dir: home, task: { session_id: 's1', job: 'j1', launch: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' } } }, live: null });
-  assert.equal(cm.want, 'terminal');
-  const plain = await launchOf({ deps, dir: home, task: { session_id: 's1', job: 'j1', launch: { mode: 'auto' } }, live: null });
-  assert.notEqual(plain.want, 'terminal');
-});
 
-test('Code Mode\'s first-time question is answered with "Yes, turn on Code Mode"', () => {
-  const screen = '  Code Mode (experimental)\n\n  ❯ No, start without it\n    Yes, turn on Code Mode\n\n  Enter to confirm · Esc to start without it\n';
-  assert.deepEqual(startupPrompt(screen), { what: 'code-mode', keys: ['down', 'enter'] });
-  assert.deepEqual(startupPrompt(screen.replace('❯ No', '  No').replace('    Yes', '  ❯ Yes')), { what: 'code-mode', keys: ['enter'] });
+test('launch keys compare the options channels owns, parsed; the rest is the task\'s own', () => {
+  const flags = (style) => ['-n', 'Task', '--permission-mode', 'auto', '--settings', JSON.stringify({ outputStyle: style })];
+  assert.equal(launchKey(['-n', 'a', '--settings', '{"b":1,"a":2}']), launchKey(['--settings', '{"a":2,"b":1}', '-n', 'other', '--model', 'x']));
+  assert.notEqual(launchKey(flags('Explanatory')), launchKey(flags('Proactive')));
+  assert.equal(launchKey(['--remote-control', 'Name', '-n', 'x']), launchKey(['--remote-control', '-n', 'y']), 'Remote Control with or without its name');
+  assert.equal(launchKey(['--', '--settings', '{}']), launchKey([]), 'nothing after --');
+  assert.deepEqual(respawnWith(['--remote-control', '-n', 'T', '--permission-mode', 'auto', '--settings', '{}', '--channels', 'plugin:x'], ['--settings', '{"outputStyle":"Proactive"}']), ['-n', 'T', '--permission-mode', 'auto', '--settings', '{"outputStyle":"Proactive"}']);
 });
