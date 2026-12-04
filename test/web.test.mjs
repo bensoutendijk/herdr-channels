@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, pictureOf, runOf, settleJobs, shellRun, shellWords, stuckOf, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
 import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, waitsOf } from '../web/text.js';
-import { joinWords, listen } from '../web/voice.js';
+import { joinWords, listen, listMics, micName, openMic, takesTrack, unheard } from '../web/voice.js';
 import { decisionFor, hold } from '../bin/prompts.mjs';
 
 const SID = 'e350c233-7594-4135-b290-406b603cb84b';
@@ -506,6 +506,76 @@ test('a reply opens with the words it answers, and spoken words join what was ty
   rec.onend();
   assert.deepEqual(seen.map((e) => e.error), ['cancelled', 'not-allowed']);
   assert.equal(listen({ Recogniser: undefined, onWords: () => {}, onEnd: () => {} }), null);
+});
+
+test('a picked microphone is the one listened to, where the browser can be handed one', async () => {
+  const started = [];
+  let rec;
+  // Chrome refuses what isn't a track; a browser that takes none ignores it and listens to the default.
+  class Takes { constructor() { rec = this; } start(track) { if (track && !track.kind) throw new TypeError('not a track'); started.push(track?.label ?? 'default'); } stop() { this.onend(); } abort() { this.onend(); } }
+  class Ignores { constructor() { rec = this; } start() { started.push('default'); } stop() { this.onend(); } abort() { this.onend(); } }
+  const mic = (label, level, extra = {}) => ({ track: { kind: 'audio', label }, name: label, missing: null, level: () => level, watch: () => {}, close: () => started.push(`closed ${label}`), ...extra });
+  const tick = () => new Promise((done) => setImmediate(done));
+  const hear = async (Recogniser, open) => {
+    const ends = [];
+    const h = listen({ Recogniser, open, onWords: () => {}, onEnd: (e) => ends.push(e) });
+    await tick();
+    h.stop();
+    return ends;
+  };
+
+  let ends = await hear(Takes, async () => mic('Headset', 'silent'));
+  assert.deepEqual(started, ['Headset', 'closed Headset']);
+  assert.deepEqual(ends, [{ final: '', error: null, mic: { name: 'Headset', level: 'silent', takes: true } }]);
+  assert.match(unheard(ends[0].mic), /^No sound from “Headset”/);
+  assert.equal(unheard({ name: 'Headset', level: 'sound' }), 'Heard no words from “Headset”.');
+  assert.equal(takesTrack(Takes), true);
+
+  started.length = 0;
+  let asked = 0;
+  ends = await hear(Ignores, async () => { asked++; return mic('Headset', 'sound'); });
+  assert.deepEqual([started, asked], [['default'], 0]);
+  assert.match(unheard(ends[0].mic), /only listens to the system’s default/);
+  assert.equal(takesTrack(Ignores), false);
+
+  // Refused, and stopped while still opening: neither starts the recogniser, and a microphone opened late is closed.
+  started.length = 0;
+  ends = await hear(Takes, async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); });
+  assert.deepEqual([ends[0].error, started], ['not-allowed', []]);
+  let open;
+  ends = [];
+  const h = listen({ Recogniser: Takes, open: () => new Promise((done) => { open = done; }), onWords: () => {}, onEnd: (e) => ends.push(e) });
+  h.stop();
+  open(mic('Late', 'unknown'));
+  await tick();
+  assert.deepEqual([ends.map((e) => e.error), started], [['unstarted'], ['closed Late']]);
+  assert.ok(rec);
+});
+
+test('a picked microphone that went away gives way to the default, and one with a new id is found by name', async () => {
+  const devices = [
+    { kind: 'audioinput', deviceId: 'default', label: 'Default - Built-in Microphone' },
+    { kind: 'audioinput', deviceId: 'built', label: 'Built-in Microphone' },
+    { kind: 'audioinput', deviceId: 'new-id', label: 'USB Headset (046d:0a44)' },
+    { kind: 'audiooutput', deviceId: 'out', label: 'Speakers' },
+  ];
+  const md = {
+    enumerateDevices: async () => devices,
+    getUserMedia: async ({ audio }) => {
+      const id = audio.deviceId?.exact ?? 'default';
+      const d = devices.find((x) => x.deviceId === id);
+      if (!d) throw Object.assign(new Error('gone'), { name: 'OverconstrainedError' });
+      const track = { label: d.label };
+      return { getAudioTracks: () => [track], getTracks: () => [{ stop() {} }] };
+    },
+  };
+  assert.equal(micName('Default - Built-in Microphone'), 'Built-in Microphone');
+  assert.deepEqual(await listMics(md), { fallback: 'Built-in Microphone', mics: [{ id: 'built', label: 'Built-in Microphone' }, { id: 'new-id', label: 'USB Headset' }] });
+  const Context = class { constructor() { throw new Error('none here'); } };
+  const found = await openMic({ id: 'old-id', label: 'USB Headset' }, { md, Context });
+  assert.deepEqual([found.name, found.missing, found.level()], ['USB Headset', null, 'unknown']);
+  const gone = await openMic({ id: 'x', label: 'Webcam' }, { md, Context });
+  assert.deepEqual([gone.name, gone.missing], ['Built-in Microphone', 'Webcam']);
 });
 
 test('what a session runs beside its turn: its to-do list, helpers, a command left running, a workflow', (t) => {

@@ -137,6 +137,10 @@ a.fact.pr:hover{background:var(--hover)}
 @keyframes wave{0%,100%{height:5px}50%{height:17px}}
 @media (prefers-reduced-motion:reduce){.wave i{height:11px}}
 .ib.rec{background:var(--acc);color:#fff}
+.ib.micpick{width:18px;margin:0 4px 0 -8px}
+.vstat .vhint.silent{color:var(--need)}
+.pop-t{font-size:12.5px;line-height:1.45;padding:3px 10px 7px;max-width:260px}
+.mi .tick{width:15px;flex:none;display:grid;place-items:center}
 .cmp.drop textarea::placeholder{color:var(--acc-ink)}
 .lbx{position:fixed;inset:0;background:rgba(0,0,0,.9);display:flex;flex-direction:column;z-index:30}
 .lbx-hd{display:flex;gap:8px;align-items:center;padding:10px 14px;color:#fff;font-size:13px;flex:none}

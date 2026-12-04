@@ -46,7 +46,7 @@ can't do properly; see [the programmatic sessions research](programmatic-session
 | Paste or drop an image | works | works | Attached and shown as a picture. |
 | Attach any file | works | works | Pick, paste or drop. |
 | Paste a very long text | works | works | Becomes an attached file. |
-| Dictation | works | works | The microphone button. |
+| Dictation | works | works | The microphone button, or hold Space. The arrow beside it picks the microphone (Chrome; Safari only listens to the system’s default, and says so; Edge not tried), and one that gives no sound is named. |
 | Recall sent messages (↑ ↓) | works | works | Walks back and forward through what you sent here. |
 | Search past prompts (Ctrl+R) | missing | missing | No history search. |
 | Stop the turn (Esc) | works | works | Esc or the Stop button. |
