@@ -2521,8 +2521,12 @@ function openCtl(box, menu) {
   if (menu === 'model') loadCommands(box);
   if (menu === 'usage') loadUsage(true);
   if (menu === 'context') {
-    const q = box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`;
-    fetch(`/api/context?${q}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' })).then((d) => { if (S.mpick === P) { P.data = d; render(); } });
+    fetch(`/api/context?${contextQuery(box)}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' })).then((d) => {
+      const sid = boxSession(box).sid;
+      if (sid && !d.error && d.max && keyOf(box) === key) askedContext.set(sid, { percentage: d.percentage, stale: false });
+      if (S.mpick === P) P.data = d;
+      render();
+    });
   }
   render();
 }
@@ -2565,6 +2569,18 @@ function warnHtml(box) {
   const { info } = boxSession(box);
   return C.warnings({ limits: S.usage?.limits, limit: info?.limit, context: info?.context }).map((w) => `<div class="hostline" role="status">${esc(w)}</div>`).join('');
 }
+const askedContext = new Map(); // session → { percentage?, stale }
+const contextQuery = (box) => (box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`);
+function contextAsked(box, sid, info) {
+  let had = askedContext.get(sid);
+  if (had && info.state !== 'idle') had.stale = true;
+  if (C.asksContext(info, had)) {
+    const now = { percentage: had?.percentage, stale: false };
+    askedContext.set(sid, had = now);
+    fetch(`/api/context?${contextQuery(box)}`).then((r) => r.json()).then((d) => { if (!d.error && d.max) { now.percentage = d.percentage; render(); } }).catch(() => { /* the word stays, and opening it says why */ });
+  }
+  return Number.isFinite(had?.percentage) ? { percentage: had.percentage } : null;
+}
 // The buttons under a message box's words.
 function drawControls(box) {
   const set = (id, html, hidden, menu) => {
@@ -2578,7 +2594,7 @@ function drawControls(box) {
   const { models, current: model, effort, info, th } = modelsNow(box);
   const can = canControl(box);
   set(`${box}-mode`, `<span>${esc(C.modeName(info?.mode))}</span>${ic('down', 13)}`, !can, 'mode').classList.toggle('plan', info?.mode === 'plan');
-  const context = info?.context;
+  const context = info?.context ?? (sid && info ? contextAsked(box, sid, info) : null);
   set(`${box}-ctx`, context ? `${C.ring(context.percentage)}<span>${context.percentage}%</span>` : '<span>Context</span>', !(hosted && sid && info), 'context').title = context ? `Context ${context.percentage}% full` : 'How full the context is';
   const top = C.headline(S.usage?.limits);
   set(`${box}-use`, top ? `${C.ring(top.percent)}<span class="opt">${top.percent}%</span>` : '', !top, 'usage').title = top ? `${top.label}: ${top.percent}% used` : 'Usage limits';

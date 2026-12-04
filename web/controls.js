@@ -72,6 +72,13 @@ export function usageMenu({ data }) {
   return pop('Usage limits', `<div class="pop-h">Usage limits</div>${inner}`);
 }
 
+// The page asks how full a session's context is when its host hasn't said (one that hasn't finished a turn since it
+// started, or a host still on an older version): when it is first shown, then each time it comes to rest. Only a running one is asked, since
+// asking starts one. `had` is what was asked of it last.
+export function asksContext(info, had) {
+  return Boolean(info?.live) && !info.context && (!had || (had.stale && info.state === 'idle'));
+}
+
 // The limit the ring shows: the week's, unless another is closer to full.
 export function headline(limits = []) {
   const week = limits.find((l) => l.label === 'This week, all models') ?? null;
