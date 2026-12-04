@@ -18,7 +18,7 @@ export async function loadSdk() {
 export const kindOf = (tool, input) => (tool === 'AskUserQuestion' && Array.isArray(input?.questions) ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'permission');
 
 // `options`: the SDK's options without the callbacks. `on`: { init, state, lifecycle, partial, background, info,
-// request, requestGone, result, exit }, each optional.
+// request, requestGone, result, exit, mode, limit }, each optional.
 const denied = (message) => ({ behavior: 'deny', message });
 
 export function createRunner({ query, options, on = {}, autoAllow = () => false }) {
@@ -92,10 +92,12 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
     }
     // Written to the transcript now: what was streamed of it is not shown twice.
     if (m.type === 'assistant' && !m.parent_tool_use_id && partial) { partial = ''; call('partial', ''); return undefined; }
+    if (m.type === 'rate_limit_event') return call('limit', m.rate_limit_info);
     if (m.type === 'command_lifecycle') return call('lifecycle', m.command_uuid, m.state);
     if (m.type === 'result') { partial = ''; call('partial', ''); return call('result', { ok: m.subtype === 'success' && !m.is_error, text: typeof m.result === 'string' ? m.result : null }); }
     if (m.type !== 'system') return;
     if (m.subtype === 'init') call('init', { session_id: m.session_id, model: m.model, mode: m.permissionMode, version: m.claude_code_version });
+    else if (m.subtype === 'status' && m.permissionMode) call('mode', m.permissionMode);
     else if (m.subtype === 'session_state_changed') call('state', m.state === 'requires_action' ? 'waiting' : m.state);
     else if (m.subtype === 'background_tasks_changed') call('background', (m.tasks ?? []).map((t) => ({ id: `${t.task_id}`, description: `${t.description ?? ''}`.slice(0, 200), type: t.task_type ?? null })));
     else if (m.subtype === 'permission_denied') call('info', { kind: 'denied', text: `Auto mode blocked ${m.tool_name}${m.decision_reason ? `: ${m.decision_reason}` : ''}` });
@@ -129,6 +131,11 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
     },
     interrupt: () => q.interrupt(),
     setModel: (model) => q.setModel(model),
+    setPermissionMode: (mode) => q.setPermissionMode(mode),
+    // `null` goes back to the model's own default.
+    setEffort: (effort) => q.applyFlagSettings({ effortLevel: effort }),
+    // How full the context is, from what the last reply used: no token counting, so it costs nothing.
+    context: async () => (typeof q.getContextUsage === 'function' ? q.getContextUsage({ detail: 'summary' }) : null),
     stopTask: (id) => q.stopTask(id),
     async close() {
       ending = true;

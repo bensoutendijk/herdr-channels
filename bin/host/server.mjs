@@ -41,6 +41,8 @@ export function serveHost({ host, socket, about = {}, partialMs = 80, log = () =
     interrupt: ({ id }) => host.interrupt(id),
     answer: ({ id, request, result }) => host.answer(id, request, result),
     model: ({ id, model }) => host.setModel(id, model),
+    mode: ({ id, mode }) => host.setMode(id, mode),
+    effort: ({ id, effort }) => host.setEffort(id, effort ?? null),
     'stop-job': ({ id, job }) => host.stopJob(id, job),
     ask: ({ id, what }) => host.ask(id, what).then((answer) => ({ answer: answer ?? null })),
     forget: ({ id, force }) => host.forget(id, { force: Boolean(force) }),

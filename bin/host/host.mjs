@@ -19,6 +19,10 @@ import { alive, killLeft } from './procs.mjs';
 import { createRunner } from './runner.mjs';
 import { readJournal, writeJournal } from './store.mjs';
 
+// The permission modes the person can switch to, and the effort levels.
+export const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, heldForMs: 3_600_000, protocol: 2 };
 
 // What a session that was cut off is told. The words are the host's, never the person's.
@@ -52,7 +56,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
   const emit = (event) => { for (const f of listeners) { try { f(event); } catch { /* a client gone */ } } };
   const rt = (id) => {
     let x = run.get(id);
-    if (!x) run.set(id, x = { runner: null, opening: null, closing: null, pushed: new Set(), started: new Set(), stale: false, blocked: null, error: null, notice: null, model: null, heldSince: null });
+    if (!x) run.set(id, x = { runner: null, opening: null, closing: null, pushed: new Set(), started: new Set(), stale: false, blocked: null, error: null, notice: null, model: null, mode: null, limit: null, heldSince: null });
     return x;
   };
   const record = (id) => {
@@ -65,12 +69,25 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     if (!r) return { id, gone: true };
     const x = rt(id);
     return {
-      id, name: r.name, tag: r.tag ?? null, state: r.state, live: Boolean(x.runner), model: x.model, mode: r.spec?.permissionMode ?? null,
+      id, name: r.name, tag: r.tag ?? null, state: r.state, live: Boolean(x.runner), model: x.model, mode: (x.runner ? x.mode : null) ?? r.mode ?? r.spec?.permissionMode ?? null,
+      picked: r.model ?? null, effort: r.effort ?? null, context: r.context ?? null, limit: x.limit,
       requests: x.runner?.requests() ?? [], background: r.background, waiting: r.queue.filter((i) => !x.pushed.has(i.uuid)).length,
       queue: r.queue.map((i) => ({ uuid: i.uuid, from: i.from })), failed: r.failed ?? null, stalled: Boolean(r.stalled), off: Boolean(r.off), blocked: x.blocked, error: x.error, notice: x.notice, draining,
     };
   };
   const changed = (id) => emit({ type: 'session', session: summary(id) });
+  // The mode a session is in, kept only while it differs from what its spec asks for, so a restart comes back in it.
+  const keepMode = (r, mode) => { if (mode === (r.spec?.permissionMode ?? 'default')) delete r.mode; else r.mode = mode; };
+  // How full its context is, asked of the session after each turn.
+  const measure = (id) => {
+    const r = journal.sessions[id];
+    Promise.resolve(rt(id).runner?.context?.()).then((u) => {
+      if (!u || journal.sessions[id] !== r || !Number.isFinite(u.percentage)) return;
+      r.context = { percentage: Math.round(u.percentage), total: u.totalTokens ?? null, max: u.maxTokens ?? null };
+      save();
+      changed(id);
+    }).catch(() => { /* the session closed first: the last figure stands */ });
+  };
   const later = (ms, fn) => {
     const t = setTimeout(() => { timers.delete(t); if (!stopped) fn(); }, ms);
     t.unref?.();
@@ -152,7 +169,8 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
         cwd, env: e, pathToClaudeCodeExecutable: program,
         ...(resume ? { resume: id } : { sessionId: id }),
         ...(r.model ?? spec.model ? { model: r.model ?? spec.model } : {}),
-        ...(spec.permissionMode ? { permissionMode: spec.permissionMode } : {}),
+        ...(r.mode ?? spec.permissionMode ? { permissionMode: r.mode ?? spec.permissionMode } : {}),
+        ...(r.effort ? { effort: r.effort } : {}),
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(spec.append ? { append: spec.append } : {}) },
         ...(spec.settings ? { settings: spec.settings } : {}),
         ...(spec.extraArgs ? { extraArgs: spec.extraArgs } : {}),
@@ -165,7 +183,10 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
         autoAllow: (tool, input) => tool === 'Read' && typeof input?.file_path === 'string' && (spec.readable ?? []).some((d) => input.file_path.startsWith(`${d}/`) && !input.file_path.includes('/../')),
         on: {
           spawned: (child) => { r.child = child; save(); },
-          init: current((m) => { x.model = m.model ?? null; changed(id); }),
+          init: current((m) => { x.model = m.model ?? null; x.mode = m.mode ?? null; changed(id); }),
+          // Changed from inside, as when a plan is approved.
+          mode: current((mode) => { x.mode = mode; keepMode(r, mode); save(); changed(id); }),
+          limit: current((info) => { x.limit = info?.status && info.status !== 'allowed' ? { status: info.status, type: info.rateLimitType ?? null, used: info.utilization ?? null, resetsAt: info.resetsAt ?? null } : null; changed(id); }),
           state: current((state) => onState(id, state)),
           lifecycle: current((uuid, state) => onLifecycle(id, uuid, state)),
           partial: current((text) => emit({ type: 'partial', id, text })),
@@ -173,11 +194,12 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
           info: current((info) => { x.notice = { ...info, at: Date.now() }; changed(id); }),
           request: current(() => { r.state = 'waiting'; r.requests = made.requests(); save(); changed(id); }),
           requestGone: current(() => { r.requests = made.requests(); save(); changed(id); }),
-          result: current((res) => { x.notice = null; if (res.ok) { r.recoveries = 0; r.stalled = false; save(); } emit({ type: 'result', id, ...res }); }),
+          result: current((res) => { x.notice = null; if (res.ok) { r.recoveries = 0; r.stalled = false; save(); } measure(id); emit({ type: 'result', id, ...res }); }),
           exit: (end) => { if (x.runner === made) onExit(id, end); },
         },
       });
       x.runner = made;
+      x.mode = null;
       x.stale = false;
       x.blocked = null;
       x.heldSince = null;
@@ -405,6 +427,13 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
       if (typeof text !== 'string' || !text.trim()) throw new HostError('Nothing to send.');
       if (!FROM.has(from)) throw new HostError('A message is from the person or from something else.');
       if (!r.queue.some((i) => i.uuid === uuid)) {
+        // Typed, these replace what was picked: a restart mustn't put the old pick back over them.
+        if (from === 'person') {
+          const set = /^\/(model|effort)\s+(\S+)\s*$/.exec(text.trim());
+          if (set?.[1] === 'model') delete r.model;
+          else if (set && EFFORTS.includes(set[2])) r.effort = set[2];
+          else if (set?.[2] === 'auto') delete r.effort;
+        }
         r.queue.push({ uuid, text, from, at: new Date().toISOString() });
         // The person writing again is a new try at a session that had been given up.
         if (from === 'person') { r.failed = null; r.recoveries = 0; r.stalled = false; r.off = false; rt(id).heldSince = null; }
@@ -438,6 +467,38 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
       if (x.runner) await x.runner.setModel(model);
       r.model = model;
       x.model = model;
+      save();
+      changed(id);
+      return { ok: true };
+    },
+
+    // The permission mode, for this session. One that isn't running starts in it.
+    async setMode(id, mode) {
+      const r = record(id);
+      const x = rt(id);
+      if (!MODES.includes(mode)) throw new HostError('That isn’t a permission mode.');
+      if (x.opening) await x.opening.catch(() => {});
+      let now = mode;
+      if (x.runner) {
+        try { now = (await x.runner.setPermissionMode(mode))?.mode ?? mode; } catch (err) { throw new HostError(plain(err.message)); }
+        x.mode = now;
+      }
+      keepMode(r, now);
+      save();
+      changed(id);
+      return { ok: true, mode: now };
+    },
+
+    // The effort level, for this session (`null`: the model's default).
+    async setEffort(id, effort) {
+      const r = record(id);
+      const x = rt(id);
+      if (effort !== null && !EFFORTS.includes(effort)) throw new HostError('That isn’t an effort level.');
+      if (x.opening) await x.opening.catch(() => {});
+      if (x.runner) {
+        try { await x.runner.setEffort(effort); } catch (err) { throw new HostError(plain(err.message)); }
+      }
+      if (effort) r.effort = effort; else delete r.effort;
       save();
       changed(id);
       return { ok: true };

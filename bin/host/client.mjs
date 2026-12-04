@@ -74,6 +74,8 @@ export function hostClient(dir, { socket = socketPath(dir), timeout = 30_000 } =
     interrupt: (id) => call('interrupt', { id }),
     answer: (id, requestId, result) => call('answer', { id, request: requestId, result }),
     model: (id, model) => call('model', { id, model }),
+    mode: (id, mode) => call('mode', { id, mode }),
+    effort: (id, effort) => call('effort', { id, effort }),
     stopJob: (id, job) => call('stop-job', { id, job }),
     ask: (id, what) => call('ask', { id, what }).then((r) => r.answer),
     forget: (id, { force = false } = {}) => call('forget', { id, force }),

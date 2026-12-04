@@ -25,14 +25,14 @@ before the terminal parts were removed.
 | Dialogs at a session's start: folder trust, .mcp.json or CLAUDE.md import approval | partly | partly | A session the host runs shows no dialogs: a task starts only in a folder you have already trusted in Claude Code (else it says so), and a folder's .mcp.json servers connect without their own approval (CLAUDE.md import approval not tried). |
 | Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | A session the host runs has no terminal screens to get stuck on; an MCP server asking for input gets Allow or Decline and its link, not its form (not tried). A background task (a computer the host can’t run on) waiting on one is said to be waiting on something the page can’t show. |
 | @ completion of files, folders and agents | missing | missing | No list pops up while typing @. |
-| Context left, and how close to a usage limit | partly | partly | Only by asking (/context, /usage view); nothing on screen warns you. |
+| Context left, and how close to a usage limit | works | works | A percentage and a usage ring by the message box, each opening to its breakdown, and a line above the box when either is nearly gone (not tried live). |
 | Thinking | missing | missing | Never shown, not even collapsed. |
 | Retrying an API request, a stalled reply | partly | partly | A line says it is retrying (not tried). |
 | "Yes, and don't ask again" on a permission prompt | missing | missing | Allow once or Deny only, on purpose today: an answer from the page never makes a standing rule. |
 | A queued message | partly | partly | It reads it mid-turn. It can’t be taken back. |
 | Seeing all changes (/diff) | works | works | A Changes view: the folder’s diff and the conversation’s edits (not tried). |
 | Syntax highlighting in code | missing | missing | Plain monospace. |
-| Mode indicator (auto, plan, accept edits) | missing | missing | Nothing says which mode the session is in. Switching is not needed: sessions run in auto mode. |
+| Mode indicator (auto, plan, accept edits) | works | works | Shown by the message box and switchable there (not tried live). |
 | **Writing and sending** | | | |
 | Send a message | works | works | Enter sends. |
 | A message sent while it is working | works | works | It reads it mid-turn, as yours. |
@@ -137,7 +137,7 @@ before the terminal parts were removed.
 | `/design-consent` | partly | partly | In the menu and typed into the chat; its output was not tried. Grants account access, so left alone. |
 | `/design-revoke` | partly | partly | In the menu and typed into the chat; its output was not tried. Same. |
 | **Slash commands: terminal only** | | | |
-| `/model, /effort, /config, /goal typed bare` | missing | missing | They open a screen: /model has a picker here; the others say what to type after them. |
+| `/model, /effort, /config, /goal typed bare` | partly | partly | /model and /effort (and /mode) open their menus by the box; /config and /goal say what to type after them. |
 | `/help` | missing | missing | Typed, it says it only works in a terminal. |
 | `/status` | works | works | A view: version, model, folder, permission mode, account, session. |
 | `/cost, /stats` | missing | missing | Says to use the /usage view. |
@@ -151,7 +151,7 @@ before the terminal parts were removed.
 | `/copy` | missing | missing | Copy buttons do it. |
 | `/rename` | missing | missing | Tasks have Rename in their menu. |
 | `/add-dir` | partly | partly | Adds the folder to the settings, in the permissions view. Whether a running session takes it at once was not tried. |
-| `/plan` | missing | missing | Ask for a plan in words. |
+| `/plan` | works | works | Switches to plan mode, then sends any words after it (not tried live). |
 | `/tasks, /bashes` | missing | missing | The strip and the tasks panel cover part of it. |
 | `/workflows` | missing | missing | Typed, it says it only works in a terminal. |
 | `/btw` | missing | missing | No side question. |
@@ -176,10 +176,10 @@ before the terminal parts were removed.
 | `/background, /bg, /desktop, /app, /cd, /tui` | n/a | n/a | Would move the session. |
 | `/vim, /terminal-setup, /keybindings, /ide, /chrome, /voice, /mobile, /powerup, /passes` | n/a | n/a | About the terminal, an editor or a device, not the conversation. |
 | **Keys and terminal habits with no place in a page** | | | |
-| Shift+Tab to change permission mode | n/a | n/a | Sessions run in auto mode, or the mode your settings name. |
+| Shift+Tab to change permission mode | n/a | n/a | The mode button by the message box does it. |
 | Esc Esc to rewind | n/a | n/a | Rewinding a channel conversation is refused, as above. |
 | Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L | n/a | n/a | Quit, suspend and redraw a terminal. |
-| Option+P, Option+T, Option+O | partly | partly | The model picker; thinking and fast mode by command only. |
+| Option+P, Option+T, Option+O | partly | partly | The model and effort menu; thinking and fast mode by command only. |
 | Mouse, scrolling, jump to bottom | works | works | The browser's, and a button. |
 
 ## Behaviours measured against the Claude app
@@ -203,16 +203,16 @@ they run is pull request 140, so it has no row.
 | 3 | A step under way | "Running a command · 28s". | "Running … 28s". | closed |
 | 4 | The turn under way | Elapsed time, tokens, "Thinking", "Needs your input". | Each call under way with its time, else "Working" with the turn’s time. No token count or "Thinking". | partly |
 | 5 | Stopping one background command, helper or workflow | A stop button on each. | A stop button on each, on a session this computer’s host runs (tried on a command in a chat; helpers and workflows not tried). | closed |
-| 6 | How full the context is | A percentage, and what fills it. | Only by typing /context. | open |
-| 7 | How close to a usage limit | A ring by the message box; the weekly share and when it resets. A warning near it. | Only by typing /usage; nothing warns. | open |
+| 6 | How full the context is | A percentage, and what fills it. | A percentage by the message box after each turn, opening to what fills it, with Compact (not tried live). | closed |
+| 7 | How close to a usage limit | A ring by the message box; the weekly share and when it resets. A warning near it. | A ring by the message box opening to each limit and when it resets; a line above the box from 80% or when the session says so (not tried live). | closed |
 | 8 | An edit waiting for permission | The diff, highlighted, before you allow it. | A few lines of plain text. | open |
 | 9 | A change to a file | Line numbers, only the changed lines marked, a +N −N count. | Line numbers, only the changed lines marked (a rewritten file too), +N −N on the step. Not tried in a browser. | closed |
 | 10 | What a turn changed | A line per file with +N −N under the reply, opening its diff. | A line per changed file with +N −N under the turn’s reply, opening its diff. A helper’s edits are not among them. Not tried in a browser. | closed |
 | 11 | All changes (/diff) | A Changes view. | /diff, a file line under a reply, or Changes beside a task’s folder opens a Changes view: what git has in the folder, and the edits made in the conversation. A task on another computer: the edits only. Not tried in a browser. | closed |
 | 12 | The folded work line | Names the file ("read math.js") and counts lines changed. | Names the one file read, edited or written (else counts files) and shows lines changed. Not tried in a browser. | closed |
 | 13 | A helper (subagent) | Its name, model and how long it took. | Its kind, model and time taken on its step; its model on its line while it runs. Not tried in a browser. | closed |
-| 14 | Permission mode | Shown by the message box, and switchable (Auto, Manual, Accept edits, Plan). | Not shown, not switchable. | open |
-| 15 | Effort | Shown beside the model, in the same menu. | Only /effort typed. | open |
+| 14 | Permission mode | Shown by the message box, and switchable (Auto, Manual, Accept edits, Plan). | The same four by the message box, on a session this computer’s host runs (not tried live). | closed |
+| 15 | Effort | Shown beside the model, in the same menu. | Shown beside the model and set in the same menu, on a session this computer’s host runs (not tried live). | closed |
 | 16 | A message sent while it works | Shown as queued, apart from steering now. | Looks sent; can't be taken back. | open |
 | 17 | @ in the message box | A list of files, folders and agents to pick from. | Nothing appears. | open |
 | 18 | A path in a reply (math.js:3) | A link that opens the file. | Plain text. | open |

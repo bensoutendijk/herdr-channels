@@ -39,7 +39,7 @@ import { createShellRuns } from './web-shell.mjs';
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
 // what isn't ready yet before it goes without; `window` how much of a conversation a page is first given.
-export const WEB = { commandsMs: 60_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
+export const WEB = { commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const CODE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(CODE, 'web');
 // What a server exits with to be started again on the code that is installed now (see `web` below).
@@ -378,6 +378,7 @@ export function threadReader({ detail = false, side = false } = {}) {
   let working = false;
   let turnAt = null;
   let model = null;
+  let effort = null; // the effort its last reply was made with
   let steps = null;
   let cwd = null;
   let branch = null;
@@ -476,6 +477,7 @@ export function threadReader({ detail = false, side = false } = {}) {
     if (line.startsWith('{"type":"api-request') || line.startsWith('{"type":"data-flow') || line.startsWith('{"type":"file-history')) continue;
     let r;
     try { r = JSON.parse(line); } catch { continue; } // a line being written
+    if (r.type === 'assistant' && typeof r.effort === 'string' && (side || !r.isSidechain)) effort = r.effort;
     if (r.type === 'custom-title' && r.customTitle) title = r.customTitle;
     else if (r.type === 'agent-name' && r.agentName) title = r.agentName;
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
@@ -619,7 +621,7 @@ export function threadReader({ detail = false, side = false } = {}) {
       if (out?.has(j.id)) return { ...j, state: 'stopped', ended: census.at ?? null };
       return !working && j.fg ? { ...j, state: 'stopped' } : { ...j };
     });
-    return { title, model, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
+    return { title, model, effort, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
   };
   // When the turn under way began: the time of the line that set it going.
   const line = (text) => {
@@ -917,6 +919,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     } catch { hosted.clear(); hostUp = false; }
   }
   const hostedView = (h) => (!h ? { down: true } : {
+    mode: h.mode ?? null, model: h.model ?? null, picked: h.picked ?? null, effort: h.effort ?? null, context: h.context ?? null, limit: h.limit ?? null,
     state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
     notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
   });
@@ -945,6 +948,25 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (h.gone) hosted.delete(h.id); else hosted.set(h.id, h);
       hostChanged(h.id);
     }
+  }
+
+  let usageHad = null; // { at, going }
+  const usageNow = (again) => {
+    if (!ask) return Promise.resolve({ limits: [], error: 'Claude Code isn’t here to ask.' });
+    if (again || !usageHad || Date.now() - usageHad.at > WEB.usageMs) {
+      usageHad = { at: Date.now(), going: ask(chatCwd ?? home, ['get_usage']).then((a) => ({ limits: usageList(a.get_usage), plan: a.get_usage?.subscription_type ?? null }), (err) => ({ limits: [], error: err.message })) };
+    }
+    return usageHad.going;
+  };
+
+  // A channel with no chat yet starts one on the host: its session id, or { error }.
+  async function hostChat(s) {
+    const r = await run(['host', 'move', s.channel.name, '--json']);
+    let how = null;
+    try { how = JSON.parse(r.out.trim().split('\n').pop()); } catch { /* below */ }
+    if (!how?.hosted) return { error: how?.why ?? oneLine(r.err || r.out || 'The chat couldn’t be started.', 300) };
+    listAt = 0;
+    return { id: how.session_id };
   }
 
   const hostedTaskRef = (ref) => hostedIds.has(`${ref ?? ''}`.split('/').pop());
@@ -1614,7 +1636,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
           let account = null;
           try { const a = JSON.parse(auth.out); account = { signedIn: Boolean(a.loggedIn), how: a.subscriptionType ?? a.authMethod ?? null, email: a.email ?? null, org: a.orgName ?? null }; } catch { /* it couldn't say */ }
           const facts = s.session_id ? (await conv(s.session_id)).th?.facts() ?? {} : {};
-          const mode = permissions(s.cwd, home).find((f) => f.mode)?.mode ?? 'default';
+          const mode = (s.hosted ? hosted.get(s.session_id)?.mode : null) ?? permissions(s.cwd, home).find((f) => f.mode)?.mode ?? 'default';
           return send(res, 200, { cwd: s.cwd, version: version.out.trim().split(' ')[0] || null, account, session_id: s.session_id, model: facts.model ?? null, mode, hosted: s.hosted });
         }
         return send(res, 404, { error: 'No such view.' });
@@ -1624,9 +1646,19 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       }
     }
     if (req.method === 'GET' && path === 'usage') {
-      if (!ask) return send(res, 200, { limits: [], error: 'Claude Code isn’t here to ask.' });
-      const a = await ask(chatCwd ?? home, ['get_usage']).catch((err) => ({ error: err.message }));
-      return send(res, 200, a.error ? { limits: [], error: a.error } : { limits: usageList(a.get_usage), plan: a.get_usage?.subscription_type ?? null });
+      // The message box asks often, and each asking starts a Claude Code: the answer is kept a while. `now` asks again.
+      return send(res, 200, await usageNow(url.searchParams.has('now')));
+    }
+    if (req.method === 'GET' && path === 'context') {
+      // What fills a session's context, as the session itself counts it.
+      const s = await sessionOf({ channel: url.searchParams.get('channel'), ref: url.searchParams.get('ref') });
+      const sid = s.task ? s.task.session_id : s.channel.chat?.session_id;
+      if (!s.hosted || !sid) return send(res, 200, { error: 'Only a session this computer’s host runs says what fills its context. Type /context.' });
+      try {
+        const a = await host.ask(sid, 'context');
+        const rows = (a?.categories ?? []).filter((c) => c.kind !== 'deferred' && c.tokens > 0).map((c) => ({ name: `${c.name}`, tokens: c.tokens, kind: c.kind ?? 'used' }));
+        return send(res, 200, { percentage: Math.round(a?.percentage ?? 0), total: a?.totalTokens ?? 0, max: a?.maxTokens ?? 0, rows });
+      } catch (err) { return send(res, 200, { error: err.message }); }
     }
     if (req.method === 'GET' && path === 'describe') {
       const channel = url.searchParams.get('channel') ?? '';
@@ -1716,16 +1748,31 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const m = models.find((x) => x.name === data.model);
       if (!m) return send(res, 422, { error: 'That isn’t a model this session offers.' });
       let id = s.task ? s.task.session_id : s.channel.chat?.session_id ?? null;
-      // A chat the host doesn't run yet is started on it first.
+      // A chat the host doesn’t run yet is started on it first.
       if (!s.task && !s.hosted && host && ownHost) {
-        const r = await run(['host', 'move', s.channel.name, '--json']);
-        let how = null;
-        try { how = JSON.parse(r.out.trim().split('\n').pop()); } catch { /* below */ }
-        if (!how?.hosted) return send(res, 422, { error: how?.why ?? oneLine(r.err || r.out || 'The chat couldn’t be started.', 300) });
-        id = how.session_id;
-        listAt = 0;
+        const made = await hostChat(s);
+        if (made.error) return send(res, 422, { error: made.error });
+        id = made.id;
       } else if (!s.hosted) return send(res, 422, { error: 'The model can’t be switched from here.' });
       try { await host.model(id, m.value); } catch (err) { return send(res, 502, { error: err.message }); }
+      return send(res, 200, { ok: true });
+    }
+    if (path === 'session-set') {
+      // The permission mode or the effort of a session the host runs.
+      const s = await sessionOf(data.ref ? { ref: data.ref } : { channel: data.channel });
+      let id = s.task ? s.task.session_id : s.channel.chat?.session_id;
+      if (host && ownHost && !s.hosted && !s.task && !id) {
+        const made = await hostChat(s);
+        if (made.error) return send(res, 422, { error: made.error });
+        id = made.id;
+      } else if (!host || !s.hosted) return send(res, 422, { error: s.why ?? 'This one doesn’t run on this computer’s session host, so it can’t be changed from here.' });
+      try {
+        if (data.mode !== undefined) await host.mode(id, `${data.mode}`);
+        else await host.effort(id, data.effort ?? null);
+      } catch (err) {
+        return send(res, 422, { error: /no such call/.test(err.message) ? 'The session host is still the old version. It takes the new one once every session is idle: try again then.' : err.message });
+      }
+      lookList();
       return send(res, 200, { ok: true });
     }
     if (path === 'chat-send' || path === 'chat-stop' || path === 'chat-open') {

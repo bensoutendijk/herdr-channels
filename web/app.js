@@ -12,6 +12,7 @@
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { byFile, countHtml, diffHtml, hunksOf } from './diff.js';
+import * as C from './controls.js';
 import { ic, st } from './icons.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
 import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
@@ -37,7 +38,8 @@ const S = {
   cmds: new Map(), // a message box's key → what its session has: { at, loading, how, why, commands, models }
   slash: null, // the / menu: { box, q, i, browse } (`browse`: opened from its button, over words already typed)
   slashShut: null, // the words the / menu was closed on with Escape: it stays closed until they change
-  mpick: null, // the model picker: { box, busy, error }
+  mpick: null, // a control's menu by a message box: { box, menu: model|mode|context|usage, key, busy, error, data }
+  usage: null, // the account's limits, as last asked: { limits, error }
   recall: null, // a sent message brought back with ↑: { box, n, text }
   picks: new Map(), // task ref → { step, answers: [] } in a question form
   trouble: null,
@@ -1131,14 +1133,14 @@ function render() {
   shellCards($('#shells'), c ? `chat:${c.name}` : null, c?.chat?.session_id);
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
-  put('above', `${S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}` : ''}`);
+  put('above', `${S.trouble ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${warnHtml('say')}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}` : ''}`);
   const box = $('#cmp');
   box.hidden = !c || Boolean(c.archived_at);
   if (c) {
     const held = chatPrompt(c);
     $('#say').placeholder = held && held.kind !== 'elicitation' ? (held.kind === 'question' ? 'Or answer in your own words' : 'Or say what to do instead') : working ? 'Enter to queue a message' : `Message ${c.everything ? 'Everything' : `#${c.name}`}`;
     $('#stop').hidden = !th?.working;
-    drawModel('say', th?.model);
+    drawControls('say');
   }
   // A linked message is scrolled to once, when its conversation first holds it. Otherwise a chat read at its end
   // stays at its end, whatever grew: the conversation, a question above the box, or the box itself.
@@ -1178,13 +1180,12 @@ function render() {
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
     shellCards($('#tshells'), inTask && t ? `task:${refOf(t)}` : null, t?.session_id);
-    put('pan-dock', inTask && t ? `${hostedHere(t) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${S.data?.chat_prompts?.[t.session_id]?.kind === 'elicitation' ? elicitationHtml(S.data.chat_prompts[t.session_id]) : promptHtml(t, S.reads.get(refOf(t))?.summary)}` : '');
+    put('pan-dock', inTask && t ? `${hostedHere(t) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${S.data?.chat_prompts?.[t.session_id]?.kind === 'elicitation' ? elicitationHtml(S.data.chat_prompts[t.session_id]) : promptHtml(t, S.reads.get(refOf(t))?.summary)}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     S.panKey = S.route.task;
     $('#pan-cmp').hidden = !t || !readable(t);
-    const tth = t?.session_id ? S.threads.get(t.session_id) : null;
-    drawModel('tsay', tth?.model);
+    if (t) drawControls('tsay');
     $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && t.standing === 'working');
     $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && t.standing === 'working'));
     if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : needs(t) ? 'Or answer in your own words' : 'Message this task';
@@ -1237,7 +1238,7 @@ function routed() {
   if (t?.unread) post('task-seen', { ref: refOf(t) });
   // What each conversation's session can run, for the / menu and the model button.
   if (S.data) { loadCommands('say'); loadCommands('tsay'); }
-  if (S.mpick && !hasBox(S.mpick.box)) S.mpick = null;
+  if (S.mpick && (!hasBox(S.mpick.box) || keyOf(S.mpick.box) !== S.mpick.key)) S.mpick = null;
   if (t && t.session_id && !S.threads.has(t.session_id)) loadRun(t.session_id);
   // A linked message further back than the run held: the run from that message on is asked for.
   const cth = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
@@ -1420,6 +1421,13 @@ function submit(box) {
   const r = answering ? null : S.reply.get(key);
   const words = ta.value.trim();
   if (!words && !files.length) return;
+  // /model, /effort, /mode and /plan work the controls by the box.
+  const ctl = !files.length && !r && !answering && canControl(box) ? C.controlOf(words) : null;
+  if (ctl) {
+    S.slash = null; ta.value = ''; grow(ta); saveDraft(box); drawSlash(box);
+    if (ctl.menu) openCtl(box, ctl.menu); else planFirst(box, ctl.rest);
+    return;
+  }
   // The screens only a terminal drew have views here, whether or not the command list has arrived yet.
   const screen = !files.length && !r && !answering ? screenOf(words) : null;
   if (screen && openForm(box, screen.form, screen.arg)) { S.slash = null; ta.value = ''; grow(ta); saveDraft(box); drawSlash(box); return; }
@@ -1895,7 +1903,7 @@ function slashInput(box) {
   drawSlash(box);
 }
 function slashHtml(box) {
-  if (S.mpick?.box === box) return modelsHtml(box);
+  if (S.mpick?.box === box) return ctlHtml(box);
   const m = slashMatches(box);
   if (!m) return '';
   const pop = (inner) => `<div class="pop slash" role="listbox" aria-label="Skills and commands">${inner}</div>`;
@@ -1939,6 +1947,7 @@ function pickSlash(box, c) {
   const rest = S.slash?.browse ? ta.value.trim() : '';
   S.slash = null;
   S.slashShut = null;
+  if (!rest && c.name === 'effort' && canControl(box)) { ta.value = ''; grow(ta); saveDraft(box); openCtl(box, 'model'); return; }
   if (c.form && !rest && openForm(box, c.form)) { ta.value = ''; grow(ta); saveDraft(box); drawSlash(box); return; }
   ta.value = `/${c.name} ${rest}`;
   grow(ta);
@@ -1952,7 +1961,7 @@ function openForm(box, form, arg = '') {
   const q = box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`;
   if (VIEWS.some(([v]) => v === form)) { openClaude(box === 'say' ? { channel: current()?.name } : { ref: S.route.task }, form, arg); return true; }
   if (form === 'diff') { openDiff(box === 'say' ? current()?.chat?.session_id ?? null : taskByRef(S.route.task)?.session_id ?? null); return true; }
-  if (form === 'model') { if (!canPick(box)) return false; S.mpick = { box, busy: false, error: null }; render(); return true; }
+  if (form === 'model') { if (!canPick(box) && !canControl(box)) return false; openCtl(box, 'model'); return true; }
   if (form === 'mcp') {
     S.overlay = { kind: 'mcp', box, loading: true, servers: [] };
     render();
@@ -1967,35 +1976,112 @@ function openForm(box, form, arg = '') {
   }
   return false;
 }
-// The model: shown in the message box, and switched there when the session's own terminal can be reached.
+// ---------- the controls by a message box: mode, model and effort, context, usage limits (web/controls.js) ----------
 const boxThread = (box) => { const sid = box === 'say' ? current()?.chat?.session_id : taskByRef(S.route.task)?.session_id; return sid ? S.threads.get(sid) ?? null : null; };
 const boxBusy = (box) => (box === 'say' ? Boolean(boxThread(box)?.working) : taskByRef(S.route.task)?.standing === 'working');
 const canPick = (box) => { const d = S.cmds.get(keyOf(box)); return d?.how === 'full' && d.models.length > 0; };
-function modelsHtml(box) {
-  const P = S.mpick;
-  const list = S.cmds.get(keyOf(box))?.models ?? [];
-  const now = boxThread(box)?.model ?? null;
-  const busy = boxBusy(box);
-  const what = box === 'say' ? 'chat' : 'task';
-  return `<div class="pop models" role="listbox" aria-label="Model for this ${what}"><div class="pop-h">Model for this ${what}</div>${list.map((m) => `<button type="button" class="mi" role="option" aria-selected="${m.name === now}" data-act="model-pick" data-box="${box}" data-model="${esc(m.name)}" ${busy || P.busy ? 'disabled' : ''}><span class="ck">${m.name === now ? ic('check', 14) : ''}</span><span class="mn">${esc(m.name.replace(/ \(recommended\)$/, ''))}</span><span class="d">${esc(m.about)}</span></button>`).join('')}<div class="sepr"></div><div class="kbd"><span${P.error ? ' class="warn-tx"' : ''}>${esc(P.error ?? (P.busy ? 'Switching…' : busy ? `Wait for this turn to end, then switch.` : `This ${what} only. New chats and tasks keep their own.`))}</span></div></div>`;
+const boxWhat = (box) => (box === 'say' ? 'chat' : 'task');
+const boxTarget = (box) => (box === 'say' ? { channel: current()?.name } : { ref: S.route.task });
+// The session a box writes to, and what the host that runs it says of it (null when no host here does).
+function boxSession(box) {
+  const c = current();
+  const t = box === 'say' ? null : taskByRef(S.route.task);
+  const sid = box === 'say' ? c?.chat?.session_id : t?.session_id;
+  const hosted = box === 'say' ? c?.chat?.runs_on === 'host' : hostedHere(t);
+  const info = hosted && sid ? S.data?.hosted?.[sid] ?? null : null;
+  return { sid, hosted, info: info?.down ? null : info };
 }
-async function pickModel(box, model) {
+// Mode and effort are set through the session host: a session it runs, or a chat not started yet (setting one starts it).
+function canControl(box) {
+  const s = boxSession(box);
+  if (s.hosted) return Boolean(s.info);
+  return box === 'say' && Boolean(current()) && !s.sid && canPick(box);
+}
+function modelsNow(box) {
+  const { info } = boxSession(box);
+  const models = S.cmds.get(keyOf(box))?.models ?? [];
+  const th = boxThread(box);
+  const current_ = C.currentModel(models, { picked: info?.picked, id: info?.model, name: th?.model });
+  const effort = current_?.efforts && !current_.efforts.length ? null : info?.effort ?? th?.effort ?? null;
+  return { models, current: current_, effort, info, th };
+}
+function openCtl(box, menu) {
+  const key = keyOf(box);
+  if (!key) return;
+  S.slash = null;
+  const P = S.mpick = { box, menu, key, busy: false, error: null, data: menu === 'usage' ? S.usage : null };
+  if (menu === 'model') loadCommands(box);
+  if (menu === 'usage') loadUsage(true);
+  if (menu === 'context') {
+    const q = box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`;
+    fetch(`/api/context?${q}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' })).then((d) => { if (S.mpick === P) { P.data = d; render(); } });
+  }
+  render();
+}
+function ctlHtml(box) {
+  const P = S.mpick;
+  if (P.menu === 'context') return C.contextMenu({ box, data: P.data });
+  if (P.menu === 'usage') return C.usageMenu({ data: P.data });
+  const { models, current: model, effort, info } = modelsNow(box);
+  if (P.menu === 'mode') return C.modeMenu({ box, what: boxWhat(box), mode: info?.mode, busy: P.busy, error: P.error });
+  return C.modelMenu({ box, what: boxWhat(box), models, current: model, effort, canEffort: canControl(box), busy: P.busy, held: !canControl(box) && boxBusy(box), error: P.error });
+}
+// Sends a pick, and closes the menu once it has taken: the menu stays, saying why, when it didn't.
+async function setPick(box, path, more) {
   const P = S.mpick;
   if (!P || P.busy) return;
   P.busy = true;
   P.error = null;
   render();
-  const r = await post(box === 'say' ? 'chat-model' : 'task-model', box === 'say' ? { channel: current()?.name, model } : { ref: S.route.task, model }, { quiet: true });
+  const r = await post(path, { ...boxTarget(box), ...more }, { quiet: true });
   if (S.mpick !== P) return;
   if (r.error) { P.busy = false; P.error = r.error; render(); return; }
   S.mpick = null;
   render();
   $(`#${box}`).focus();
 }
+// "/plan", and "/plan what to do": plan mode, then the words.
+async function planFirst(box, words) {
+  if (!(await post('session-set', { ...boxTarget(box), mode: 'plan' })) || !words) return;
+  if (box === 'say') say(words, []); else tell(S.route.task, words, []);
+}
+function loadUsage(now = false) {
+  fetch(`/api/usage${now ? '?now=1' : ''}`).then((r) => r.json()).then((d) => {
+    S.usage = { limits: d.limits ?? [], error: d.error ?? null };
+    if (S.mpick?.menu === 'usage') S.mpick.data = S.usage;
+    render();
+  }).catch(() => { if (S.mpick?.menu === 'usage' && !S.mpick.data) { S.mpick.data = { limits: [], error: 'No answer.' }; render(); } });
+}
+// The lines above a message box when a limit or the context is close to running out.
+function warnHtml(box) {
+  const { info } = boxSession(box);
+  return C.warnings({ limits: S.usage?.limits, limit: info?.limit, context: info?.context }).map((w) => `<div class="hostline" role="status">${esc(w)}</div>`).join('');
+}
+// The buttons under a message box's words.
+function drawControls(box) {
+  const set = (id, html, hidden, menu) => {
+    const el = $(`#${id}`);
+    if (el.html !== html) { el.html = html; el.innerHTML = html; }
+    el.hidden = hidden;
+    el.classList.toggle('on', S.mpick?.box === box && S.mpick.menu === menu);
+    return el;
+  };
+  const { sid, hosted } = boxSession(box);
+  const { models, current: model, effort, info, th } = modelsNow(box);
+  const can = canControl(box);
+  set(`${box}-mode`, `<span>${esc(C.modeName(info?.mode))}</span>${ic('down', 13)}`, !can, 'mode').classList.toggle('plan', info?.mode === 'plan');
+  const context = info?.context;
+  set(`${box}-ctx`, context ? `${C.ring(context.percentage)}<span>${context.percentage}%</span>` : '<span>Context</span>', !(hosted && sid && info), 'context').title = context ? `Context ${context.percentage}% full` : 'How full the context is';
+  const top = C.headline(S.usage?.limits);
+  set(`${box}-use`, top ? `${C.ring(top.percent)}<span class="opt">${top.percent}%</span>` : '', !top, 'usage').title = top ? `${top.label}: ${top.percent}% used` : 'Usage limits';
+  const pick = canPick(box);
+  const label = C.modelLabel(models, { picked: info?.picked, name: model?.name ?? th?.model, effort }) || (can && pick ? 'Model' : '');
+  set(box === 'say' ? 'model' : 'tmodel', label ? `<span>${esc(label)}</span>${pick ? ic('down', 13) : ''}` : '', !label, 'model').disabled = !pick;
+}
 const SERVER_WORDS = { connected: (s) => `${s.tools} tool${s.tools === 1 ? '' : 's'}`, pending: () => 'Connecting…', off: () => 'Off', 'sign-in': (s) => (s.where === 'claude.ai' ? 'Needs sign-in on claude.ai' : 'Needs sign-in, from a terminal'), failed: (s) => s.error || 'Didn’t connect' };
 function formsHtml(o) {
   if (o.kind === 'usage') {
-    return `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:440px" role="dialog" aria-label="Usage"><div class="dlg-hd"><span style="flex:1">Usage</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="dlg-bd">${o.loading ? '<span class="help">Asking Claude Code…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : o.limits.length ? o.limits.map((l) => `<div class="lim"><div class="lim-h"><span>${esc(l.label)}</span><span>${l.percent}% used</span></div><div class="bar"><i style="width:${l.percent}%"></i></div>${l.resets ? `<span class="help">Resets ${esc(new Date(l.resets).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}</span>` : ''}</div>`).join('') : '<span class="help">Claude Code gave no limits for this account.</span>'}</div></div></div>`;
+    return `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:440px" role="dialog" aria-label="Usage"><div class="dlg-hd"><span style="flex:1">Usage</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="dlg-bd">${o.loading ? '<span class="help">Asking Claude Code…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : o.limits.length ? C.limitsHtml(o.limits) : '<span class="help">Claude Code gave no limits for this account.</span>'}</div></div></div>`;
   }
   const act = o.how === 'full';
   const what = o.box === 'say' ? 'chat' : 'task';
@@ -2093,17 +2179,6 @@ function drawJump(feedId, colId, key) {
   btn.hidden = !away;
   btn.classList.toggle('new', more > 0);
   btn.innerHTML = `${ic('down', 14)}<span>${more > 0 ? 'New messages' : 'Latest'}</span>`;
-}
-
-// The model a message box shows, as a button when it can be switched from here.
-function drawModel(box, name) {
-  const el = $(`#${box === 'say' ? 'model' : 'tmodel'}`);
-  const pick = canPick(box);
-  const html = name ? `<span>${esc(name)}</span>${pick ? ic('down', 13) : ''}` : '';
-  if (el.html !== html) { el.html = html; el.innerHTML = html; }
-  el.hidden = !name;
-  el.disabled = !pick;
-  el.classList.toggle('on', S.mpick?.box === box);
 }
 
 // ---------- what only the terminal drew: /status, /permissions, /memory, /hooks, /plugin, /add-dir ----------
@@ -2311,8 +2386,11 @@ const ACTS = {
     loadCommands(box);
     drawSlash(box);
   },
-  models: (el) => { const box = el.dataset.box; if (S.mpick?.box === box) S.mpick = null; else if (canPick(box)) { S.slash = null; S.mpick = { box, busy: false, error: null }; loadCommands(box); } render(); },
-  'model-pick': (el) => pickModel(el.dataset.box, el.dataset.model),
+  ctl: (el) => { const { box, open } = el.dataset; if (S.mpick?.box === box && S.mpick.menu === open) { S.mpick = null; render(); } else if (open !== 'model' || canPick(box)) openCtl(box, open); },
+  'model-pick': (el) => setPick(el.dataset.box, el.dataset.box === 'say' ? 'chat-model' : 'task-model', { model: el.dataset.value }),
+  'mode-pick': (el) => setPick(el.dataset.box, 'session-set', { mode: el.dataset.value }),
+  'effort-pick': (el) => setPick(el.dataset.box, 'session-set', { effort: el.dataset.value }),
+  'ctl-compact': (el) => { const { box } = el.dataset; S.mpick = null; render(); if (box === 'say') say('/compact', []); else tell(S.route.task, '/compact', []); },
   'mcp-do': (el) => {
     const o = S.overlay;
     if (o?.kind !== 'mcp') return;
@@ -2426,7 +2504,7 @@ const ACTS = {
 };
 
 // A message box: what goes with the message above its words, and under them the buttons to attach, talk and send.
-const boxHtml = (box, label, model, stop, stopAct) => `<form class="cmp" data-form="${box}" data-box="${box}"><div id="${box}-pop"></div><div id="${box}-top"></div><div id="${box}-arg"></div><textarea id="${box}" rows="1" aria-label="${label}" enterkeyhint="send"></textarea><div class="cmp-ft"><button type="button" class="ib" data-act="attach" data-box="${box}" aria-label="Attach files or images" title="Attach files or images (or paste, or drop them)">${ic('plus', 17)}</button><button type="button" class="ib" id="${box}-sl" data-act="slash" data-box="${box}" aria-label="Skills and commands" title="Skills and commands (or type / at the start)">${ic('slash', 16)}</button><input type="file" id="${box}-file" data-box="${box}" multiple hidden><span class="vstat" id="${box}-v" hidden><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Listening</span><span class="vhint"></span></span><span class="sp"></span><button type="button" class="mdl" id="${model}" data-act="models" data-box="${box}" aria-haspopup="listbox" aria-label="Model" hidden></button><button type="button" class="stopb" id="${stop}" data-act="${stopAct}" hidden><span class="sq"></span>Stop</button><button type="button" class="ib" id="${box}-mic" data-act="mic" data-box="${box}" aria-label="Talk" title="Talk (or hold Space in an empty box)">${ic('mic', 16)}</button><button type="button" class="ib micpick" id="${box}-pick" data-act="mics" data-box="${box}" aria-label="Choose microphone" aria-haspopup="menu">${ic('down', 12)}</button><button class="send" aria-label="Send" title="Send">${ic('up', 16)}</button></div></form>`;
+const boxHtml = (box, label, model, stop, stopAct) => `<form class="cmp" data-form="${box}" data-box="${box}"><div id="${box}-pop"></div><div id="${box}-top"></div><div id="${box}-arg"></div><textarea id="${box}" rows="1" aria-label="${label}" enterkeyhint="send"></textarea><div class="cmp-ft"><button type="button" class="ib" data-act="attach" data-box="${box}" aria-label="Attach files or images" title="Attach files or images (or paste, or drop them)">${ic('plus', 17)}</button><button type="button" class="ib" id="${box}-sl" data-act="slash" data-box="${box}" aria-label="Skills and commands" title="Skills and commands (or type / at the start)">${ic('slash', 16)}</button><button type="button" class="mdl ctl" id="${box}-mode" data-act="ctl" data-open="mode" data-box="${box}" aria-haspopup="listbox" title="Permission mode" hidden></button><input type="file" id="${box}-file" data-box="${box}" multiple hidden><span class="vstat" id="${box}-v" hidden><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Listening</span><span class="vhint"></span></span><span class="sp"></span><button type="button" class="mdl ctl" id="${box}-ctx" data-act="ctl" data-open="context" data-box="${box}" aria-haspopup="listbox" aria-label="Context" hidden></button><button type="button" class="mdl ctl" id="${box}-use" data-act="ctl" data-open="usage" data-box="${box}" aria-haspopup="listbox" aria-label="Usage limits" hidden></button><button type="button" class="mdl" id="${model}" data-act="ctl" data-open="model" data-box="${box}" aria-haspopup="listbox" aria-label="Model and effort" hidden></button><button type="button" class="stopb" id="${stop}" data-act="${stopAct}" hidden><span class="sq"></span>Stop</button><button type="button" class="ib" id="${box}-mic" data-act="mic" data-box="${box}" aria-label="Talk" title="Talk (or hold Space in an empty box)">${ic('mic', 16)}</button><button type="button" class="ib micpick" id="${box}-pick" data-act="mics" data-box="${box}" aria-label="Choose microphone" aria-haspopup="menu">${ic('down', 12)}</button><button class="send" aria-label="Send" title="Send">${ic('up', 16)}</button></div></form>`;
 
 function start() {
   $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
@@ -2462,7 +2540,7 @@ function start() {
   app.addEventListener('mousedown', (e) => {
     S.pressedGround = Boolean(e.target.classList?.contains('scrim'));
     // A press in the / menu or the model picker leaves the keyboard in the message box.
-    if (e.target.closest?.('.pop.slash, .pop.models, [data-act="slash"], [data-act="models"]')) e.preventDefault();
+    if (e.target.closest?.('.pop.slash, .pop.models, [data-act="slash"], [data-act="ctl"]')) e.preventDefault();
     else if (S.mpick) { S.mpick = null; render(); }
   });
   app.addEventListener('focusout', (e) => { if (e.target.matches?.('#say, #tsay')) shutSlash(e.target.id); });
@@ -2764,6 +2842,8 @@ function start() {
   }
   connect();
   routed();
+  loadUsage();
+  setInterval(() => { if (!document.hidden) loadUsage(); }, 120_000);
   setInterval(pollWork, 1000);
   setInterval(() => { for (const el of document.querySelectorAll('[data-since]')) el.textContent = elapsed(el.dataset.since); }, 1000);
   setInterval(() => { settlePending(); render(); }, 5000); // ages move on, and a message that never landed stops waiting

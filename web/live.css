@@ -357,3 +357,23 @@ button.fact{background:none;font-family:inherit;cursor:pointer}button.fact:hover
 .diff-dlg .dlg-bd{overflow:auto;gap:10px;min-height:0}.diff-dlg .dif{max-height:none}
 .dtabs{display:flex;gap:6px;flex:none}.dtabs .btn.on{background:var(--sel)}
 .dfile{flex:none;display:block}.dfile summary{display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 0;font-size:13px}.dfile summary::before{content:"▸";color:var(--mut)}.dfile[open] summary::before{content:"▾"}
+
+/* The controls by the message box (web/controls.js). */
+.mdl.ctl.plan{color:var(--acc-ink)}
+.ring{fill:none;stroke:var(--line2);stroke-width:2.4}
+.ring .v{stroke:var(--acc-ink)}
+.ring.near .v{stroke:var(--need)}
+.pop.models{max-height:min(460px,60vh);overflow-y:auto}
+.pop.models.left{left:0;right:auto}
+.efforts{display:flex;flex-wrap:wrap;gap:4px;padding:2px 10px 4px}
+.eff{border:1px solid var(--line);border-radius:8px;background:none;color:var(--mut);font:inherit;font-size:12.5px;padding:3px 9px;cursor:pointer}
+.eff.on{background:var(--sel);color:var(--tx);border-color:var(--line2)}
+.eff:disabled{cursor:default}
+.lim.pad,.lims{padding:4px 10px 8px}
+.lims{display:flex;flex-direction:column;gap:12px}
+.ctxrow{display:flex;justify-content:space-between;gap:12px;padding:3px 10px;font-size:13px}
+.ctxrow span:last-child,.ctxrow.q{color:var(--mut)}
+.pan .cmp-ft .mdl .opt{display:none}
+/* In a narrow column the controls go onto a second line rather than off the edge. */
+.cmp-ft{flex-wrap:wrap;row-gap:4px}
+.ctl .ring{flex:none}
