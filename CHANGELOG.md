@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [4.1.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.0.0...v4.1.0) (2026-12-04)
+
+### Features
+
+* The web app shows a command's output while Claude runs it, keeps the end of long output, and can stop background work ([#152](https://github.com/bensoutendijk/herdr-channels/issues/152)) ([658f36f](https://github.com/bensoutendijk/herdr-channels/commit/658f36ff76624cd6b4c95125fdaebd6a24210f41))
+
 ## [4.0.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.4...v4.0.0) (2026-12-04)
 
 ### ⚠ BREAKING CHANGES
