@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [4.3.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.2.0...v4.3.0) (2026-12-04)
+
+### Features
+
+* The web app queues messages, shows thinking and finished background work, shows files Claude sends, answers more slash commands, and treats tasks on other computers like local ones ([#155](https://github.com/bensoutendijk/herdr-channels/issues/155)) ([89b9ad0](https://github.com/bensoutendijk/herdr-channels/commit/89b9ad04117d0719ae40f5af9519a58b59aa8a76))
+
 ## [4.2.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.1.1...v4.2.0) (2026-12-04)
 
 ### Features
