@@ -860,7 +860,7 @@ channels web --port 5000
   talk and after. Chrome can be handed a microphone this way; Safari only listens to the system's
   default, and the menu says so.
 
-  <img src="docs/web-voice.png" width="720" alt="The message box of the #storefront chat while listening: a chip for a pasted image waiting to be sent, the words does the banner still overlap the cart button as they are heard, and under them moving bars, Listening, and Let go of Space to finish, esc throws it away. The microphone button is lit.">
+  <img src="docs/web-voice.png" width="720" alt="The message box of the #storefront chat while listening: a chip for a pasted image waiting to be sent, the words does the banner still overlap the card button as they are heard, and under them moving bars, Listening, the name of the microphone, Fake Default Audio Input, and Let go of Space to finish, esc throws it away. The microphone button is lit, with a small arrow beside it.">
 
   <img src="docs/web-mic.png" width="720" alt="The message box of the #storefront chat while listening, spoken words in it, with Listening, the name of the microphone listened to, Fake Default Audio Input, and how to finish. A menu titled Microphone is open above the arrow beside the lit microphone button: System default (Fake Default Audio Input), ticked, then Fake Audio Input 1 and Fake Audio Input 2.">
 - **Getting around.** ⌘K (Ctrl K) opens a box to go to any channel, task or page by typing part
