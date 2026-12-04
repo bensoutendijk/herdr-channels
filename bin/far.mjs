@@ -22,9 +22,9 @@
 //                ({"run","stop"}). The computer the task runs on keeps it: createShellHost is that keeper. A machine
 //                that can't may run {"command"} to its end and answer { out, err }, as task-shell does.
 //   task-output  <command> task-output <task> -           → { calls, jobs }
-//                What the task's running commands have printed so far. The JSON on stdin names them: { calls:
-//                [{ use, at }] those it waits on, jobs: [{ id, path }] those left running, taken: [ids] output files
-//                already spoken for }. bin/live.mjs `outputsFor` is the answer, run on the task's machine.
+//                What the task has under way, as it is now. The JSON on stdin asks: { calls: [{ use, at }] the
+//                commands it waits on, taken: [ids] output files already spoken for, open: a job asked for in full }.
+//                bin/web.mjs `outputOf` is the answer, run on the task's machine.
 //
 // A transcript is mirrored: kept as a file in the store's `far` folder and brought up to date by its new bytes
 // only, so everything that reads a transcript on this computer reads the mirror the same way. This module names no

@@ -73,7 +73,7 @@ before the terminal parts were removed.
 | Notification when it needs you or finishes | partly | partly | A browser notification while the page is open but not in front (permission asked at your first message). Nothing once the page is closed; no phone push. |
 | Working indicator | partly | partly | Each call under way and how long for, else how long the turn has run; no token count. |
 | To-do list | works | works | Drawn as it changes. |
-| Subagents | works | works | In the strip, with what each is doing; opens to its work. |
+| Subagents | works | works | In the strip, each marked Helper, with what it is on, its steps and how long it has run; opens to its work. Also for a task on another computer. |
 | Background commands | works | works | In the strip until they end. |
 | Stop one background command, helper or workflow | works | works | A stop button on its line in the strip (tried on a command in a chat; helpers and workflows not tried). Not on a task on another computer. |
 | Claude’s own commands: output while one runs | works | works | Under the working line as it is printed, and in the strip for one left running. A task on another computer once its store has `task-output`. |

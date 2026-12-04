@@ -67,14 +67,3 @@ export function liveOutputs(session, calls, { taken = [], base = claudeTmp(), by
   }
   return out;
 }
-
-// The whole answer to `task-output` (bin/far.mjs), on the computer the task runs on.
-export function outputsFor(session, { calls = [], jobs = [], taken = [] } = {}, { base = claudeTmp() } = {}) {
-  const left = {};
-  for (const j of jobs.slice(0, 16)) {
-    // Only a file of this session's own output folders: the path was read from a transcript.
-    const dir = taskDirs(session, base).find((d) => j?.path === join(d, `${j.id}.output`));
-    if (dir) left[j.id] = plainOutput(tailOf(j.path, LIVE.bytes));
-  }
-  return { calls: liveOutputs(session, calls, { taken, base }), jobs: left };
-}

@@ -1700,6 +1700,16 @@ function runningOf(sid, th) {
   const stale = (j) => !th.working && Date.now() - new Date(j.at).getTime() > 12 * 3600 * 1000;
   return (th?.jobs ?? []).filter((j) => j.state === 'running' && !stale(j) && !(live[j.id]?.state && live[j.id].state !== 'running'));
 }
+const KINDS = { agent: 'Helper', command: 'Command', workflow: 'Workflow' };
+// What one of them is on, in its line: never "Starting" for one that has taken steps, or that can't be read.
+function jobLine(j, f, unseen) {
+  if (f?.doing) return j.kind === 'agent' && f.steps > 1 ? `${f.doing} · ${f.steps} steps` : f.doing;
+  if (unseen) return `${unseen} isn’t sending what it does`;
+  if (j.kind === 'workflow') return j.summary ?? '';
+  if (!f) return '';
+  if (j.kind === 'command') return 'Nothing printed yet';
+  return f.steps ? `Thinking · ${f.steps} step${f.steps === 1 ? '' : 's'}` : 'Starting';
+}
 function workHtml(sid, th) {
   if (!sid || !th) return '';
   const live = S.live.get(sid) ?? {};
@@ -1708,7 +1718,7 @@ function workHtml(sid, th) {
   const jobs = runningOf(sid, th);
   if (!left.length && !jobs.length) return '';
   const openKey = (id) => `${sid}:${id}`;
-  const row = (id, icon, name, doing, at) => { const open = Boolean(S.workOpen[openKey(id)]); return `<button class="work-row" data-act="work-toggle" data-key="${esc(openKey(id))}" aria-expanded="${open}">${icon}<span class="n">${esc(name)}</span><span class="d">${esc(doing ?? '')}</span>${at ? `<span class="e" data-since="${esc(at)}">${elapsed(at)}</span>` : ''}${ic(open ? 'down' : 'right', 13)}</button>`; };
+  const row = (id, icon, name, doing, at, kind = '') => { const open = Boolean(S.workOpen[openKey(id)]); return `<button class="work-row" data-act="work-toggle" data-key="${esc(openKey(id))}" aria-expanded="${open}">${icon}${kind ? `<span class="k">${kind}</span>` : ''}<span class="n">${esc(name)}</span><span class="d">${esc(doing ?? '')}</span>${at ? `<span class="e" data-since="${esc(at)}">${elapsed(at)}</span>` : ''}${ic(open ? 'down' : 'right', 13)}</button>`; };
   const out = [];
   if (!th.working && jobs.length) out.push(`<div class="work-cap">Still working in the background</div>`);
   if (left.length) {
@@ -1719,14 +1729,15 @@ function workHtml(sid, th) {
   }
   for (const j of jobs) {
     const f = live[j.id] ?? {};
-    const line = row(j.id, j.kind === 'workflow' ? ic('flow', 15) : st.w, j.name, f.doing || (j.kind === 'agent' ? 'Starting' : j.kind === 'workflow' ? j.summary : ''), j.at);
+    const unseen = S.unseen.get(sid);
+    const line = row(j.id, st.w, j.name, jobLine(j, live[j.id], unseen), j.at, KINDS[j.kind] ?? 'Job');
     // The host that runs a session can end one of these; one running anywhere else is stopped there.
     const stoppable = S.data?.hosted?.[sid] && !S.data.hosted[sid].down && !j.fg;
     out.push(stoppable ? `<div class="work-line">${line}<button type="button" class="ib work-stop" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(j.id)}" aria-label="Stop ${esc(j.name)}" title="Stop this"><span class="sq"></span></button></div>` : line);
     if (!S.workOpen[openKey(j.id)]) continue;
     if (j.kind === 'agent') {
       const lines = (f.items ?? []).flatMap((i) => (i.t === 'steps' ? i.steps.map((s) => `${s.verb} ${s.what}`) : i.t === 'ai' ? [i.text.length > 220 ? `${i.text.slice(0, 219)}…` : i.text] : []));
-      out.push(`<div class="work-open" data-tail>${lines.length ? lines.map((l, n) => `<div class="ln${n === lines.length - 1 ? ' now' : ''}"><span>${esc(l)}</span></div>`).join('') : '<div class="ln"><span>Nothing yet.</span></div>'}</div>`);
+      out.push(`<div class="work-open" data-tail>${lines.length ? lines.map((l, n) => `<div class="ln${n === lines.length - 1 ? ' now' : ''}"><span>${esc(l)}</span></div>`).join('') : `<div class="ln"><span>${esc(unseen ? `${unseen} didn’t send its work.` : 'Nothing yet.')}</span></div>`}</div>`);
     } else if (j.kind === 'command') {
       out.push(`<div class="work-open" data-tail><pre><b style="color:var(--tx)">${esc(f.command ?? j.command ?? '')}</b>\n\n${esc(f.out ?? '') || 'Nothing printed yet.'}</pre></div>`);
     } else {
