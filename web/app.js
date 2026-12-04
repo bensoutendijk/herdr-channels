@@ -21,6 +21,8 @@ import { mentionAt, mentionHtml, mentionPut } from './mention.js';
 import { canQueue, laterOf, queueHint, queueHtml, suggestionOf, unreadCap, unreadOf } from './queue.js';
 import { highlight } from './highlight.js';
 import { ic, st } from './icons.js';
+import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
+import { jobsOf, workHtml as stripHtml } from './work.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
 import { answerOf, answersOf, askHtml, askState, formValues } from './ask.js';
 import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
@@ -43,6 +45,8 @@ const S = {
   pending: new Map(), // channel id, or a task's ref → [{ text, at }] sent and not yet in the transcript
   shells: new Map(), // id → a `!` command the server is running, or has just run: what it printed, as lines
   partials: new Map(), // session id → the words a chat the host runs is writing now
+  doing: new Map(), // session id → what its turn is doing: { phase, tokens, thought }
+  links: new Map(), // session id → how links are drawn in what it is writing
   note: null, // { channel, text }: a line about the last message sent to a chat (it moved)
   cmds: new Map(), // a message box's key → what its session has: { at, loading, how, why, commands, models }
   slash: null, // the / menu: { box, q, i, browse } (`browse`: opened from its button, over words already typed)
@@ -209,7 +213,15 @@ function connect() {
     if (routeKey() !== S.routedKey) routed(); else render();
   });
   src.addEventListener('thread', (e) => { const d = JSON.parse(e.data); const was = S.threads.get(d.session)?.working; const t = takeThread(d); if (!t) return; tellDone(was, t); settlePending(); sawArts(t, true); render(); });
-  src.addEventListener('partial', (e) => { const d = JSON.parse(e.data); if (d.text) S.partials.set(d.session, d.text); else S.partials.delete(d.session); render(); });
+  src.addEventListener('partial', (e) => {
+    const d = JSON.parse(e.data);
+    const had = S.partials.has(d.session);
+    if (d.text) S.partials.set(d.session, d.text); else S.partials.delete(d.session);
+    pacer.set(d.session, d.text);
+    // The words themselves are paced onto the page as they come; the whole page is drawn when a reply begins or ends.
+    if (!d.text || !had || !document.querySelector(`[data-writing="${d.session}"]`)) render();
+  });
+  src.addEventListener('progress', (e) => progressed(JSON.parse(e.data)));
   src.addEventListener('shells', (e) => { S.shells = new Map(); for (const d of JSON.parse(e.data)) takeShell(d); render(); });
   src.addEventListener('shell', (e) => { takeShell(JSON.parse(e.data)); drawShells(); });
   src.addEventListener('shell-gone', (e) => { S.shells.delete(JSON.parse(e.data).id); render(); });
@@ -224,6 +236,7 @@ function connect() {
     if (S.source !== src) return;
     // Cards stay as they are until what is told has arrived, so a card being typed into is left alone.
     if (S.shells.size) setTimeout(render, 500);
+    S.doing.clear(); // told again by the server
     S.shells.clear();
     if (S.offline) { S.offline = false; render(); }
   };
@@ -637,6 +650,7 @@ function stepHtml(s) {
   const d = s.detail;
   const changes = s.add != null ? ` ${countHtml(s)}` : '';
   const about = [s.kind === 'agent' && s.agent && s.agent !== 'general-purpose' ? s.agent : '', s.kind === 'agent' ? modelName(s.model) : '', s.kind === 'agent' && s.ms != null ? took(s.ms) : '', s.note ?? ''].filter(Boolean).join(' · ');
+  if (s.kind === 'thought') return `<div class="stepd"><span class="s">Thought</span>${d?.out ? `<div class="thought">${bubbles(d.out, (x) => x).map((b) => b.html).join('')}</div>` : ''}</div>`;
   const head = `<span class="s">${esc(s.running ? doingWords(s.verb) : s.verb)} <b>${esc(s.what)}</b>${changes}${about ? ` <span class="mut">· ${esc(about)}</span>` : ''}${s.failed ? ' <span class="warn-tx">· failed</span>' : ''}</span>`;
   if (!d) return head;
   const body = [];
@@ -859,12 +873,21 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const last = items[items.length - 1];
   // A task that waits on you isn't working, though its turn hasn't ended: its question is what shows.
   const asks = chat ? chatPrompt(chat) : null;
+  const waits = Boolean(asks || (task && th?.working && !task.dismissed && (taskAsk(task) || needs(task))));
   const working = !asks && ((Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || pending.length > 0);
+  if (waits) out.push(`<div class="live waits">${st.n}<span>Needs your input</span></div>`);
   if (working) {
+    const sid = chat ? chat.chat?.session_id : task?.session_id;
     // What it is writing now, until the conversation has it.
-    const writing = chat ? S.partials.get(chat.chat?.session_id) : task ? S.partials.get(task.session_id) : null;
-    if (writing && !(last?.t === 'ai' && writing.trim().endsWith(last.text))) for (const b of bubbles(writing, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}" data-writing><div class="bub">${b.html}</div></div>`);
-    out.push(...liveHtml(th));
+    const whole = sid ? S.partials.get(sid) : null;
+    const writing = whole && !(last?.t === 'ai' && whole.trim().endsWith(last.text));
+    if (writing) {
+      S.links.set(sid, links);
+      out.push(`<div class="writing" data-writing="${esc(sid)}">${writingHtml(sid).join('')}</div>`);
+    }
+    // Its reply is done and only what it left running keeps it going: the strip says that, not "Working".
+    const behind = !whole && !pending.length && th?.replied && jobsOf(th, S.live.get(sid) ?? {}).running.length;
+    if (!behind) out.push(...liveHtml(th, sid));
   } else if (chat && !asks && last?.t === 'ai') {
     // One question at a time: the task the chat just spoke of when it waits on you, else the one waiting longest.
     const waiting = liveTasks(chat.everything ? { tasks: everyTask() } : chat).filter(needs);
@@ -880,9 +903,36 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
 // The turn under way: each call it waits on, how long for, and what a command has printed so far; or just how long
 // it has been working.
 const clock = (at) => (at ? `<span class="e" data-since="${esc(at)}">${elapsed(at)}</span>` : '');
-function liveHtml(th) {
+const writingHtml = (sid) => bubbles(tidyPartial(pacer.text(sid)), S.links.get(sid) ?? ((x) => x)).map((b) => `<div class="msg${b.wide ? ' wide' : ''}"><div class="bub">${b.html}</div></div>`);
+// More of a reply shown: only its own bubbles are touched, and a chat read at its end stays there.
+const pacer = createPacer({
+  draw: (sid) => {
+    for (const el of document.querySelectorAll(`[data-writing="${sid}"]`)) {
+      const feed = el.closest('#col') ? $('#feed') : $('#tfeed');
+      const stick = nearBottom(feed);
+      patch(el, writingHtml(sid));
+      el.html = null;
+      if (stick && !S.route.m) feed.scrollTop = feed.scrollHeight;
+    }
+  },
+});
+// What the turn is doing changed. A new phase draws the page; more of the same is put in place.
+function progressed({ session, ...at }) {
+  const had = S.doing.get(session);
+  if (at.phase) S.doing.set(session, at); else S.doing.delete(session);
+  const lines = document.querySelectorAll(`[data-live="${session}"]`);
+  if (!lines.length || (had?.phase ?? null) !== (at.phase ?? null) || Boolean(had?.thought) !== Boolean(at.thought)) { render(); return; }
+  for (const el of lines) el.querySelector('[data-tokens]').textContent = at.tokens ? `· ${tokenWords(at.tokens)}` : '';
+  for (const el of document.querySelectorAll(`[data-thought="${session}"]`)) {
+    const stick = nearBottom(el);
+    el.textContent = at.thought ?? '';
+    if (stick) el.scrollTop = el.scrollHeight;
+  }
+}
+function liveHtml(th, sid) {
   const calls = th?.working ? (th.running ?? []).slice(-4) : [];
-  if (!calls.length) return [`<div class="live">${st.w}<span>Working</span>${clock(th?.turnAt)}</div>`];
+  const open = S.open.has(`think:${sid}`);
+  if (!calls.length) return [turnLine({ sid: sid ?? '', spin: st.w, clock: clock(th?.turnAt), at: S.doing.get(sid), open, chevron: ic(open ? 'down' : 'right', 13) })];
   return calls.map((c) => {
     // A command or helper the turn waits on can be left running beside it.
     const aside = ['Bash', 'Agent', 'Task'].includes(c.tool) && !c.background && canQueue(S.data?.hosted?.[th.session]) ? `<button type="button" class="lk bgrun" data-act="run-bg" data-sid="${esc(th.session)}" data-use="${esc(c.use)}" title="Leave it running, and let the turn go on">Run in background</button>` : '';
@@ -1286,7 +1336,7 @@ function render() {
     $(`#${box}-mic`).classList.toggle('rec', on);
     $(`#${box}`).closest('.cmp').classList.toggle('drop', S.dropBox === box);
   }
-  for (const el of document.querySelectorAll('.work-open[data-tail]')) el.scrollTop = el.scrollHeight;
+  for (const el of document.querySelectorAll('.work-open[data-tail], .thought-now')) el.scrollTop = el.scrollHeight;
   for (const el of document.querySelectorAll('pre[data-keep]')) el.scrollTop = held.get(el.dataset.keep) ?? el.scrollHeight;
   // What a command printed is first shown at its end, as it was while it ran; scrolled from there, it stays put.
   for (const el of document.querySelectorAll('pre[data-end]:not([data-seen])')) { if (!el.clientHeight) continue; el.dataset.seen = ''; el.scrollTop = el.scrollHeight; }
@@ -1940,58 +1990,12 @@ function drawShells() {
 
 // ---------- beside the turn: the session's to-do list, its helpers, commands left running, workflows ----------
 const elapsed = (at) => running(at);
-// What a conversation has running now: the jobs its transcript started, less those seen to have ended since.
-function runningOf(sid, th) {
-  const live = S.live.get(sid) ?? {};
-  // One whose end was never written (its session died under it) isn't shown as running for ever.
-  const stale = (j) => !th.working && Date.now() - new Date(j.at).getTime() > 12 * 3600 * 1000;
-  return (th?.jobs ?? []).filter((j) => j.state === 'running' && !stale(j) && !(live[j.id]?.state && live[j.id].state !== 'running'));
-}
-const KINDS = { agent: 'Helper', command: 'Command', workflow: 'Workflow' };
-// What one of them is on, in its line: never "Starting" for one that has taken steps, or that can't be read.
-function jobLine(j, f, unseen) {
-  if (f?.doing) return j.kind === 'agent' && f.steps > 1 ? `${f.doing} · ${f.steps} steps` : f.doing;
-  if (unseen) return `${unseen} isn’t sending what it does`;
-  if (j.kind === 'workflow') return j.summary ?? '';
-  if (!f) return '';
-  if (j.kind === 'command') return 'Nothing printed yet';
-  return f.steps ? `Thinking · ${f.steps} step${f.steps === 1 ? '' : 's'}` : 'Starting';
-}
+// What was cleared from a conversation's finished work, kept for this browser.
+const clearedAt = (sid) => { try { return Number(localStorage.getItem(`cleared:${sid}`)) || 0; } catch { return 0; } };
 function workHtml(sid, th) {
-  if (!sid || !th) return '';
-  const live = S.live.get(sid) ?? {};
-  const todos = th.todos ?? [];
-  const left = todos.filter((t) => t.state !== 'completed');
-  const jobs = runningOf(sid, th);
-  if (!left.length && !jobs.length) return '';
-  const openKey = (id) => `${sid}:${id}`;
-  const row = (id, icon, name, doing, at, kind = '') => { const open = Boolean(S.workOpen[openKey(id)]); return `<button class="work-row" data-act="work-toggle" data-key="${esc(openKey(id))}" aria-expanded="${open}">${icon}${kind ? `<span class="k">${kind}</span>` : ''}<span class="n">${esc(name)}</span><span class="d">${esc(doing ?? '')}</span>${at ? `<span class="e" data-since="${esc(at)}">${elapsed(at)}</span>` : ''}${ic(open ? 'down' : 'right', 13)}</button>`; };
-  const out = [];
-  if (!th.working && jobs.length) out.push(`<div class="work-cap">Still working in the background</div>`);
-  if (left.length) {
-    const now = todos.find((t) => t.state === 'in_progress');
-    const done = todos.length - left.length;
-    out.push(row('todos', ic('list', 15), 'To do', `${done} of ${todos.length} done${now ? ` · ${now.active || now.text}` : ''}`, null));
-    if (S.workOpen[openKey('todos')]) out.push(`<div class="work-open">${todos.map((t) => `<div class="todo ${t.state === 'completed' ? 'done' : t.state === 'in_progress' ? 'now' : ''}"><span class="bx">${t.state === 'completed' ? ic('check', 9) : ''}</span><span>${esc(t.state === 'in_progress' ? t.active || t.text : t.text)}</span></div>`).join('')}</div>`);
-  }
-  for (const j of jobs) {
-    const f = live[j.id] ?? {};
-    const unseen = S.unseen.get(sid);
-    const line = row(j.id, st.w, j.name, [j.kind === 'agent' ? modelName(live[j.id]?.model ?? j.model) : '', jobLine(j, live[j.id], unseen)].filter(Boolean).join(' · '), j.at, KINDS[j.kind] ?? 'Job');
-    // The host that runs a session can end one of these; one running anywhere else is stopped there.
-    const stoppable = S.data?.hosted?.[sid] && !S.data.hosted[sid].down && !j.fg;
-    out.push(stoppable ? `<div class="work-line">${line}<button type="button" class="ib work-stop" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(j.id)}" aria-label="Stop ${esc(j.name)}" title="Stop this"><span class="sq"></span></button></div>` : line);
-    if (!S.workOpen[openKey(j.id)]) continue;
-    if (j.kind === 'agent') {
-      const lines = (f.items ?? []).flatMap((i) => (i.t === 'steps' ? i.steps.map((s) => `${s.verb} ${s.what}`) : i.t === 'ai' ? [i.text.length > 220 ? `${i.text.slice(0, 219)}…` : i.text] : []));
-      out.push(`<div class="work-open" data-tail>${lines.length ? lines.map((l, n) => `<div class="ln${n === lines.length - 1 ? ' now' : ''}"><span>${esc(l)}</span></div>`).join('') : `<div class="ln"><span>${esc(unseen ? `${unseen} didn’t send its work.` : 'Nothing yet.')}</span></div>`}</div>`);
-    } else if (j.kind === 'command') {
-      out.push(`<div class="work-open" data-tail><pre><b style="color:var(--tx)">${esc(f.command ?? j.command ?? '')}</b>\n\n${esc(f.out ?? '') || 'Nothing printed yet.'}</pre></div>`);
-    } else {
-      out.push(`<div class="work-open">${(f.phases ?? []).map((p) => `<div class="ph">${esc(p.title || 'Helpers')} <span class="c">${p.agents.filter((a) => a.state === 'done').length} of ${p.agents.length} done</span></div>${p.agents.map((a) => `<div class="ag">${a.state === 'done' ? st.r : st.w}<span>${esc(a.label)}</span><span class="d">${esc(a.state === 'done' ? `${a.steps} step${a.steps === 1 ? '' : 's'}` : a.doing || 'Starting')}</span></div>`).join('')}`).join('') || '<div class="ln"><span>Starting.</span></div>'}</div>`);
-    }
-  }
-  return `<div class="work" role="group" aria-label="Running beside this conversation">${out.join('')}</div>`;
+  // The host that runs a session can end one of these; one running anywhere else is stopped there.
+  const here = S.data?.hosted?.[sid] && !S.data.hosted[sid].down;
+  return stripHtml({ sid, th, live: S.live.get(sid) ?? {}, open: S.workOpen, unseen: S.unseen.get(sid) ?? null, cleared: clearedAt(sid), stoppable: (j) => Boolean(here) && !j.fg, md: (text) => bubbles(text, (x) => x).map((b) => b.html).join('') });
 }
 // The conversations on screen that have something running are asked how it is going: every second for a command the
 // turn waits on (every few for one on another computer), every three for what runs beside it.
@@ -2004,11 +2008,15 @@ async function pollWork({ now = false } = {}) {
   let changed = false;
   await Promise.all(sids.map(async (sid) => {
     const th = S.threads.get(sid);
-    const open = Object.keys(S.workOpen).filter((k) => S.workOpen[k] && k.startsWith(`${sid}:`) && !k.endsWith(':todos')).map((k) => k.slice(sid.length + 1))[0] ?? '';
+    const open = Object.keys(S.workOpen).filter((k) => S.workOpen[k] && k.startsWith(`${sid}:`) && !/:(todos|finished)$/.test(k)).map((k) => k.slice(sid.length + 1))[0] ?? '';
+    // A finished one that is opened is read once: what it printed, or what the helper did.
+    const old = (th?.jobs ?? []).find((j) => j.id === open && j.state !== 'running');
+    const had = old ? S.live.get(sid)?.[open] : null;
+    const unread = Boolean(old) && !(had && (had.command !== undefined || had.items || had.phases || had.gone));
     const jobs = (th?.jobs ?? []).some((j) => j.state === 'running');
     const waits = Boolean(th?.working) && (th.running ?? []).some((x) => x.tool === 'Bash' && !x.background);
     if (!waits && S.outputs.has(sid)) { S.outputs.delete(sid); changed = true; }
-    if (!jobs && !waits) { if (S.live.delete(sid)) changed = true; return; }
+    if (!jobs && !waits && !unread) { if (!old && S.live.delete(sid)) changed = true; return; }
     if (!now && Date.now() - (polled.get(sid) ?? 0) < (waits && !th.away ? 900 : 2900)) return;
     polled.set(sid, Date.now());
     try {
@@ -2017,7 +2025,9 @@ async function pollWork({ now = false } = {}) {
       const d = await r.json();
       if (waits && JSON.stringify(d.calls ?? {}) !== JSON.stringify(S.outputs.get(sid) ?? {})) { S.outputs.set(sid, d.calls ?? {}); changed = true; }
       if (d.unseen) S.unseen.set(sid, d.unseen); else S.unseen.delete(sid);
-      if (!jobs) { if (S.live.delete(sid)) changed = true; return; }
+      if (old && unread) d.jobs[open] = d.jobs[open]?.items || d.jobs[open]?.phases || d.jobs[open]?.command !== undefined ? d.jobs[open] : { ...d.jobs[open], gone: true };
+      else if (had) d.jobs[open] = had;
+      if (!jobs && !old) { if (S.live.delete(sid)) changed = true; return; }
       const was = JSON.stringify(S.live.get(sid) ?? null);
       // One seen to have ended stays ended, until the conversation itself says so.
       const before = S.live.get(sid) ?? {};
@@ -2683,7 +2693,17 @@ const ACTS = {
     if (o.box === 'say') say(words); else tell(S.route.task, words);
   },
   'job-stop': (el) => { el.disabled = true; post('job-stop', { session: el.dataset.sid, job: el.dataset.job }).then((ok) => { if (!ok) el.disabled = false; setTimeout(() => pollWork({ now: true }), 400); }); },
-  'work-toggle': (el) => { S.workOpen[el.dataset.key] = !S.workOpen[el.dataset.key]; if (S.workOpen[el.dataset.key] && !el.dataset.key.endsWith(':todos')) { const sid = el.dataset.key.split(':')[0]; for (const k of Object.keys(S.workOpen)) if (k !== el.dataset.key && k.startsWith(`${sid}:`) && !k.endsWith(':todos')) S.workOpen[k] = false; } render(); pollWork({ now: true }); },
+  'work-toggle': (el) => {
+    const { key } = el.dataset;
+    const apart = /:(todos|finished)$/;
+    S.workOpen[key] = el.getAttribute('aria-expanded') !== 'true';
+    // One job is open at a time.
+    if (S.workOpen[key] && !apart.test(key)) { const sid = key.split(':')[0]; for (const k of Object.keys(S.workOpen)) if (k !== key && k.startsWith(`${sid}:`) && !apart.test(k)) S.workOpen[k] = false; }
+    render();
+    pollWork({ now: true });
+  },
+  'work-clear': (el) => { try { localStorage.setItem(`cleared:${el.dataset.sid}`, String(Date.now())); } catch { /* storage is off: it stays */ } render(); },
+  think: (el) => { const id = `think:${el.dataset.sid}`; if (S.open.has(id)) S.open.delete(id); else S.open.add(id); render(); },
   'shell-stop': (el) => post('shell-stop', { id: el.dataset.id }),
   'shell-retry': (el) => post('shell-retry', { id: el.dataset.id }),
   'shell-dismiss': (el) => post('shell-dismiss', { id: el.dataset.id }),

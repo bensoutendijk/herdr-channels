@@ -250,6 +250,7 @@ export function stepsLine(steps) {
     const each = [...new Set(list.map((s) => s.what))];
     if (each.length) parts.push(each.length === 1 ? `${did} ${each[0].split('/').pop() || 'a file'}` : `${did} ${each.length} files`);
   };
+  if (n('thought')) parts.push('thought');
   if (n('command')) parts.push(say(n('command'), 'ran a command', 'ran # commands'));
   files(of('read'), 'read');
   if (n('fetch')) parts.push(say(n('fetch'), 'read a web page', 'read # web pages'));
@@ -261,7 +262,7 @@ export function stepsLine(steps) {
   if (n('agent')) parts.push(say(n('agent'), 'asked a helper', 'asked # helpers'));
   if (n('send')) parts.push(say(n('send'), 'sent you a file', 'sent you files # times'));
   if (n('ask')) parts.push('asked you');
-  const rest = steps.filter((s) => !['command', 'read', 'fetch', 'search', 'edit', 'write', 'agent', 'send', 'ask'].includes(s.kind));
+  const rest = steps.filter((s) => !['thought', 'command', 'read', 'fetch', 'search', 'edit', 'write', 'agent', 'send', 'ask'].includes(s.kind));
   if (rest.length) parts.push(rest.length === 1 && rest[0].verb === 'Used' ? `used ${rest[0].what}` : say(rest.length, 'used a tool', 'used # tools'));
   const line = parts.join(', ');
   return line ? line[0].toUpperCase() + line.slice(1) : '';
@@ -300,6 +301,7 @@ const FROM_CHANNELS = '[from channels, not the user]';
 const STOP_TOOLS = new Set(['TaskStop', 'KillShell', 'KillBash']);
 // What Claude Code says, on resuming, of a command its earlier process took down with it.
 const EARLIER_RUN = /previous session ended/i;
+const compactedWords = (tokens) => `Conversation compacted${Number(tokens) >= 1000 ? ` · from ${(tokens / 1000).toFixed(1)}K tokens` : ''}`;
 const tagOf = (s, n) => new RegExp(`<${n}>([\\s\\S]*?)</${n}>`).exec(s)?.[1]?.trim() ?? null;
 
 // `side` reads a helper's own transcript (every line of it is marked as a side conversation).
@@ -388,6 +390,8 @@ export function threadReader({ detail = false, side = false } = {}) {
   let title = '';
   let working = false;
   let turnAt = null;
+  // The reply has ended (a session with no terminal records no end of a turn): the next thing said starts a new one.
+  let replied = false;
   let model = null;
   let effort = null; // the effort its last reply was made with
   let steps = null;
@@ -489,13 +493,14 @@ export function threadReader({ detail = false, side = false } = {}) {
     let r;
     try { r = JSON.parse(line); } catch { continue; } // a line being written
     if (r.type === 'assistant' && typeof r.effort === 'string' && (side || !r.isSidechain)) effort = r.effort;
+    if (r.type === 'user' || (r.type === 'queue-operation' && r.operation === 'enqueue')) replied = false;
     if (r.type === 'custom-title' && r.customTitle) title = r.customTitle;
     else if (r.type === 'agent-name' && r.agentName) title = r.agentName;
     else if (r.type === 'attachment' && r.attachment?.type === 'model') model = r.attachment.identity?.marketingName ?? model;
     else if (r.type === 'system' && r.subtype === 'turn_duration' && (side || !r.isSidechain)) { working = false; settle(); }
     else if (r.type === 'system' && r.subtype === 'local_command' && (side || !r.isSidechain)) ran(r.content, r.uuid || `${items.length}`, r.timestamp ?? null, r);
     else if (r.type === 'system' && r.subtype === 'away_summary' && typeof r.content === 'string' && (side || !r.isSidechain)) push({ t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: `Recap: ${oneLine(r.content, 700)}` });
-    else if (r.type === 'system' && r.subtype === 'compact_boundary' && (side || !r.isSidechain)) { census = { ids: new Set([...jobs.values()].filter((j) => j.state === 'running' && !j.fg).map((j) => j.id)), listed: false, at: r.timestamp ?? null }; compacted = { t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: 'Conversation compacted' }; push(compacted); }
+    else if (r.type === 'system' && r.subtype === 'compact_boundary' && (side || !r.isSidechain)) { census = { ids: new Set([...jobs.values()].filter((j) => j.state === 'running' && !j.fg).map((j) => j.id)), listed: false, at: r.timestamp ?? null }; compacted = { t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: compactedWords(r.compactMetadata?.preTokens) }; push(compacted); }
     else if (r.type === 'system' && r.subtype === 'informational' && r.level === 'warning' && typeof r.content === 'string' && (side || !r.isSidechain) && /^(Unknown (command|skill)|Args from unknown)/.test(r.content)) { if (/^Unknown/.test(r.content)) push({ t: 'info', id: r.uuid || `${items.length}`, at: r.timestamp ?? null, text: oneLine(r.content, 200) }); }
     else if (r.type === 'attachment' && r.attachment?.type === 'task_status' && (side || !r.isSidechain)) {
       const a = r.attachment;
@@ -590,9 +595,17 @@ export function threadReader({ detail = false, side = false } = {}) {
       continue;
     }
     working = true; // the session is speaking or working: a turn is under way until its end is recorded
+    replied = ['end_turn', 'stop_sequence'].includes(r.message?.stop_reason);
     counted();
     for (const [i, b] of (Array.isArray(content) ? content : []).entries()) {
-      if (b?.type === 'text' && b.text?.trim()) { seePrs(b.text); push({ t: 'ai', id: `${id}-${i}`, at, text: b.text.trim() }); }
+      // What it thought, where the transcript has words for it: a folded step of the work around it.
+      if (b?.type === 'thinking' && !side && b.thinking?.trim()) {
+        const step = { kind: 'thought', verb: 'Thought', what: '', ...(detail ? { detail: { out: cutTo(b.thinking.trim(), 20_000) } } : {}) };
+        if (!steps) { steps = { t: 'steps', id: `${id}-${i}`, at, steps: [], line: '' }; items.push(steps); }
+        steps.steps.push(step);
+        steps.line = stepsLine(steps.steps);
+      }
+      else if (b?.type === 'text' && b.text?.trim()) { seePrs(b.text); push({ t: 'ai', id: `${id}-${i}`, at, text: b.text.trim() }); }
       else if (b?.type === 'tool_use') {
         if (b.name === 'AskUserQuestion' && Array.isArray(b.input?.questions)) {
           push({ t: 'asked', id: `${id}-${i}`, at, questions: b.input.questions.map((q) => ({ question: q.question, multi: Boolean(q.multiSelect), options: (q.options ?? []).map((o) => ({ label: o.label, description: o.description ?? '' })) })) });
@@ -640,14 +653,15 @@ export function threadReader({ detail = false, side = false } = {}) {
       if (out?.has(j.id)) return { ...j, state: 'stopped', ended: census.at ?? null };
       return !working && j.fg ? { ...j, state: 'stopped' } : { ...j };
     });
-    return { title, model, effort, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, made: [...made.values()], items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
+    return { title, model, effort, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, replied, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, made: [...made.values()], items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
   };
   // When the turn under way began: the time of the line that set it going.
   const line = (text) => {
     const was = working;
+    const ended = replied;
     take([text]);
     if (!working) turnAt = null;
-    else if (!was || !turnAt) turnAt = /"timestamp":"([^"]+)"/.exec(text)?.[1] ?? turnAt;
+    else if (!was || !turnAt || (ended && !replied)) turnAt = /"timestamp":"([^"]+)"/.exec(text)?.[1] ?? turnAt;
   };
   return { line, result };
 }
@@ -699,6 +713,16 @@ function helperFacts(h, full = false) {
   helped.set(h.file, { sig, facts });
   return facts;
 }
+// How many tokens a helper has used: what its latest reply read and wrote.
+function tokensOf(text) {
+  const at = text.lastIndexOf('"usage":{');
+  if (at < 0) return null;
+  const from = text.lastIndexOf('\n', at) + 1;
+  try {
+    const u = JSON.parse(text.slice(from, text.indexOf('\n', at) >>> 0)).message?.usage ?? {};
+    return ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens'].reduce((n, k) => n + (Number(u[k]) || 0), 0) || null;
+  } catch { return null; }
+}
 function helperRead(h, full) {
   let text = '';
   try { if (statSync(h.file).size < 24_000_000) text = readFileSync(h.file, 'utf8'); } catch { /* not started */ }
@@ -720,7 +744,7 @@ function helperRead(h, full) {
       said = Object.values(input).filter((v) => typeof v === 'string').sort((a, b) => b.length - a.length)[0] ?? said;
     } catch { /* being written */ }
   }
-  return { model: /"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1) } : {}) };
+  return { model: /"model":"(claude-[\w.-]+)"/.exec(text)?.[1] ?? null, doing: lines.at(-1) ?? '', steps: lines.length, ended, said: cutTo(said, 4000), lines: lines.slice(-60), ...(full ? { items: t.items.slice(1), brief: cutTo(t.items.find((i) => i.t === 'me')?.text ?? '', 2000), tokens: tokensOf(text) } : {}) };
 }
 // The process a session runs in now, as Claude Code's own records have it: { alive, since } (when it started), or
 // null when this computer can't say (no records here at all: the session is another machine's).
@@ -753,7 +777,7 @@ export function jobsLive(file, thread, open = null) {
       const h = helpers.find((x) => x.id === job.id || x.meta.toolUseId === job.use);
       if (!h) { out[job.id] = {}; continue; }
       const f = helperFacts(h, full);
-      out[job.id] = { doing: f.doing, steps: f.steps, model: f.model ?? (typeof h.meta.model === 'string' ? h.meta.model : null), ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said } : {}) };
+      out[job.id] = { doing: f.doing, steps: f.steps, model: f.model ?? (typeof h.meta.model === 'string' ? h.meta.model : null), ...(f.ended && !job.fg ? { state: 'done' } : {}), ...(full ? { items: f.items, said: f.said, brief: f.brief, tokens: f.tokens } : {}) };
     } else if (job.kind === 'command') {
       const ok = job.out && /\/tasks\/[\w-]+\.output$/.test(job.out);
       const tail = ok ? plainOutput(tailOf(job.out, full ? OUT_MAX : 2000)) : '';
@@ -942,6 +966,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const hostedIds = new Set(); // the chats and tasks the store says the host runs, whether or not the host answers
   const hostedChats = new Set();
   const partials = new Map(); // session id → the words being written now
+  const doing = new Map(); // session id → what its turn is doing: thinking, writing, compacting, tokens so far
   let hostUp = false;
   let hostProtocol = null; // what the running host speaks: one from before an update can do less
   let stopWatch = null;
@@ -970,7 +995,17 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const sayPartial = (session) => {
     for (const c of clients) if (c.threads.has(session)) event(c.res, 'partial', { session, text: partials.get(session) ?? '' });
   };
+  const sayProgress = (session) => {
+    const at = doing.get(session) ?? null;
+    for (const c of clients) if (c.threads.has(session)) event(c.res, 'progress', { session, ...(at ?? { phase: null }) });
+  };
   function hostEvent(e) {
+    if (e.type === 'progress') {
+      const { type, id, ...at } = e;
+      if (at.phase) doing.set(id, at); else doing.delete(id);
+      sayProgress(id);
+      return;
+    }
     if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) hosted.set(h.id, h); hostProtocol = e.protocol ?? null; hostUp = true; for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
     if (e.type === 'partial') {
       if (e.text) { partials.set(e.id, e.text); sayPartial(e.id); return; }
@@ -982,6 +1017,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (e.type === 'session') {
       const h = e.session;
       if (h.gone) hosted.delete(h.id); else hosted.set(h.id, h);
+      if ((h.gone || !h.live || h.state === 'idle') && doing.delete(h.id)) sayProgress(h.id);
       hostChanged(h.id);
     }
   }
@@ -1817,6 +1853,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       timers();
       event(res, 'hello', hello());
       for (const [session, text] of partials) if (c.threads.has(session)) event(res, 'partial', { session, text });
+      for (const [session, at] of doing) if (c.threads.has(session)) event(res, 'progress', { session, ...at });
       if (listText && c.state !== listHash) { c.state = listHash; event(res, 'state', JSON.parse(listText)); }
       // A page has just opened: the list is read now, not at the next round.
       if (!listText || Date.now() - listAt > 500) lookList();
