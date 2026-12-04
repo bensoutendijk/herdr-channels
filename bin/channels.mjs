@@ -2135,6 +2135,26 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     if (t.dismissed_at || t.machine !== LOCAL) continue;
     const now = await lookTask(scans, deps, t);
     if (!now?.kind || !now.sid) continue;
+    // The session host gave up on it: said once, with why, whoever asked for the turn. What was sent waits there.
+    const record = hosted.isHostedTask(t) ? deps.hosted?.()?.[now.sid] : null;
+    // A start that failed and is being tried again, or waits: no turn of it has ended.
+    if (record?.stalled) continue;
+    if (record?.failed && record.failedAt) {
+      const at = record.failedAt;
+      if (t.gave_up === at) continue;
+      const ref = `${LOCAL}/${now.sid}`;
+      const name = t.name || now.agentName || '';
+      const waiting = (record.queue ?? []).filter((i) => i.from !== 'host').length;
+      const text = `Task "${safeName(name || ref)}" (${ref}) failed and is not being retried: ${cut(oneLine(record.failed), 500)}${waiting ? ` (${waiting} message${waiting === 1 ? '' : 's'} waiting for it)` : ''}`;
+      const why = 'the session host gave up on it';
+      gateLog(dir, { channel: c.name, task: ref, name, kind: 'done', failed: true, who: whoseTurn(t, at), do: 'wake', why, by: 'rule' });
+      await withLast(now);
+      now.mark.key = eventKey(now.kind, now.mark.last, null);
+      recordSaid(dir, channelId, t, { kind: 'failed', text: cut(oneLine(record.failed), 200), at });
+      queueNotice({ dir, channelId, t, mark: now.mark, repeat: false, reg: null, ref, name, at, text, used: true, gate: { do: 'wake', why }, keep: (task) => { task.gave_up = at; } });
+      out.push({ level: 'notice', task: ref, text, why });
+      continue;
+    }
     if (t.told && t.told.kind === now.mark.kind && t.told.work === now.mark.work) continue;
     await withLast(now);
     const ref = `${LOCAL}/${now.sid}`;
@@ -4209,6 +4229,8 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       if (pos.length !== 1) fail('channels dismiss <session> [--by <who>]');
       if (opts.by != null && !WHO.test(opts.by)) fail('--by is one short lowercase word, such as chat, task or a name.');
       const r = dismiss({ dir, ref: pos[0], by: opts.by });
+      // A hosted task's retries stop now, not at the helper's next look (restResolved, which also covers a miss here).
+      if (hosted.isHostedTask(r.task) && r.task.dismissed_at) await hostClient(dir).rest(r.task.session_id, r.task.dismissed_at).catch(() => {});
       const id = `${r.task.machine}/${r.task.session_id ?? `job:${r.task.job}`}`;
       const archive = isCloud(r.task) ? ` A cloud session keeps running and stays on claude.ai: archive it there (··· → Archive), ${r.task.cloud?.url ?? cloudUrl(r.task.session_id)}.` : '';
       console.log(r.already ? `${id} was already dismissed from #${r.channel}.${archive}` : `Dismissed ${id} from #${r.channel}. ${archive ? archive.trim() : 'The session itself is untouched.'}`);

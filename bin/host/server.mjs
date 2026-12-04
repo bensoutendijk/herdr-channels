@@ -44,6 +44,7 @@ export function serveHost({ host, socket, about = {}, partialMs = 80, log = () =
     'stop-job': ({ id, job }) => host.stopJob(id, job),
     ask: ({ id, what }) => host.ask(id, what).then((answer) => ({ answer: answer ?? null })),
     forget: ({ id, force }) => host.forget(id, { force: Boolean(force) }),
+    rest: ({ id, since }) => host.rest(id, { since }),
   };
 
   const server = createServer(async (req, res) => {

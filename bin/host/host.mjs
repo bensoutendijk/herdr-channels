@@ -13,24 +13,34 @@
 // notice, a routine) waits until the session is idle, because mid-turn the session reads any message as the person's.
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join, sep } from 'node:path';
 import { cleanEnv, findTranscript, readLive } from '../harness/claude.mjs';
 import { alive, killLeft } from './procs.mjs';
 import { createRunner } from './runner.mjs';
 import { readJournal, writeJournal } from './store.mjs';
 
-export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, protocol: 2 };
+export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, heldForMs: 3_600_000, protocol: 2 };
 
 // What a session that was cut off is told. The words are the host's, never the person's.
 export const RESUMED = '[from channels, not the user] This session was restarted while a turn was running. Nobody has sent anything new. Check what was already done before repeating any step, then finish the work.';
 export const lostWords = (background) => `[from channels, not the user] This session was restarted. These background jobs were still running and are gone, with no result: ${background.map((b) => b.description || b.id).join('; ')}. Check what they did, and start again what the work still needs.`;
 
 export class HostError extends Error {}
+
+// The checkout a folder inside an isolation worktree belongs to (the folder itself when it is in none). Claude Code
+// refuses to resume from inside a worktree it can't vouch for; resumed from the checkout, it goes back in by itself.
+export const checkoutOf = (dir) => {
+  const at = dir.indexOf(`${sep}.claude${sep}worktrees${sep}`);
+  return at > 0 ? dir.slice(0, at) : dir;
+};
+
+// An SDK error in the words worth showing: without its wrapping, and said once.
+const plain = (error) => `${error ?? ''}`.replace(/^Claude Code returned an error result: /, '').split(/ (?=Error: )/)[0].replace(/^Error: /, '').trim().replace(/[^.!?]$/, '$&.');
 const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FROM = new Set(['person', 'other', 'host']);
 const COMMAND = /^\/[A-Za-z0-9_][\w:.-]*(\s|$)/;
 
-export function createHost({ dir, home, env = () => process.env, query, log = () => {}, runner = createRunner, againMs = HOST.againMs, heldMs = HOST.heldMs, live = readLive, kill = killLeft }) {
+export function createHost({ dir, home, env = () => process.env, query, log = () => {}, runner = createRunner, againMs = HOST.againMs, heldMs = HOST.heldMs, heldForMs = HOST.heldForMs, live = readLive, kill = killLeft }) {
   const journal = readJournal(dir);
   const run = new Map(); // id → what isn't journalled: the runner, what was pushed to it, whether its spec moved on
   const listeners = new Set();
@@ -42,7 +52,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
   const emit = (event) => { for (const f of listeners) { try { f(event); } catch { /* a client gone */ } } };
   const rt = (id) => {
     let x = run.get(id);
-    if (!x) run.set(id, x = { runner: null, opening: null, closing: null, pushed: new Set(), started: new Set(), stale: false, blocked: null, error: null, notice: null, model: null });
+    if (!x) run.set(id, x = { runner: null, opening: null, closing: null, pushed: new Set(), started: new Set(), stale: false, blocked: null, error: null, notice: null, model: null, heldSince: null });
     return x;
   };
   const record = (id) => {
@@ -57,7 +67,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     return {
       id, name: r.name, tag: r.tag ?? null, state: r.state, live: Boolean(x.runner), model: x.model, mode: r.spec?.permissionMode ?? null,
       requests: x.runner?.requests() ?? [], background: r.background, waiting: r.queue.filter((i) => !x.pushed.has(i.uuid)).length,
-      queue: r.queue.map((i) => ({ uuid: i.uuid, from: i.from })), failed: r.failed ?? null, blocked: x.blocked, error: x.error, notice: x.notice, draining,
+      queue: r.queue.map((i) => ({ uuid: i.uuid, from: i.from })), failed: r.failed ?? null, stalled: Boolean(r.stalled), off: Boolean(r.off), blocked: x.blocked, error: x.error, notice: x.notice, draining,
     };
   };
   const changed = (id) => emit({ type: 'session', session: summary(id) });
@@ -74,7 +84,16 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     return !r || (r.state === 'idle' && !r.background.length && !x.pushed.size && !x.opening && !(x.runner?.requests().length));
   };
   const allQuiet = () => Object.keys(journal.sessions).every((id) => quiet(id));
-  const nothingWaits = () => allQuiet() && Object.values(journal.sessions).every((r) => r.failed || !r.queue.length);
+  const nothingWaits = () => allQuiet() && Object.values(journal.sessions).every((r) => r.failed || r.off || !r.queue.length);
+
+  // No more tries: what waits stays in the journal, for the next message from the person.
+  const giveUp = (id, why) => {
+    const r = journal.sessions[id];
+    Object.assign(r, { failed: why, failedAt: new Date().toISOString(), stalled: false, state: 'idle' });
+    save();
+    log(`${r.name}: given up: ${why}`);
+    changed(id);
+  };
 
   const sessionEnv = (spec) => {
     const base = cleanEnv(env());
@@ -122,13 +141,16 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
       const held = heldBy(id);
       if (held) throw Object.assign(new HostError(`This session is open somewhere else (pid ${held}). It starts here once that closes.`), { held: true });
       const spec = r.spec;
+      const resume = Boolean(findTranscript(home, id));
+      const checkout = resume ? checkoutOf(spec.cwd) : spec.cwd;
+      const cwd = checkout !== spec.cwd && existsSync(checkout) ? checkout : spec.cwd;
       const e = sessionEnv(spec);
-      if (spec.cwd && !existsSync(spec.cwd)) mkdirSync(spec.cwd, { recursive: true });
+      if (cwd && !existsSync(cwd)) mkdirSync(cwd, { recursive: true });
       const program = programIn(spec.claude ?? 'claude', e.PATH);
       x.program = { path: program, stamp: stamp(program) };
       const options = {
-        cwd: spec.cwd, env: e, pathToClaudeCodeExecutable: program,
-        ...(findTranscript(home, id) ? { resume: id } : { sessionId: id }),
+        cwd, env: e, pathToClaudeCodeExecutable: program,
+        ...(resume ? { resume: id } : { sessionId: id }),
         ...(r.model ?? spec.model ? { model: r.model ?? spec.model } : {}),
         ...(spec.permissionMode ? { permissionMode: spec.permissionMode } : {}),
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(spec.append ? { append: spec.append } : {}) },
@@ -151,13 +173,14 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
           info: current((info) => { x.notice = { ...info, at: Date.now() }; changed(id); }),
           request: current(() => { r.state = 'waiting'; r.requests = made.requests(); save(); changed(id); }),
           requestGone: current(() => { r.requests = made.requests(); save(); changed(id); }),
-          result: current((res) => { x.notice = null; if (res.ok) { r.recoveries = 0; save(); } emit({ type: 'result', id, ...res }); }),
+          result: current((res) => { x.notice = null; if (res.ok) { r.recoveries = 0; r.stalled = false; save(); } emit({ type: 'result', id, ...res }); }),
           exit: (end) => { if (x.runner === made) onExit(id, end); },
         },
       });
       x.runner = made;
       x.stale = false;
       x.blocked = null;
+      x.heldSince = null;
       x.error = null;
       log(`${r.name}: ${options.resume ? 'resumed' : 'started'} ${id}`);
       changed(id);
@@ -186,6 +209,8 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     const r = journal.sessions[id];
     if (!r || draining || stopped || r.failed) return;
     const x = rt(id);
+    // Dismissed: nothing is started for it.
+    if (r.off && !x.runner) return;
     // A session left running across a Claude Code update takes its next message on the new one.
     if (x.runner && outdated(x)) x.stale = true;
     if (x.stale && x.runner && quiet(id)) await close(id);
@@ -209,13 +234,26 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     let live_;
     try { live_ = await open(id); } catch (err) {
       if (journal.sessions[id] !== r) return;
-      if (err.held) { x.blocked = err.message; changed(id); later(heldMs, () => pump(id)); return; }
+      if (err.held) {
+        x.heldSince ??= Date.now();
+        if (Date.now() - x.heldSince >= heldForMs) {
+          x.heldSince = null;
+          x.blocked = null;
+          giveUp(id, `${err.message.replace(/ It starts here once that closes\.$/, '')} It stayed open too long to keep waiting. Its messages are kept: close it there, then send one to try again.`);
+          return;
+        }
+        x.blocked = err.message;
+        if (!r.stalled) { r.stalled = true; save(); }
+        changed(id);
+        later(heldMs, () => pump(id));
+        return;
+      }
       log(`${r.name}: didn’t start: ${err.message}`);
-      r.failed = err.message;
-      save();
-      changed(id);
+      giveUp(id, err.message);
       return;
     }
+    // Dismissed while it was starting.
+    if (r.off) { await close(id); return; }
     if (draining || stopped || x.runner !== live_) return;
     for (const item of due()) {
       x.pushed.add(item.uuid);
@@ -240,6 +278,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
   function onState(id, state) {
     const r = record(id);
     r.state = state;
+    if (state === 'running') r.stalled = false;
     if (state === 'idle') { drop(id, new Set(rt(id).started)); r.endedAt = new Date().toISOString(); r.requests = []; }
     save();
     changed(id);
@@ -259,7 +298,8 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
   function onExit(id, { expected, error }) {
     const r = journal.sessions[id];
     const x = rt(id);
-    const busy = r && (r.state !== 'idle' || r.background.length || x.pushed.size);
+    // A claude that ends before it takes what waits has failed too, though the session never left idle.
+    const busy = r && (r.state !== 'idle' || r.background.length || r.queue.length);
     x.runner = null;
     x.pushed.clear();
     x.started.clear();
@@ -267,15 +307,17 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     r.child = null;
     r.requests = [];
     if (expected) { save(); changed(id); return; }
+    // Nothing was under way, yet messages wait: it failed to start, and is not working while it is tried again.
+    if (!r.failed && !r.off && r.state === 'idle' && !r.background.length && r.queue.length) r.stalled = true;
     log(`${r.name}: its claude ended${error ? `: ${error}` : ''}`);
     x.error = error;
     save();
     changed(id);
-    if (busy) later(againMs, () => recover(id).catch((err) => log(`${r.name}: ${err.message}`)));
+    if (busy) later(againMs, () => recover(id, { died: true, error }).catch((err) => log(`${r.name}: ${err.message}`)));
   }
 
   // A session whose process went with something under way: told what happened, and sent what it never got.
-  async function recover(id) {
+  async function recover(id, { died = false, error = null } = {}) {
     const r = journal.sessions[id];
     if (!r) return;
     const x = rt(id);
@@ -289,14 +331,21 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     r.background = [];
     r.requests = [];
     r.state = 'idle';
-    if (!busy && !lost.length) { save(); changed(id); return pump(id); }
+    if (!r.queue.length) r.stalled = false;
+    // Given up already, or dismissed: tidied, and left.
+    if (r.failed || r.off) { save(); changed(id); return undefined; }
+    // Its claude ended with messages still waiting and no turn under way: a start that failed. Counted like the rest.
+    const never = died && !busy && !lost.length && r.queue.length > 0;
+    if (!busy && !lost.length && !never) { save(); changed(id); return pump(id); }
     r.recoveries = (r.recoveries ?? 0) + 1;
     if (r.recoveries > HOST.retries) {
-      r.failed = `It was brought back ${HOST.retries} times and stopped each time before finishing. Send a message to try again.`;
-      save();
-      changed(id);
+      const why = plain(error);
+      giveUp(id, never
+        ? `It didn’t start, ${r.recoveries} times in a row${why ? `: ${why}` : '.'} Its messages are kept; send one to try again.`
+        : `It was brought back ${HOST.retries} times and stopped each time before finishing${why ? `: ${why}` : '.'} Send a message to try again.`);
       return undefined;
     }
+    if (never) { save(); changed(id); return pump(id); }
     const mine = [...(busy ? [RESUMED] : []), ...(lost.length ? [lostWords(lost)] : [])].map((text) => ({ uuid: randomUUID(), text, from: 'host', at: new Date().toISOString() }));
     r.queue = [...mine, ...r.queue];
     r.state = 'running';
@@ -336,11 +385,14 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
         const moved = JSON.stringify(was.spec) !== JSON.stringify(spec);
         if (!moved && was.name === (name ?? was.name) && JSON.stringify(was.tag) === JSON.stringify(tag ?? was.tag)) return summary(id);
         Object.assign(was, { spec, name: name ?? was.name, tag: tag ?? was.tag });
+        // Told to run it another way: what waits may go through now.
+        const again = moved && Boolean(was.failed);
+        if (again) { was.failed = null; was.recoveries = 0; }
         save();
         if (moved) {
           const x = rt(id);
           x.stale = Boolean(x.runner || x.opening);
-          if (x.runner && quiet(id)) settle(id);
+          if (again || (x.runner && quiet(id))) settle(id);
         }
       }
       changed(id);
@@ -355,7 +407,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
       if (!r.queue.some((i) => i.uuid === uuid)) {
         r.queue.push({ uuid, text, from, at: new Date().toISOString() });
         // The person writing again is a new try at a session that had been given up.
-        if (from === 'person') { r.failed = null; r.recoveries = 0; }
+        if (from === 'person') { r.failed = null; r.recoveries = 0; r.stalled = false; r.off = false; rt(id).heldSince = null; }
         save();
       }
       changed(id);
@@ -407,6 +459,21 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
       const x = rt(id);
       if (!x.runner) await open(id);
       return calls[what](x.runner.q);
+    },
+
+    // Dismissed at `since`: no resume or retry is made for it until the person writes again. A turn that is running
+    // finishes; what waits is kept. Heard once for each dismissal, so a message sent after it is not stopped.
+    async rest(id, { since }) {
+      const r = journal.sessions[id];
+      if (!r || r.rested === since || r.queue.some((i) => i.from === 'person' && i.at > since)) return { ok: true };
+      Object.assign(r, { rested: since, off: true, stalled: false });
+      save();
+      const x = rt(id);
+      x.blocked = null;
+      x.heldSince = null;
+      if (x.runner && r.state === 'idle' && !r.background.length) await close(id);
+      changed(id);
+      return { ok: true };
     },
 
     // The session is no longer the host's: its process ends first. Answers { busy: true } while it has work under way,

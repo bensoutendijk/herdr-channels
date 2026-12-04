@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHost, lostWords, RESUMED } from '../bin/host/host.mjs';
+import { checkoutOf, createHost, lostWords, RESUMED } from '../bin/host/host.mjs';
 import { hostClient, HostGone } from '../bin/host/client.mjs';
 import { killLeft, startedAt, alive } from '../bin/host/procs.mjs';
 import { serveHost } from '../bin/host/server.mjs';
@@ -354,4 +354,91 @@ test('the socket API: calls, the stream of events, and a plain answer when no ho
   assert.equal(s.model, 'opus');
   await assert.rejects(client.answer(ID, 'nope', { behavior: 'allow' }), /already answered/);
   assert.equal((readFileSync(join(dir, 'host', 'journal.json'), 'utf8').match(/"opus"/g) ?? []).length, 1);
+});
+
+// Issue #136: a resume Claude Code refuses ends the process before it takes anything.
+test('a session last inside a worktree is resumed from its checkout; a new one starts where it was told', async (t) => {
+  const { root, sdk, make, spec, transcript } = setup(t);
+  const repo = join(root, 'projects', 'app');
+  const inside = join(repo, '.claude', 'worktrees', 'feat', 'x', 'web');
+  mkdirSync(inside, { recursive: true });
+  assert.equal(checkoutOf(inside), repo);
+  assert.equal(checkoutOf(repo), repo);
+  const host = make();
+  host.register(ID, { spec: spec({ cwd: inside }) });
+  host.send(ID, { uuid: 'u1', text: 'Start.' });
+  assert.equal((await until(() => sdk.last()?.pushed.length && sdk.last())).options.cwd, inside, 'a first start is where it was asked for');
+  host.stop();
+  transcript('{}\n');
+  const next = make();
+  await next.start();
+  next.send(ID, { uuid: 'u2', text: 'On.' });
+  const s = await until(() => sdk.sessions.length > 1 && sdk.last());
+  assert.equal(s.options.resume, ID);
+  assert.equal(s.options.cwd, repo);
+});
+
+// Every claude made from now on ends at once, as one whose resume is refused does.
+const dying = (sdk, message, stop = () => false) => {
+  let seen = 0;
+  const t = setInterval(() => { while (seen < sdk.sessions.length) { const s = sdk.sessions[seen++]; if (!stop()) s.die(message); } }, 1);
+  t.unref();
+  return () => clearInterval(t);
+};
+
+test('a start that keeps failing is given up: the error shown, the message kept, a new message tries again', async (t) => {
+  const { sdk, make, spec, journal } = setup(t);
+  const host = make();
+  host.register(ID, { spec: spec() });
+  let mended = false;
+  t.after(dying(sdk, 'Claude Code returned an error result: Error: The worktree refused. Error: The worktree refused.', () => mended));
+  host.send(ID, { uuid: 'u1', text: 'Go on.' });
+  await until(() => journal().failed);
+  await tick();
+  assert.equal(sdk.sessions.length, 4, 'and no more');
+  assert.equal(journal().failed, 'It didn’t start, 4 times in a row: The worktree refused. Its messages are kept; send one to try again.');
+  assert.ok(journal().failedAt);
+  assert.deepEqual(journal().queue.map((i) => i.uuid), ['u1']);
+  assert.equal(host.quiet(), true, 'nothing holds an update back');
+  mended = true;
+  host.send(ID, { uuid: 'u2', text: 'Now?' });
+  const s = await until(() => sdk.sessions.length === 5 && sdk.last().pushed.length === 2 && sdk.last());
+  assert.deepEqual(s.pushed.map((p) => p.uuid), ['u1', 'u2']);
+  assert.equal(journal().failed, null);
+});
+
+test('while a failed start is tried again the session says it is stalled; dismissed, nothing more is tried', async (t) => {
+  const { sdk, make, spec, journal } = setup(t);
+  const host = make({ againMs: 40 });
+  host.register(ID, { spec: spec() });
+  host.send(ID, { uuid: 'u1', text: 'Go on.' });
+  await until(() => sdk.sessions.length === 1 && sdk.last().pushed.length);
+  sdk.last().die();
+  await until(() => host.summary(ID).stalled);
+  const since = new Date(Date.now() + 1).toISOString();
+  await host.rest(ID, { since });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(sdk.sessions.length, 1);
+  assert.deepEqual([host.summary(ID).off, host.summary(ID).stalled, journal().queue.length, host.quiet()], [true, false, 1, true]);
+  // Nor by a host that starts again.
+  host.stop();
+  const next = make();
+  await next.start();
+  await tick();
+  assert.equal(sdk.sessions.length, 1);
+  // The person writing again is a new try, and the same dismissal heard again doesn't stop it.
+  next.send(ID, { uuid: 'u2', text: 'Back.' });
+  await until(() => sdk.sessions.length === 2 && sdk.last().pushed.length === 2);
+  await next.rest(ID, { since });
+  assert.equal(next.summary(ID).off, false);
+});
+
+test('waiting for another program to let a session go ends too', async (t) => {
+  const { sdk, make, spec, journal } = setup(t);
+  const host = make({ live: () => new Map([[ID, { pid: process.pid }]]), heldForMs: 30 });
+  host.register(ID, { spec: spec() });
+  host.send(ID, { uuid: 'u1', text: 'Go on.' });
+  await until(() => journal().failed);
+  assert.match(journal().failed, /open somewhere else .*stayed open too long/);
+  assert.deepEqual([journal().queue.length, sdk.sessions.length], [1, 0]);
 });
