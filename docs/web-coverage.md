@@ -195,7 +195,7 @@ beside the web app in a sandbox with a throwaway chat and task on the session ho
 and limit walls, attaching files, artifacts, voice, the desktop app's own window. `!` commands showing their output as
 they run is pull request 140, so it has no row.
 
-**open**: not done. **partly**: some of it. **closed**: matches or betters it. 68 rows: 2 open, 3 partly, 63 closed.
+**open**: not done. **partly**: some of it. **closed**: matches or betters it. 67 rows: 0 open, 3 partly, 64 closed.
 
 | # | What | The Claude app | The web app | State |
 | --- | --- | --- | --- | --- |
@@ -234,19 +234,18 @@ they run is pull request 140, so it has no row.
 | 33 | Find in the conversation | ⌘F over the whole conversation. | ⌘F loads the older messages and finds in the whole conversation, opening folded work that holds the words. Tried in a chat. | closed |
 | 34 | Notified when the page is closed | Phone and desktop push. | Web Push, turned on per browser in Channel settings: finished responses, questions and permissions, scheduled tasks and code updates (tasks), each with its toggle, sent while no page is in view, under the channel’s quiet and blocked-only rules. Needs localhost or https, and the server and browser running. A chat’s finish is told only for chats the session host runs. Tried in Chrome in a chat’s settings: subscribed, and a test message arrived through its real push service. Events were tested against a fake push service only; not tried: a task, a pressed notification, Safari, a phone. | partly |
 | 35 | A suggested next prompt | Offered in grey. | Offered as the box’s grey text; Tab or → takes it. Tried in a chat. In a task, here and on another computer: by test, not in a browser. | closed |
-| 36 | Fork from a message | A button on each message. | Missing (a channel is one conversation; a task could start from here). | open |
 | 37 | Files Claude sends you | Pictures and file cards in the conversation, each to preview or download. | The same, in a chat; a click previews (markdown drawn, CSV as a table, PDF in the browser). In a task, here and on another computer: by test, not in a browser. | closed |
 | 38 | What a session has produced (Outputs) | A list of the artifacts and files sent. | A button at the top of a chat or task opens the same list. | closed |
 | 39 | Looking at an attachment | A picture or text file opens before and after sending. | Pictures, text, markdown, tables and PDFs open, before and after sending. | closed |
 | 40 | Reading and taking a file of the session | Markdown drawn, tables as tables. | The file view draws markdown and CSV (Source shows the text), downloads any file and opens a PDF, in a task on another computer too (about 3 MB compressed at most from there; over that, or on an older channels there, a line says why instead of a failed download). Not tried on a PDF in a browser. | closed |
-| 41 | Marking up a picture before sending | Annotate image. | Missing. | open |
+| 41 | Marking up a picture before sending | Annotate image. | Pen, arrow, box, colours and undo on an attached picture before it is sent (tried in a chat). | closed |
 | 35 | A suggested next prompt | Offered in grey. | Offered as the box’s grey text; Tab or → takes it. Tried in a chat; not tried in a task. | closed |
 | 36 | Fork from a message | A button on each message. | Start a task from this, in a message’s menu: New task with the message quoted (tried in a chat; a start from it not tried). The conversation itself isn’t copied. | partly |
 | 37 | Files Claude sends you | Pictures and file cards in the conversation, each to preview or download. | The same, in a chat; a click previews (markdown drawn, CSV as a table, PDF in the browser). A task not tried live. | closed |
 | 38 | What a session has produced (Outputs) | A list of the artifacts and files sent. | A button at the top of a chat or task opens the same list. | closed |
 | 39 | Looking at an attachment | A picture or text file opens before and after sending. | Pictures, text, markdown, tables and PDFs open, before and after sending. | closed |
 | 40 | Reading and taking a file of the session | Markdown drawn, tables as tables. | The file view draws markdown and CSV (Source shows the text), downloads any file and opens a PDF. Not tried on a PDF in a browser. | closed |
-| 41 | Marking up a picture before sending | Annotate image. | A picture waiting in the box opens with Mark up: pen, arrow and box in six colours, undo; the marked picture takes its place. Tried in a chat. | closed |
+| 41 | Marking up a picture before sending | Annotate image. | Pen, arrow, box, colours and undo on an attached picture before it is sent (tried in a chat). | closed |
 | 42 | A turn that ended on an error | Retry. | "Try again" sends the message again (not for sign-in, billing or limit errors, or a message with files); "Put my message back" stays. | closed |
 | 43 | The network gone and back, or the computer asleep | Says the connection was lost; tries again on request. | Says so, and opens its stream again by itself when the network is back or after a long sleep. Not tried on another device. | closed |
 | 44 | A reload | The message being written is kept. | Drafts are kept, and the chat and a task open where they were being read (the task not tried). | closed |
