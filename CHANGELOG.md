@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.5.1](https://github.com/bensoutendijk/herdr-channels/compare/v3.5.0...v3.5.1) (2026-12-04)
+
+### Bug Fixes
+
+* A chat is never told again about tasks that finished long ago or are dismissed ([#146](https://github.com/bensoutendijk/herdr-channels/issues/146)) ([24514c4](https://github.com/bensoutendijk/herdr-channels/commit/24514c4007977450f16004ccee94e397519f448e))
+
 ## [3.5.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.4.3...v3.5.0) (2026-12-04)
 
 ### Features
