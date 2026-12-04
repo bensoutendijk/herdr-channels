@@ -17,7 +17,7 @@ what couldn't be set up there; things that are the page's own (paste, copy, dict
 host doesn't run (Codex, or a computer where the host can't run) lacks what the host adds. "Design limit" below is from
 before the terminal parts were removed.
 
-149 rows. In a chat: 59 work, 35 partly, 43 missing, 0 silent, 12 n/a. In a task: 59 work, 35 partly, 43 missing, 0 silent, 12 n/a.
+150 rows. In a chat: 58 work, 35 partly, 42 missing, 0 silent, 12 n/a. In a task: 61 work, 35 partly, 42 missing, 0 silent, 12 n/a.
 
 | What | Chat | Task | In the web app |
 | --- | --- | --- | --- |
@@ -25,7 +25,6 @@ before the terminal parts were removed.
 | Dialogs at a session's start: folder trust, .mcp.json or CLAUDE.md import approval | partly | partly | A session the host runs shows no dialogs: a task starts only in a folder you have already trusted in Claude Code (else it says so), and a folder's .mcp.json servers connect without their own approval (CLAUDE.md import approval not tried). |
 | Dialogs only the terminal draws: MCP server asking for input, MCP sign-in, settings screens | partly | partly | A session the host runs has no terminal screens to get stuck on; an MCP server asking for input gets Allow or Decline and its link, not its form (not tried). A background task (a computer the host can’t run on) waiting on one is said to be waiting on something the page can’t show. |
 | @ completion of files, folders and agents | missing | missing | No list pops up while typing @. |
-| Stop one background command, helper or workflow | missing | missing | The strip shows them running; only Stop for the whole turn. |
 | Context left, and how close to a usage limit | partly | partly | Only by asking (/context, /usage view); nothing on screen warns you. |
 | Thinking | missing | missing | Never shown, not even collapsed. |
 | Retrying an API request, a stalled reply | partly | partly | A line says it is retrying (not tried). |
@@ -72,10 +71,12 @@ before the terminal parts were removed.
 | Tool calls, folded | works | works | One line, opens to commands, output and edits. |
 | Pictures a tool made or read (screenshots, charts) | works | works | Thumbnails under the work, which open large. A subagent's pictures are not shown. |
 | Notification when it needs you or finishes | partly | partly | A browser notification while the page is open but not in front (permission asked at your first message). Nothing once the page is closed; no phone push. |
-| Working indicator | partly | partly | Says what is running; no elapsed time or token count for the turn. |
+| Working indicator | partly | partly | Each call under way and how long for, else how long the turn has run; no token count. |
 | To-do list | works | works | Drawn as it changes. |
 | Subagents | works | works | In the strip, with what each is doing; opens to its work. |
 | Background commands | works | works | In the strip until they end. |
+| Stop one background command, helper or workflow | works | works | A stop button on its line in the strip (tried on a command in a chat; helpers and workflows not tried). Not on a task on another computer. |
+| Claude’s own commands: output while one runs | works | works | Under the working line as it is printed, and in the strip for one left running. A task on another computer once its store has `task-output`. |
 | Workflows | partly | partly | Progress shown; no pause, stop or save (/workflows). |
 | Agent teams and messages between sessions | partly | partly | Not tried; teammates have no view of their own. |
 | Scheduled wake-ups and /loop | partly | partly | Their turns show; nothing lists what is scheduled. |
@@ -180,3 +181,56 @@ before the terminal parts were removed.
 | Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L | n/a | n/a | Quit, suspend and redraw a terminal. |
 | Option+P, Option+T, Option+O | partly | partly | The model picker; thinking and fast mode by command only. |
 | Mouse, scrolling, jump to bottom | works | works | The browser's, and a button. |
+
+## Behaviours measured against the Claude app
+
+The list above asks whether a feature is there. This one asks how it behaves, against the Claude app's own screen for
+Claude Code, which is a finished graphical front end for the same sessions: every behaviour it has is one this app
+should match or better. Rows are ordered by how much they hurt daily use: what silently does nothing, or hides what
+the person needs at that moment, comes first.
+
+Measured 2026-12-04: the Claude app at claude.ai/code driving a Remote Control session (Claude Code 2.1.336) on a Mac,
+beside the web app in a sandbox with a throwaway chat and task on the session host. Not looked at there: API errors
+and limit walls, attaching files, artifacts, voice, the desktop app's own window. `!` commands showing their output as
+they run is pull request 140, so it has no row.
+
+**open**: not done. **partly**: some of it. **closed**: matches or betters it. 36 rows: 31 open, 1 partly, 4 closed.
+
+| # | What | The Claude app | The web app | State |
+| --- | --- | --- | --- | --- |
+| 1 | A command Claude is running | Its output as it arrives ("View live output"). | Its output right under the working line as it arrives, without a click, in a chat and a task here. A task on another computer once its store has `task-output`. | closed |
+| 2 | Long output of a command | Scrolls, with the end in view. | Keeps the start and more of the end, up to 40,000 characters, scrolled to the end while it runs. | closed |
+| 3 | A step under way | "Running a command · 28s". | "Running … 28s". | closed |
+| 4 | The turn under way | Elapsed time, tokens, "Thinking", "Needs your input". | Each call under way with its time, else "Working" with the turn’s time. No token count or "Thinking". | partly |
+| 5 | Stopping one background command, helper or workflow | A stop button on each. | A stop button on each, on a session this computer’s host runs (tried on a command in a chat; helpers and workflows not tried). | closed |
+| 6 | How full the context is | A percentage, and what fills it. | Only by typing /context. | open |
+| 7 | How close to a usage limit | A ring by the message box; the weekly share and when it resets. A warning near it. | Only by typing /usage; nothing warns. | open |
+| 8 | An edit waiting for permission | The diff, highlighted, before you allow it. | A few lines of plain text. | open |
+| 9 | A change to a file | Line numbers, only the changed lines marked, a +N −N count. | No numbers or counts; a rewritten file shows every line as new. | open |
+| 10 | What a turn changed | A line per file with +N −N under the reply, opening its diff. | Nothing: open the folded work and look for it. | open |
+| 11 | All changes (/diff) | A Changes view. | Missing. | open |
+| 12 | The folded work line | Names the file ("read math.js") and counts lines changed. | "Ran a command, read a file". | open |
+| 13 | A helper (subagent) | Its name, model and how long it took. | "Asked a helper to …". | open |
+| 14 | Permission mode | Shown by the message box, and switchable (Auto, Manual, Accept edits, Plan). | Not shown, not switchable. | open |
+| 15 | Effort | Shown beside the model, in the same menu. | Only /effort typed. | open |
+| 16 | A message sent while it works | Shown as queued, apart from steering now. | Looks sent; can't be taken back. | open |
+| 17 | @ in the message box | A list of files, folders and agents to pick from. | Nothing appears. | open |
+| 18 | A path in a reply (math.js:3) | A link that opens the file. | Plain text. | open |
+| 19 | Reading a file of the session | A file view and a file tree. | Missing. | open |
+| 20 | A checklist in a reply | Drawn as ticked boxes. | Shows "[x]" and "[ ]". | open |
+| 21 | Code in replies, diffs and commands | Syntax colours. | One colour. | open |
+| 22 | A wide table | Wraps to fit. | Cut at the edge; scroll sideways. | open |
+| 23 | "Always allow" | Offered with the rule it would add, for this session. | Allow once or Deny only. | open |
+| 24 | Saying why when you deny | "Add note" on the prompt. | Type in the message box; nothing on a task's prompt says so. | open |
+| 25 | Answering a prompt from the keyboard | ⌘↵ allows or goes on; number keys pick. | Mouse only. | open |
+| 26 | Skipping a question | A Skip button. | Answer or type something. | open |
+| 27 | Moving a running command to the background | One click, and the turn goes on. | Missing. | open |
+| 28 | Finished background work | Counted and listed ("2 finished"), with its output. | Leaves the strip; its output is gone from view. | open |
+| 29 | Thinking | Shown as it happens, folded. | Never shown. | open |
+| 30 | When a message was said | Each message shows its time. | Only a heading when time has passed. | open |
+| 31 | Copying a code block's command or a step's output | A copy button on each. | Code blocks only. | open |
+| 32 | Asking aside without disturbing the turn (side chat) | A side chat (⌘;). | Missing. | open |
+| 33 | Find in the conversation | ⌘F over the whole conversation. | The browser's, over what is loaded. | open |
+| 34 | Notified when the page is closed | Phone and desktop push. | Only while a page is open. | open |
+| 35 | A suggested next prompt | Offered in grey. | Missing. | open |
+| 36 | Fork from a message | A button on each message. | Missing (a channel is one conversation; a task could start from here). | open |

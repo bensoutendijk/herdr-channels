@@ -37,7 +37,23 @@ counts, in the same PR:
 - Nothing a person can type or click may silently do nothing. If it can't work, the page says so in a line.
 - A new terminal feature gets a row, even when the app does nothing with it yet.
 
+## Web app gap work
+
+Work that closes gaps between the web app and the Claude app's own screen for Claude Code (the desktop app's Code
+tab, claude.ai/code) is done for speed. For it, these replace the rules elsewhere in this file:
+
+- No screenshot check or screenshot subagent on its PRs, and no retaking README images.
+- No README or docs prose: each fix gets its one line in [docs/web-coverage.md](docs/web-coverage.md) and nothing else.
+- No up-front audit: take one area of the app at a time, and fix each gap as it is found.
+- About ten fixes to a PR and a release, not one each.
+- No sandbox walk-throughs or double testing: unit tests, and one quick live check per batch. The home server runs
+  this same code and updates itself, so it needs no check or build of its own.
+
+What stays: that line in docs/web-coverage.md, and nothing a person can type or click may silently do nothing.
+
 ## Screenshots with a contribution
+
+Except for web app gap work (above).
 
 Every contribution (a PR, or a commit to a branch meant for one) is checked for whether it should come
 with screenshots, before the PR is opened. The check is made by a right-sized model, not settled from

@@ -21,6 +21,10 @@
 //                for what it printed since ({"run","from","wait"}), types to it ({"run","input"}) or stops it
 //                ({"run","stop"}). The computer the task runs on keeps it: createShellHost is that keeper. A machine
 //                that can't may run {"command"} to its end and answer { out, err }, as task-shell does.
+//   task-output  <command> task-output <task> -           → { calls, jobs }
+//                What the task's running commands have printed so far. The JSON on stdin names them: { calls:
+//                [{ use, at }] those it waits on, jobs: [{ id, path }] those left running, taken: [ids] output files
+//                already spoken for }. bin/live.mjs `outputsFor` is the answer, run on the task's machine.
 //
 // A transcript is mirrored: kept as a file in the store's `far` folder and brought up to date by its new bytes
 // only, so everything that reads a transcript on this computer reads the mirror the same way. This module names no
@@ -32,7 +36,7 @@ import { gunzipSync } from 'node:zlib';
 import { StringDecoder } from 'node:string_decoder';
 
 export const FAR = { syncMs: 1500, restMs: 20_000, rounds: 400, putMax: 2 * 1024 * 1024, fileMax: 16 * 1024 * 1024, waitMs: 10_000, retryMs: 2000, retries: 8 };
-export const FAR_FEATURES = ['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live'];
+export const FAR_FEATURES = ['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live', 'task-output'];
 const REF = /^(\w[\w.-]*)\/([0-9a-f][0-9a-f-]{7,63})$/i;
 const oneLine = (s, n = 200) => { const t = `${s ?? ''}`.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const lastJson = (out) => { try { return JSON.parse(`${out ?? ''}`.trim().split('\n').pop()); } catch { return null; } };
@@ -205,6 +209,13 @@ export function createFar({ dir, run, features = [], log = () => {}, now = Date.
       })();
       const stop = () => { if (stopped) return; stopped = true; order({ stop: true }); };
       return { write: (s) => order({ input: `${s}` }), stop, kill: stop };
+    },
+    // What the task's running commands have printed so far: { calls: { use: { out } }, jobs: { id: out } }.
+    async output(ref, what) {
+      const r = await run(['task-output', ref, '-'], { input: JSON.stringify(what) });
+      const d = r.code === 0 ? lastJson(r.out) : null;
+      if (!d) throw new Error(oneLine(r.err || r.out || 'no answer', 300));
+      return { calls: d.calls ?? {}, jobs: d.jobs ?? {} };
     },
   };
 }
