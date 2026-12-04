@@ -2,7 +2,7 @@
 // channels: Slack-style workstreams that group Claude Code sessions on this Mac, read by the herdr channels mod.
 //   channels [list [<channel>]] [--all] [--json]   every channel (or one), its description, its chat and its tasks
 //   channels create <name> [--icon <text>] [--description <text>]
-//   channels archive <name>
+//   channels archive <name>                   its chat is closed once it is free; its tasks are untouched
 //   channels restore <name>                   an archived channel, back at the bottom of the list
 //   channels move <channel> <position>        1 is the top; past the end is the bottom
 //   channels rename <channel> <new-name>      the channel's id, tasks and chat stay with it
@@ -3020,6 +3020,9 @@ export async function tick({ dir, deps, now = Date.now(), ensure = ensureChat })
     } catch (err) { tickLog(dir, `couldn't sweep routine runs: ${err.message}`); }
     let sentCount = 0;
     let errors = 0;
+    try {
+      for (const x of await hosted.closeArchived({ dir, deps })) if (x.closed) tickLog(dir, `closed #${x.channel}'s chat: the channel is archived`);
+    } catch (err) { tickLog(dir, `couldn't close an archived channel's chat: ${err.message}`); }
     // Every channel with routine runs waiting gets its chat running: the ones queued now, and any that waited
     // through an earlier failure.
     for (const c of readStore(dir).channels) {
@@ -4238,7 +4241,12 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       if (pos.length !== 1) fail('channels archive <name>');
       const name = channelName(pos[0]);
       builtIn(name);
-      console.log(archive({ dir, name }) ? `Archived #${name}. Its sessions are untouched.` : `#${name} was already archived.`);
+      if (!archive({ dir, name })) { console.log(`#${name} was already archived.`); return 0; }
+      // Its chat goes with it: now if it is free, else the tick closes it once it is.
+      let chats = [];
+      try { chats = await hosted.closeArchived({ dir, deps, only: channelOf(readStore(dir), name, { archived: true }).id }); } catch (err) { chats = [{ closed: false, why: err.message }]; }
+      const said = !chats.length ? '' : chats[0].closed ? ' Its chat is closed.' : ' Its chat closes once its turn ends.';
+      console.log(`Archived #${name}.${said} Its tasks are untouched.`);
       return 0;
     }
     if (sub === 'restore') {

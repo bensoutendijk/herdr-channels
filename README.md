@@ -454,7 +454,8 @@ These are the [Herdr](#herdr) sidebar and panels. The same channels, chats, task
 
 - **Channels.** Create a channel with **New channel** at the bottom of the sidebar. Use a channel's
   `···` menu to rename it, edit its instructions (the description its chat reads at startup), set
-  up its routines, change its icon or archive it. Drag channels to reorder them. A small clock next
+  up its routines, change its icon or archive it. Archiving closes the channel's chat, once its turn
+  ends if one is under way, and leaves its tasks running. Drag channels to reorder them. A small clock next
   to a channel's name means it has a routine switched on: hover it for the next run, click it to
   open the channel's Routines.
 
@@ -1016,7 +1017,8 @@ channels web --port 5000
 
   <img src="docs/web-routines.png" width="720" alt="The Routines dialog over the #cafe chat: morning-orders, weekdays at 08:00, never run; stock-check, Mondays at 09:00, done with its history open showing a run marked ok that replied ready; price-sync, every day at 02:00, switched off; release-notes, only when you run it. Each has a switch, Run now, History and Edit, and New routine is at the foot.">
 - **Archived channels** fold under **Archived** at the foot of the channel list. Open one to read it,
-  and **Restore** at the top brings it back, at the bottom of the list (`channels restore <name>`).
+  and **Restore** at the top brings it back, at the bottom of the list (`channels restore <name>`),
+  with its chat's conversation as it was.
 
   <img src="docs/web-archived.png" width="720" alt="The web app with Archived open at the foot of the channel list and old-site under it, selected. At the top, old-site with an Archived label and a Restore button; the page says the channel is archived and to restore it to carry on.">
 

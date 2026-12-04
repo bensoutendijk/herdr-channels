@@ -135,6 +135,38 @@ export async function releaseChat({ dir, deps, name, force = false, client = hos
   return { released: true, session_id: id };
 }
 
+// An archived channel's chat is closed as soon as it is free: let go by the session host, or its terminal's process
+// ended and the terminal removed. The conversation stays on disk, so a restored channel's chat carries on from it.
+// `only` is one channel's id. Answers [{ channel, closed }] for the chats that were running.
+export async function closeArchived({ dir, deps, only = null, client = hostClient(dir) }) {
+  const out = [];
+  for (const c of readStore(dir).channels) {
+    const id = c.chat?.session_id;
+    if (!c.archived_at || c.mirror || !id || c.chat.machine !== LOCAL || (only && c.id !== only)) continue;
+    if (isHosted(c)) {
+      if (!(await client.running()) || !(await client.status()).sessions?.some((s) => s.id === id)) continue;
+      const r = await client.forget(id, { force: false });
+      if (!r.busy) rmSync(listenLock(dir, c.id), { force: true });
+      out.push({ channel: c.name, closed: !r.busy });
+      continue;
+    }
+    const running = chatRunning(dir, c.id);
+    if (!running) continue;
+    const live = readLive(deps.home).get(id);
+    const pid = live && alive(live.pid) ? live.pid : null;
+    const busy = running.terminal && deps.hc
+      ? await chatBusy({ deps, chat: { terminal: running.terminal, suggestions: running.suggestions !== false, session_id: id, claude_pid: pid, harness: chatHarnessOf(c) } })
+      : live?.status === 'busy' ? { why: 'it is working' } : null;
+    // A draft someone typed there is no reason to keep a channel they archived.
+    if (busy && !busy.draft) { out.push({ channel: c.name, closed: false }); continue; }
+    try { process.kill(pid ?? running.pid, 'SIGTERM'); } catch (err) { if (err.code !== 'ESRCH') throw err; }
+    const closed = await exited(deps, running.pid, ATTEND.stopMs);
+    if (closed && running.terminal && deps.hc) await deps.run(deps.hc, ['rm', running.terminal], { timeout: 15_000 });
+    out.push({ channel: c.name, closed });
+  }
+  return out;
+}
+
 const listenLock = (dir, id) => join(dir, `listen-${id}.pid`);
 function dropOwnLock(dir, id) {
   const file = listenLock(dir, id);
