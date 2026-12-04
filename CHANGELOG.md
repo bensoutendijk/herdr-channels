@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [4.4.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.3.0...v4.4.0) (2026-12-04)
+
+### Features
+
+* The web app starts tasks from a full new-task box, notifies you when it is closed, asks side questions, searches inside conversations, and shows status and usage in full ([#156](https://github.com/bensoutendijk/herdr-channels/issues/156)) ([a04f75e](https://github.com/bensoutendijk/herdr-channels/commit/a04f75e437b8bb093d2c3ac52c59d6ab6636ee26))
+
 ## [4.3.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.2.0...v4.3.0) (2026-12-04)
 
 ### Features
