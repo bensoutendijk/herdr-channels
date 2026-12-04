@@ -6,8 +6,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
+import { createFar, FAR_FEATURES } from '../bin/far.mjs';
+import { createApp } from '../bin/web.mjs';
 
 const cli = fileURLToPath(new URL('../bin/channels.mjs', import.meta.url));
 const ID = '7d1f3c2a-5b6e-4f80-9a1b-2c3d4e5f6a7b';
@@ -144,4 +147,26 @@ test('another computer is refused plainly when no adapter reaches it, and an off
   const off = run(['read', `off/${ID}`]);
   assert.equal(off.status, 1);
   assert.match(off.stderr, /off is offline/);
+});
+
+test('the web app of this command reads a far task’s conversation through the backend', async (t) => {
+  const { hub, ok, job, run, tick } = setup(t);
+  job({ state: 'done', detail: 'counted', output: { result: 'There are 12 files.' } });
+  ok(['create', 'storefront']);
+  ok(['file', 'storefront', `far/${ID}`]);
+  tick();
+  const far = createFar({ dir: hub.dir, features: FAR_FEATURES, run: async (args) => { const r = run(args); return { code: r.status, out: r.stdout, err: r.stderr }; } });
+  const run2 = async (args) => { const r = run(args); return { code: r.status, out: r.stdout, err: r.stderr }; };
+  // The app answers only the address it was told it listens on: learn a free one first.
+  const probe = createServer();
+  await new Promise((done) => probe.listen(0, '127.0.0.1', done));
+  const { port } = probe.address();
+  await new Promise((done) => probe.close(done));
+  const app = createApp({ dir: hub.dir, home: hub.home, port, far, run: run2 });
+  await new Promise((done) => app.listen(port, '127.0.0.1', done));
+  t.after(() => { app.closeAllConnections(); app.close(); });
+  const get = async (path) => (await fetch(`http://127.0.0.1:${port}${path}`)).json();
+  assert.equal((await get('/api/state')).far, true);
+  const thread = await get(`/api/thread?session=${ID}`);
+  assert.match(JSON.stringify(thread), /There are 12 files/);
 });

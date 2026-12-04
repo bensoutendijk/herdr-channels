@@ -1145,7 +1145,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     }
     if (hostedIds.size) await hostNow();
     const stuck = stuckNow(data, held);
-    if (!held.length && !features && !Object.keys(stuck).length && !hostedIds.size) return text;
+    if (!held.length && !features && !far?.reads && !Object.keys(stuck).length && !hostedIds.size) return text;
     if (Object.keys(stuck).length) data.stuck = stuck;
     if (held.length) {
       const chats = new Set((data.channels ?? []).map((c) => c.chat?.session_id).filter(Boolean));
