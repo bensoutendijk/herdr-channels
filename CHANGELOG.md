@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [4.5.1](https://github.com/bensoutendijk/herdr-channels/compare/v4.5.0...v4.5.1) (2026-12-04)
+
+### Bug Fixes
+
+* The context circle shows by the message box even before the session has said how full it is ([#159](https://github.com/bensoutendijk/herdr-channels/issues/159)) ([58ca31c](https://github.com/bensoutendijk/herdr-channels/commit/58ca31cbe2ec28dedbf0b3ea12d985374dc9fb71))
+
 ## [4.5.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.4.0...v4.5.0) (2026-12-04)
 
 ### Features
