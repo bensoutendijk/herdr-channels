@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.4.2](https://github.com/bensoutendijk/herdr-channels/compare/v3.4.1...v3.4.2) (2026-12-04)
+
+### Bug Fixes
+
+* The web app reads a task on another computer, not only when something else is waiting ([#143](https://github.com/bensoutendijk/herdr-channels/issues/143)) ([2d51699](https://github.com/bensoutendijk/herdr-channels/commit/2d51699d8ddef1e6e79b35fcdcbc0a561d544a55))
+
 ## [3.4.1](https://github.com/bensoutendijk/herdr-channels/compare/v3.4.0...v3.4.1) (2026-12-04)
 
 ### Bug Fixes
