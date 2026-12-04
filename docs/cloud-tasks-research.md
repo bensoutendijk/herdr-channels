@@ -1,5 +1,7 @@
 # Cloud sessions as channel tasks: research
 
+> Written before the Herdr mod and the terminal parts were removed; channels is used in the web app now.
+
 Can a channel start and track Claude Code cloud sessions (claude.ai/code, "Claude Code on the web") as
 tasks, beside its local `claude --bg` tasks? Checked on 2026-11-19 with Claude Code 2.1.329 on Linux, signed in
 to a claude.ai subscription. Tests used a throwaway public repo (now archived) and two harmless sessions.

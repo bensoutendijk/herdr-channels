@@ -1,5 +1,7 @@
 # Notice gate: when a task wakes its chat
 
+> Written before the Herdr mod and the terminal parts were removed; channels is used in the web app now.
+
 A task event wakes the chat only when the chat asked for that turn and it failed, asks something, or (by a judge's
 call) moves the chat's plan. Everything else shows in the tasks panel only, and is never told to the chat later.
 It all happens on its own. Built in `bin/gate.mjs` (shared, pure) and the listener in `bin/channels.mjs`.

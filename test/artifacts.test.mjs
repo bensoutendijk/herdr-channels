@@ -134,7 +134,7 @@ test('the server shows a conversation\'s artifacts, lists a channel\'s, and serv
   writeFileSync(join(projects, `${TASK}.jsonl`), [said(use('q1', 'mcp__claude-artifacts__create_from_type', { slug: 'x', title: 'Shop mock' })), result('q1', [{ type: 'text', text: '{"seq":1,"url":"https://claude.ai/artifact/DsTpY6PTPip8kgQZ8zouc5"}' }])].join('\n'));
   const dir = join(home, 'store');
   const list = JSON.stringify({ machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat: { session_id: SID }, tasks: [{ machine: 'studio', session_id: TASK, name: 'Mock the shop' }, { machine: 'attic', session_id: SID, name: 'Elsewhere' }] }] });
-  const make = (port) => createApp({ dir, run: async () => ({ code: 0, out: list, err: '' }), hc: async () => ({ code: 0, out: '', err: '' }), home, root, port });
+  const make = (port) => createApp({ dir, run: async () => ({ code: 0, out: list, err: '' }), home, root, port });
   const probe = make(0);
   await new Promise((done) => probe.listen(0, '127.0.0.1', done));
   const { port } = probe.address();

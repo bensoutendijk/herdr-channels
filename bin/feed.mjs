@@ -8,7 +8,7 @@
 // channels), so for a background task the plugin must be on the machine's approved list: allowedChannelPlugins in
 // Claude Code's managed settings (/etc/claude-code on Linux, /Library/Application Support/ClaudeCode on macOS), which
 // only an admin writes. Without it, a task runs instead in a hidden Herdr terminal of its own with this server as a
-// development channel (bin/harness/claude-terminal.mjs).
+// development channel (bin/harness/leftover.mjs).
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';

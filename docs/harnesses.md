@@ -1,5 +1,8 @@
 # Harnesses: Codex beside Claude Code
 
+> **The terminal parts are gone.** Channels is the web app now: the Herdr mod, chats and tasks in terminals and Codex
+> chats were removed. What this document says about them is history. Codex tasks stay.
+
 herdr-channels runs every task and every chat on Claude Code today. This is the design for a harness layer that
 lets a task, or a channel's chat, run on another coding agent too, starting with OpenAI's Codex CLI.
 

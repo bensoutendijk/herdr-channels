@@ -32,7 +32,7 @@ const S = {
   pending: new Map(), // channel id, or a task's ref → [{ text, at }] sent and not yet in the transcript
   shells: new Map(), // id → a `!` command the server is running, or has just run: what it printed, as lines
   partials: new Map(), // session id → the words a chat the host runs is writing now
-  note: null, // { channel, text }: a line about the last message sent to a chat (it moved, or went to its terminal)
+  note: null, // { channel, text }: a line about the last message sent to a chat (it moved)
   cmds: new Map(), // a message box's key → what its session has: { at, loading, how, why, commands, models }
   slash: null, // the / menu: { box, q, i, browse } (`browse`: opened from its button, over words already typed)
   slashShut: null, // the words the / menu was closed on with Escape: it stays closed until they change
@@ -868,11 +868,11 @@ ${done.length ? `<button class="grp" data-act="resolved" style="background:none;
 <div class="pan-body">${body}</div>`;
 }
 
-// A session that waits on something only its terminal draws, said so in place of a page that looks busy or idle.
+// A session that waits on something this page can't draw, said so in place of a page that looks busy or idle.
 function stuckHtml(session, who, buttons) {
   const on = session ? S.data?.stuck?.[session] : null;
   if (!on) return '';
-  return `<div class="dock" role="group" aria-label="${who} is waiting in its terminal"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>${who} is waiting on something only its terminal shows</span></div><div class="help">Claude Code says: ${esc(on)}. This page can’t draw that.</div><div class="btns">${buttons}</div></div>`;
+  return `<div class="dock" role="group" aria-label="${who} is waiting on something"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>${who} is waiting on something this page can’t show</span></div><div class="help">Claude Code says: ${esc(on)}. This page can’t draw that.</div><div class="btns">${buttons}</div></div>`;
 }
 
 function promptHtml(t, summary) {
@@ -922,7 +922,7 @@ function elicitationHtml(p) {
 function chatDockHtml(c) {
   const p = chatPrompt(c);
   if (p?.kind === 'elicitation') return elicitationHtml(p);
-  if (!p) return stuckHtml(c.chat?.session_id, 'The chat', `<button class="btn pri" data-act="unstick">Close it</button><span class="help" style="flex:1;text-align:right">Closing is pressing Esc there.</span>`);
+  if (!p) return stuckHtml(c.chat?.session_id, 'The chat', '<span class="help">Stop ends the turn it is in.</span>');
   if (p.plan) return planDock(p.plan, 'The chat', `data-act="chat-allow" data-id="${esc(p.id)}"`, `data-act="chat-deny" data-id="${esc(p.id)}"`);
   if (p.kind !== 'question') {
     return `<div class="dock" role="group" aria-label="The chat asks to go ahead"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>The chat asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-act="chat-allow" data-id="${esc(p.id)}">Allow once</button><button class="btn" data-act="chat-deny" data-id="${esc(p.id)}">Deny</button><span class="help" style="flex:1;text-align:right">Or say what to do instead below.</span></div></div>`;
@@ -1108,7 +1108,7 @@ function render() {
     $('#pan-cmp').hidden = !t || !readable(t);
     const tth = t?.session_id ? S.threads.get(t.session_id) : null;
     drawModel('tsay', tth?.model);
-    $('#tstop').hidden = !(t && (t.terminal || hostedHere(t)) && !t.dismissed && t.standing === 'working');
+    $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && t.standing === 'working');
     $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && t.standing === 'working'));
     if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : needs(t) ? 'Or answer in your own words' : 'Message this task';
   }
@@ -1868,7 +1868,7 @@ function openForm(box, form, arg = '') {
 // The model: shown in the message box, and switched there when the session's own terminal can be reached.
 const boxThread = (box) => { const sid = box === 'say' ? current()?.chat?.session_id : taskByRef(S.route.task)?.session_id; return sid ? S.threads.get(sid) ?? null : null; };
 const boxBusy = (box) => (box === 'say' ? Boolean(boxThread(box)?.working) : taskByRef(S.route.task)?.standing === 'working');
-const canPick = (box) => { const d = S.cmds.get(keyOf(box)); return d?.how === 'terminal' && d.models.length > 0; };
+const canPick = (box) => { const d = S.cmds.get(keyOf(box)); return d?.how === 'full' && d.models.length > 0; };
 function modelsHtml(box) {
   const P = S.mpick;
   const list = S.cmds.get(keyOf(box))?.models ?? [];
@@ -1895,7 +1895,7 @@ function formsHtml(o) {
   if (o.kind === 'usage') {
     return `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:440px" role="dialog" aria-label="Usage"><div class="dlg-hd"><span style="flex:1">Usage</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="dlg-bd">${o.loading ? '<span class="help">Asking Claude Code…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : o.limits.length ? o.limits.map((l) => `<div class="lim"><div class="lim-h"><span>${esc(l.label)}</span><span>${l.percent}% used</span></div><div class="bar"><i style="width:${l.percent}%"></i></div>${l.resets ? `<span class="help">Resets ${esc(new Date(l.resets).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}</span>` : ''}</div>`).join('') : '<span class="help">Claude Code gave no limits for this account.</span>'}</div></div></div>`;
   }
-  const act = o.how === 'terminal';
+  const act = o.how === 'full';
   const what = o.box === 'say' ? 'chat' : 'task';
   const row = (s) => {
     const doing = !act ? '' : s.state === 'connected' ? `<button type="button" class="lk" data-act="mcp-do" data-do="reconnect" data-name="${esc(s.name)}">Reconnect</button><button type="button" class="lk" data-act="mcp-do" data-do="disable" data-name="${esc(s.name)}">Turn off</button>` : s.state === 'failed' ? `<button type="button" class="lk" data-act="mcp-do" data-do="reconnect" data-name="${esc(s.name)}">Reconnect</button>` : s.state === 'off' ? `<button type="button" class="lk" data-act="mcp-do" data-do="enable" data-name="${esc(s.name)}">Turn on</button>` : '';
@@ -2318,7 +2318,6 @@ const ACTS = {
   'task-move': async (el) => { const ref = el.dataset.ref; S.overlay = null; if (await post('task-move', { ref, channel: el.dataset.channel })) go({ channel: el.dataset.channel, pane: 'tasks', task: ref }, { replace: true }); },
   'task-stop': () => { if (S.route.task) post('task-stop', { ref: S.route.task }); },
   stop: () => { const c = current(); if (c) post('chat-stop', { channel: c.name }); },
-  unstick: () => { const c = current(); if (c) post('chat-unstick', { channel: c.name }); },
 };
 
 // A message box: what goes with the message above its words, and under them the buttons to attach, talk and send.

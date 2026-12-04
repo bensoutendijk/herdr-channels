@@ -1,5 +1,5 @@
-// install.mjs into a fake home: the command it writes runs, the mod and layout are copied (renamed on a clash,
-// never overwriting), config.js says where everything is, and the layout is selected for the next start.
+// install.mjs into a fake home: the command it writes runs, the services are written, what an earlier version added to
+// the Herdr app is taken out, and the options such an install recorded still work for an update.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -8,13 +8,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloneVersion } from '../bin/release.mjs';
-import { configText, retireMods } from '../install.mjs';
+import { retireMods } from '../install.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const script = join(repo, 'install.mjs');
-// Linux installs the Herdr mod only when asked: the tests that look at the mod ask for it there.
-const HERDR = process.platform === 'linux' ? ['--herdr'] : [];
-
 function setup(t) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'install-')));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -24,16 +21,23 @@ function setup(t) {
   const env = { ...process.env, HOME: home, HERDR_APP_HOME: '', PATH: `/usr/bin:/bin` };
   const install = (...args) => {
     // --no-timer: a test never loads a launchd agent. The timer is tested below with a stand-in for launchctl.
-    const r = spawnSync(process.execPath, [script, '--no-timer', ...HERDR, ...args], { encoding: 'utf8', env, cwd: home });
+    const r = spawnSync(process.execPath, [script, '--no-timer', ...args], { encoding: 'utf8', env, cwd: home });
     assert.equal(r.status, 0, r.stderr + r.stdout);
     return r.stdout;
   };
   return { home, appHome, env, install };
 }
 
-const loadConfig = (file) => JSON.parse(readFileSync(file, 'utf8').replace(/^[\s\S]*?export default /, '').replace(/;\s*$/, ''));
+// A mod as an earlier version installed it in the Herdr app, with its layout.
+function oldMod(appHome, name, config) {
+  mkdirSync(join(appHome, 'mods', name), { recursive: true });
+  mkdirSync(join(appHome, 'layouts'), { recursive: true });
+  writeFileSync(join(appHome, 'mods', name, '.herdr-channels.json'), JSON.stringify({ layout: name }));
+  writeFileSync(join(appHome, 'mods', name, 'config.js'), `// Written by herdr-channels' install.mjs.\nexport default ${JSON.stringify(config, null, 2)};\n`);
+  writeFileSync(join(appHome, 'layouts', `${name}.json`), '{}');
+}
 
-test('a fresh install writes the command, copies the mod and layout, and selects the layout', (t) => {
+test('a fresh install writes the command with its store, and records the options an update installs with again', (t) => {
   const { home, appHome, env, install } = setup(t);
   const out = install('--by', 'sam');
   assert.match(out, /Installed herdr-channels/);
@@ -44,30 +48,18 @@ test('a fresh install writes the command, copies the mod and layout, and selects
   assert.ok(existsSync(join(home, '.local', 'state', 'herdr-channels', 'channels.json')));
   const listed = JSON.parse(spawnSync(wrapper, ['list', '--json'], { encoding: 'utf8', env: { ...env, CHANNELS_MACHINE: 'testmac' } }).stdout);
   assert.deepEqual([listed.machine, listed.channels.map((c) => c.name)], ['testmac', ['design']]);
-  // The mod, without the files herdr writes itself, and its settings.
-  const mod = join(appHome, 'mods', 'channels');
-  assert.deepEqual(readdirSync(mod).sort(), ['.herdr-channels.json', 'backend.js', 'chats.js', 'config.js', 'emoji.js', 'icons', 'main.js', 'mod.json', 'needs.svg', 'panels.js', 'spaces.js', 'updates.js', 'viewer.py']);
-  const config = loadConfig(join(mod, 'config.js'));
-  assert.deepEqual({ ...config, path: typeof config.path }, { mod: 'channels', layout: 'channels', command: wrapper, path: 'string', projects: join(home, 'projects'), by: 'sam', version: cloneVersion() });
-  assert.ok(config.path.split(':').includes(join(home, '.local', 'bin')));
+  // Nothing is added to the Herdr app.
+  assert.deepEqual([readdirSync(join(appHome, 'mods')), readdirSync(join(appHome, 'layouts')), existsSync(join(appHome, 'shared.json'))], [[], [], false]);
   assert.ok(existsSync(join(home, 'projects')));
-  const layout = JSON.parse(readFileSync(join(appHome, 'layouts', 'channels.json'), 'utf8'));
-  assert.equal(layout.id, 'root');
-  assert.equal(JSON.parse(readFileSync(join(appHome, 'shared.json'), 'utf8')).layout, 'channels');
-  // The build the chats run is stamped, and the restart of the chats behind it was started (nothing waits for it).
   const build = JSON.parse(readFileSync(join(home, '.local', 'state', 'herdr-channels', 'build.json'), 'utf8'));
   assert.match(build.id, /^[0-9a-f]{12}$/);
-  assert.equal(listed.updates.build.id, build.id);
-  assert.match(out, /chats {4}No channel yet, so nothing to restart\./);
-  // The version beside it, and the options an update installs with again (this install's, under the name it got).
   assert.equal(build.version, cloneVersion());
-  assert.equal(listed.updates.release.current, cloneVersion());
   const store = join(home, '.local', 'state', 'herdr-channels');
   const recorded = JSON.parse(readFileSync(join(store, 'install.json'), 'utf8'));
-  assert.deepEqual(recorded.args, ['--app-home', appHome, '--bin', join(home, '.local', 'bin'), '--chat-mod', join(home, '.local', 'share', 'herdr-channels', 'chat-mod'), '--store', store, '--projects', join(home, 'projects'), '--by', 'sam', '--name', 'channels', '--label', 'dev.herdr-channels.tick', '--no-timer', ...HERDR]);
+  assert.deepEqual(recorded.args, ['--bin', join(home, '.local', 'bin'), '--store', store, '--projects', join(home, 'projects'), '--by', 'sam', '--label', 'dev.herdr-channels.tick', '--no-timer']);
 });
 
-test('the build id changes with the code a chat runs and with the command\'s settings, not with the herdr mod', async () => {
+test('the build id changes with the code a chat runs and with the command\'s settings', async () => {
   const { buildId } = await import('../install.mjs');
   const root = repo.replace(/\/$/, '');
   assert.equal(buildId(root, 'w1'), buildId(root, 'w1'));
@@ -94,48 +86,39 @@ test('an update removes the task cards mod an earlier install copied for the cha
   assert.ok(existsSync(join(other, 'keep')));
 });
 
-test('a name already taken is never overwritten: the copy is renamed everywhere; installing again updates it in place', (t) => {
-  const { appHome, install, home } = setup(t);
-  mkdirSync(join(appHome, 'mods', 'channels'));
-  writeFileSync(join(appHome, 'mods', 'channels', 'main.js'), '// someone else\'s');
-  writeFileSync(join(appHome, 'layouts', 'channels-2.json'), '{"someone":"else"}');
-  writeFileSync(join(appHome, 'shared.json'), JSON.stringify({ layout: 'main', other: 1 }));
-  assert.match(install(), /"channels" was taken, so this is "channels-3"/);
-  assert.equal(readFileSync(join(appHome, 'mods', 'channels', 'main.js'), 'utf8'), '// someone else\'s');
-  assert.equal(readFileSync(join(appHome, 'layouts', 'channels-2.json'), 'utf8'), '{"someone":"else"}');
-  const config = loadConfig(join(appHome, 'mods', 'channels-3', 'config.js'));
-  assert.deepEqual([config.mod, config.layout], ['channels-3', 'channels-3']);
-  const layout = readFileSync(join(appHome, 'layouts', 'channels-3.json'), 'utf8');
-  assert.doesNotMatch(layout, /"mod": "channels"/);
-  assert.equal(layout.match(/"mod": "channels-3"/g).length, 5);
-  assert.deepEqual(JSON.parse(readFileSync(join(appHome, 'shared.json'), 'utf8')), { layout: 'channels-3', other: 1 }, 'the rest of shared.json stays');
-  // Again: the same copy, updated; files herdr wrote into it stay.
-  writeFileSync(join(appHome, 'mods', 'channels-3', 'jsconfig.json'), '{}');
-  writeFileSync(join(appHome, 'mods', 'channels-3', 'stale.js'), '');
-  assert.match(install('--no-switch'), /channels-3 \(updated\)/);
-  assert.ok(existsSync(join(appHome, 'mods', 'channels-3', 'jsconfig.json')));
-  assert.ok(!existsSync(join(appHome, 'mods', 'channels-3', 'stale.js')));
-  assert.ok(!existsSync(join(appHome, 'mods', 'channels-4')));
-  assert.ok(existsSync(join(home, '.local', 'bin', 'channels')));
+test('an update with the options an earlier install recorded takes its Herdr mod out, and no one else\'s', (t) => {
+  const { home, appHome, env, install } = setup(t);
+  const wrapper = join(home, '.local', 'bin', 'channels');
+  oldMod(appHome, 'channels-2', { mod: 'channels-2', command: wrapper });
+  oldMod(appHome, 'channels-hub', { mod: 'channels-hub', command: 'hub channels' });
+  mkdirSync(join(appHome, 'mods', 'theirs'));
+  writeFileSync(join(appHome, 'shared.json'), JSON.stringify({ layout: 'channels-2', other: 1 }));
+  const chatMod = join(home, '.local', 'share', 'herdr-channels', 'chat-mod');
+  const store = join(home, '.local', 'state', 'herdr-channels');
+  const out = install('--app-home', appHome, '--bin', join(home, '.local', 'bin'), '--chat-mod', chatMod, '--store', store, '--projects', join(home, 'projects'), '--by', 'sam', '--name', 'channels-2', '--label', 'dev.herdr-channels.tick', '--herdr', '--no-switch');
+  assert.match(out, /channels-2 was removed: channels are in the web app now/);
+  assert.deepEqual(readdirSync(join(appHome, 'mods')).sort(), ['channels-hub', 'theirs']);
+  assert.deepEqual(readdirSync(join(appHome, 'layouts')), ['channels-hub.json']);
+  assert.deepEqual(JSON.parse(readFileSync(join(appHome, 'shared.json'), 'utf8')), { other: 1 });
+  const recorded = JSON.parse(readFileSync(join(store, 'install.json'), 'utf8')).args;
+  for (const gone of ['--app-home', '--chat-mod', '--name', '--herdr']) assert.ok(!recorded.includes(gone), gone);
+  assert.ok(existsSync(wrapper) && env.HOME === home);
 });
 
 test('Remote Control is off unless asked for; --remote-control turns it on, an install with neither option keeps it, --no-remote-control turns it off', (t) => {
   const { home, env, install } = setup(t);
   const wrapper = join(home, '.local', 'bin', 'channels');
   const listed = () => JSON.parse(spawnSync(wrapper, ['list', '--json'], { encoding: 'utf8', env: { ...env, CHANNELS_MACHINE: 'testmac' } }).stdout).remote_control;
-  // Not a terminal: no question, and off.
-  assert.match(install(), /remote {3}off \(--remote-control turns it on/);
+  assert.doesNotMatch(install(), /^ {2}remote /m);
   assert.equal(listed(), false);
   assert.doesNotMatch(readFileSync(wrapper, 'utf8'), /CHANNELS_REMOTE_CONTROL/);
-  assert.match(install('--remote-control'), /remote {3}on: new tasks and chats show at claude\.ai\/code[\s\S]*Remote Control is now on[\s\S]*Running chats restart with it, each as soon as it is free/);
+  assert.match(install('--remote-control'), /remote {3}on: only tasks run as `claude --bg` sessions/);
   assert.equal(listed(), true);
   assert.match(readFileSync(wrapper, 'utf8'), /^export CHANNELS_REMOTE_CONTROL="\$\{CHANNELS_REMOTE_CONTROL:-1\}"$/m);
-  const again = install();
-  assert.match(again, /remote {3}on/, 'an update keeps it');
-  assert.doesNotMatch(again, /Remote Control is now/);
-  assert.match(install('--dry-run', '--no-remote-control'), /remote {3}off/);
+  assert.match(install(), /remote {3}on/, 'an update keeps it');
+  assert.doesNotMatch(install('--dry-run', '--no-remote-control'), /^ {2}remote /m);
   assert.equal(listed(), true, 'a dry run changes nothing');
-  assert.match(install('--no-remote-control'), /Remote Control is now off/);
+  install('--no-remote-control');
   assert.equal(listed(), false);
   // Claude Code's own settings are never written.
   assert.equal(existsSync(join(home, '.claude', 'settings.json')), false);
@@ -189,14 +172,12 @@ test('the routines timer: a launchd agent that runs `channels tick` every minute
   assert.equal(installTimer({ label: 'x', wrapper: 'w', store, home, platform: 'freebsd', run }).plist, null);
 });
 
-test('--uninstall removes the timer, the command and this repo\'s mod and layout, and leaves everything else', async (t) => {
+test('--uninstall removes the timer, the command and what an earlier version added to the Herdr app, and leaves everything else', async (t) => {
   const { home, appHome, install } = setup(t);
   const { installTimer, uninstall, parse, plistPath } = await import('../install.mjs');
-  // Someone else's mod and layout, installed before: this repo's copy goes in as channels-2.
-  mkdirSync(join(appHome, 'mods', 'channels'));
-  writeFileSync(join(appHome, 'mods', 'channels', 'main.js'), '// someone else\'s');
-  writeFileSync(join(appHome, 'layouts', 'channels.json'), '{}');
   install();
+  mkdirSync(join(appHome, 'mods', 'theirs'));
+  oldMod(appHome, 'channels-hc', { mod: 'channels-hc', command: 'hub channels' });
   const o = parse(['--label', 'dev.herdr-channels.test.abc'], { HERDR_APP_HOME: '' }, home);
   const calls = [];
   const run = (args) => { calls.push(args); return { status: 0 }; };
@@ -206,12 +187,8 @@ test('--uninstall removes the timer, the command and this repo\'s mod and layout
   assert.deepEqual(calls.at(-1), ['bootout', `gui/${process.getuid()}/dev.herdr-channels.test.abc`]);
   assert.equal(existsSync(plistPath(home, o.label)), false);
   assert.equal(existsSync(join(home, '.local', 'bin', 'channels')), false);
-  assert.equal(existsSync(join(appHome, 'mods', 'channels-2')), false);
-  assert.equal(existsSync(join(appHome, 'layouts', 'channels-2.json')), false);
-  assert.equal(gone.length, 4);
-  // Left alone: someone else's mod, layout and agent, and the store.
-  assert.ok(existsSync(join(appHome, 'mods', 'channels', 'main.js')));
-  assert.ok(existsSync(join(appHome, 'layouts', 'channels.json')));
+  assert.equal(gone.length, 3);
+  assert.deepEqual(readdirSync(join(appHome, 'mods')), ['theirs']);
   assert.ok(existsSync(join(home, 'Library', 'LaunchAgents', 'com.someone.else.plist')));
 });
 
@@ -222,7 +199,7 @@ test('cloud tasks are off unless asked for and never asked about; --cloud turns 
   assert.match(install(), /cloud {4}off \(--cloud turns it on; see the README, "Cloud tasks"\)/);
   assert.equal(listed(), false);
   assert.doesNotMatch(readFileSync(wrapper, 'utf8'), /CHANNELS_CLOUD/);
-  assert.match(install('--cloud'), /cloud {4}on: channels start --cloud runs tasks at claude\.ai\/code[\s\S]*Cloud tasks are now on here[\s\S]*Running chats restart, each as soon as it is free, and watch their cloud tasks[\s\S]*private API/);
+  assert.match(install('--cloud'), /cloud {4}on: channels start --cloud runs tasks at claude\.ai\/code[\s\S]*Cloud tasks are now on here[\s\S]*private API/);
   assert.equal(listed(), true);
   assert.match(readFileSync(wrapper, 'utf8'), /^export CHANNELS_CLOUD="\$\{CHANNELS_CLOUD:-1\}"$/m);
   const again = install();
@@ -233,65 +210,25 @@ test('cloud tasks are off unless asked for and never asked about; --cloud turns 
   assert.match(install('--no-cloud'), /Cloud tasks are now off/);
   assert.equal(listed(), false);
   // Independent of Remote Control, and Claude Code's own settings are never written.
-  assert.match(install('--cloud'), /remote {3}off/);
+  assert.doesNotMatch(install('--cloud'), /^ {2}remote /m);
   assert.equal(existsSync(join(home, '.claude', 'settings.json')), false);
   assert.equal(existsSync(join(home, '.claude.json')), false);
 });
 
-test('a store on another machine: only the mod and its layout, beside a channels mod this repo didn\'t install', (t) => {
+test('an update of an install for a store on another machine takes its mod out and says where channels is now', (t) => {
   const { home, appHome, env, install } = setup(t);
-  // Another channels mod already has the name: it is never touched.
-  mkdirSync(join(appHome, 'mods', 'channels'));
-  writeFileSync(join(appHome, 'mods', 'channels', 'main.js'), '// theirs\n');
-  writeFileSync(join(appHome, 'layouts', 'channels.json'), '{"theirs":1}\n');
-  const args = ['--on', 'server', '--command', 'hub channels', '--local', 'laptop', '--projects', '/srv/projects', '--by', 'me', '--name', 'channels-hc', '--no-switch'];
-  assert.match(install(...args), /for the store on server/);
-  assert.equal(readFileSync(join(appHome, 'mods', 'channels', 'main.js'), 'utf8'), '// theirs\n');
-  assert.equal(readFileSync(join(appHome, 'layouts', 'channels.json'), 'utf8'), '{"theirs":1}\n');
-  const mod = join(appHome, 'mods', 'channels-hc');
-  const config = loadConfig(join(mod, 'config.js'));
-  const state = join(home, '.local', 'state', 'herdr-channels', 'channels-hc');
-  assert.deepEqual({ ...config, path: typeof config.path }, { mod: 'channels-hc', layout: 'channels-hc', command: ['hub', 'channels'], on: 'server', local: 'laptop', path: 'string', projects: '/srv/projects', by: 'me', version: cloneVersion(), updater: { script: join(repo, 'bin', 'channels.mjs'), dir: state } });
-  assert.ok(config.path.split(':').includes(dirname(process.execPath)), 'node, for the updater');
-  // What updates it: the version installed, and these options, for `channels update` to install with again.
-  assert.equal(JSON.parse(readFileSync(join(state, 'build.json'), 'utf8')).version, cloneVersion());
-  assert.deepEqual(JSON.parse(readFileSync(join(state, 'install.json'), 'utf8')).args, ['--on', 'server', '--command', 'hub channels', '--local', 'laptop', '--projects', '/srv/projects', '--by', 'me', '--name', 'channels-hc', '--app-home', appHome, '--store', join(home, '.local', 'state', 'herdr-channels')]);
-  const status = spawnSync(process.execPath, [config.updater.script, 'update', '--status', '--json'], { encoding: 'utf8', env: { ...env, CHANNELS_DIR: state, CHANNELS_RELEASES_URL: 'http://127.0.0.1:9/none' } });
-  assert.equal(status.status, 0, status.stderr);
-  assert.equal(JSON.parse(status.stdout).current, cloneVersion(), 'the updater reads this install\'s version');
-  const layout = readFileSync(join(appHome, 'layouts', 'channels-hc.json'), 'utf8');
-  assert.ok(layout.includes('"mod": "channels-hc"') && !layout.includes('"mod": "channels"'));
-  // No command, chat folder or channels store here (only the updater's folder), and the layout isn't selected.
+  oldMod(appHome, 'channels-hc', { mod: 'channels-hc', command: ['hub', 'channels'], on: 'server' });
+  oldMod(appHome, 'channels', { mod: 'channels', command: '/h/.local/bin/channels' });
+  const args = ['--on', 'server', '--command', 'hub channels', '--local', 'laptop', '--projects', '/srv/projects', '--by', 'me', '--name', 'channels-hc', '--app-home', appHome, '--store', join(home, 'store'), '--no-switch'];
+  const out = install(...args);
+  assert.match(out, /Removed the Herdr mod .*channels-hc/);
+  assert.match(out, /in the web app on server/);
+  assert.deepEqual(readdirSync(join(appHome, 'mods')), ['channels']);
+  assert.deepEqual(readdirSync(join(appHome, 'layouts')), ['channels.json']);
   assert.equal(existsSync(join(home, '.local', 'bin', 'channels')), false);
-  assert.equal(existsSync(join(home, '.local', 'share', 'herdr-channels')), false);
-  assert.equal(existsSync(join(home, '.local', 'state', 'herdr-channels', 'channels.json')), false);
-  assert.equal(existsSync(join(appHome, 'shared.json')), false);
-  // Again: updated in place. The name can't take theirs.
-  assert.match(install(...args), /\(updated\)/);
-  const r = spawnSync(process.execPath, [script, ...args.slice(0, -3), '--name', 'channels'], { encoding: 'utf8', env, cwd: home });
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /channels is taken/);
-  // Uninstall takes out this repo's copy only.
-  const u = spawnSync(process.execPath, [script, '--uninstall'], { encoding: 'utf8', env, cwd: home });
-  assert.equal(u.status, 0, u.stderr);
-  assert.equal(existsSync(mod), false);
-  assert.equal(readFileSync(join(appHome, 'mods', 'channels', 'main.js'), 'utf8'), '// theirs\n');
-});
-
-test('a store on another machine needs its command, this computer\'s name in it and its projects folder', async () => {
-  const { parse } = await import('../install.mjs');
-  const base = ['--on', 'server', '--command', 'hub channels', '--local', 'laptop', '--projects', '/srv/projects'];
-  assert.deepEqual(parse(base, {}, '/h').command, ['hub', 'channels']);
-  assert.equal(parse(base, {}, '/h').projects, '/srv/projects');
-  assert.throws(() => parse(['--on', 'server', '--local', 'laptop', '--projects', '/p'], {}, '/h'), /needs --command/);
-  assert.throws(() => parse(['--on', 'server', '--command', 'x', '--projects', '/p'], {}, '/h'), /needs --local/);
-  assert.throws(() => parse(['--on', 'server', '--command', 'x', '--local', 'l'], {}, '/h'), /needs --projects/);
-  assert.throws(() => parse(['--on', 'server', '--command', 'x', '--local', 'l', '--projects', 'rel'], {}, '/h'), /needs --projects/);
-  assert.throws(() => parse(['--command', 'x'], {}, '/h'), /give --on too/);
-  assert.throws(() => parse([...base, '--name', 'Bad Name'], {}, '/h'), /--name/);
-  // Without --on, nothing changes: the projects folder is this computer's.
-  assert.equal(parse(['--projects', '~/p'], {}, '/h').projects, '/h/p');
-  assert.equal(parse([], {}, '/h').on, null);
+  // Again, with nothing left to take out: still fine.
+  assert.match(install(...args), /in the web app on server/);
+  assert.equal(env.HOME, home);
 });
 
 test('the channel feed: its plugin is copied into the store with the command\'s own path, registered, installed and left off', async (t) => {
@@ -320,31 +257,6 @@ test('the channel feed: its plugin is copied into the store with the command\'s 
   const again = (cmd, args) => (args[1] === 'marketplace' && args[2] === 'list' ? { status: 0, stdout: '❯ herdr-channels\n', stderr: '' } : run(cmd, args));
   installFeed({ claude: 'claude', store, wrapper: '/w/channels', home, run: (c, a) => { calls.push(a.join(' ')); return again(c, a); } });
   assert.ok(calls.includes('plugin marketplace update herdr-channels') && calls.includes('plugin update channel-messages@herdr-channels'));
-});
-
-test('an install starts the restart of the chats behind it and doesn\'t wait for it; an update asks for the tasks too', async () => {
-  const { refreshChats, RESTARTS, RESTARTS_UPDATE } = await import('../install.mjs');
-  const calls = [];
-  const start = (cmd, args, o) => { calls.push({ cmd, args, detached: o.detached, stdio: o.stdio }); return { on() {}, unref() { calls.at(-1).unref = true; } }; };
-  assert.deepEqual(refreshChats('/w/channels', { update: false, start }), { summary: RESTARTS });
-  assert.deepEqual(refreshChats('/w/channels', { update: true, start }), { summary: RESTARTS_UPDATE });
-  // Its own process, nothing held open to it: whoever ran the install (a person, `channels update`) gets it back at once.
-  assert.deepEqual(calls, [
-    { cmd: '/w/channels', args: ['refresh', '--auto', '--json'], detached: true, stdio: 'ignore', unref: true },
-    { cmd: '/w/channels', args: ['refresh', '--json'], detached: true, stdio: 'ignore', unref: true },
-  ]);
-  // It can't start: said, and the chats' own listeners and the tick restart them all the same.
-  assert.deepEqual(refreshChats('/w/channels', { update: false, start: () => { throw new Error('spawn EACCES'); } }), { error: 'spawn EACCES' });
-  // A first install, with no channel in the store, has nothing to restart and starts nothing.
-  const { NO_CHATS } = await import('../install.mjs');
-  const store = mkdtempSync(join(tmpdir(), 'install-store-'));
-  calls.length = 0;
-  assert.deepEqual(refreshChats('/w/channels', { store, update: false, start }), { summary: NO_CHATS });
-  assert.equal(calls.length, 0);
-  writeFileSync(join(store, 'channels.json'), '{"channels":[]}\n');
-  assert.deepEqual(refreshChats('/w/channels', { store, update: false, start }), { summary: RESTARTS });
-  assert.equal(calls.length, 1);
-  rmSync(store, { recursive: true, force: true });
 });
 
 test('the session host: an agent of its own, never replaced while a session is at work', async (t) => {
@@ -381,7 +293,7 @@ test('the session host: an agent of its own, never replaced while a session is a
   // Without the SDK there is no host, and the install says why.
   assert.match(installHost({ ...o, sdk: () => ({ ok: false, why: 'npm wasn\'t found' }) }).state, /not added \(npm wasn't found\)/);
   assert.equal(installHost({ ...o, platform: 'freebsd' }).plist, null);
-  assert.deepEqual(installArgs(parse(['--no-host'], { HERDR_APP_HOME: '' }, home), 'channels').slice(-1), ['--no-host']);
+  assert.deepEqual(installArgs(parse(['--no-host'], { HERDR_APP_HOME: '' }, home)).slice(-1), ['--no-host']);
 });
 
 test('the SDK is installed only when it isn\'t there at the version package.json names', async (t) => {
@@ -428,18 +340,11 @@ test('the web app is kept running: installed beside the host, taking over from o
   assert.deepEqual(seen, ['print', 'kickstart'], 'left as it is, and started again if it had been stopped');
 });
 
-test('with the session host, an install takes away the mod it had added to Herdr, and no one else’s', (t) => {
+test('an install takes away the mod it had added to Herdr, and no one else’s', (t) => {
   const appHome = mkdtempSync(join(tmpdir(), 'retire-'));
   t.after(() => rmSync(appHome, { recursive: true, force: true }));
-  const add = (name, command) => {
-    mkdirSync(join(appHome, 'mods', name), { recursive: true });
-    mkdirSync(join(appHome, 'layouts'), { recursive: true });
-    writeFileSync(join(appHome, 'mods', name, '.herdr-channels.json'), JSON.stringify({ layout: name }));
-    writeFileSync(join(appHome, 'mods', name, 'config.js'), configText({ mod: name, command }));
-    writeFileSync(join(appHome, 'layouts', `${name}.json`), '{}');
-  };
-  add('channels', '/me/.local/bin/channels');
-  add('channels-hub', 'hub channels');
+  oldMod(appHome, 'channels', { mod: 'channels', command: '/me/.local/bin/channels' });
+  oldMod(appHome, 'channels-hub', { mod: 'channels-hub', command: 'hub channels' });
   writeFileSync(join(appHome, 'shared.json'), JSON.stringify({ layout: 'channels', theme: 'x' }));
   assert.deepEqual(retireMods(appHome, '/me/.local/bin/channels'), [join(appHome, 'mods', 'channels')]);
   assert.deepEqual(readdirSync(join(appHome, 'mods')), ['channels-hub']);
@@ -548,7 +453,7 @@ test('Linux: the web app’s unit keeps what its updates started alive, and take
   assert.match(installWeb({ ...o, servers: () => [{ pid: 9, store, args: ['--port', '4999'], service: false }] }).state, /options of your own/);
 });
 
-test('Linux: install writes the units and no Herdr mod unless --herdr; your own options are recorded and kept; --uninstall takes the units away', async (t) => {
+test('Linux: install writes the units and no Herdr mod; your own options are recorded and kept; --uninstall takes the units away', async (t) => {
   const { home, appHome } = setup(t);
   const { install, installedOwn, uninstall, parse, unitPath } = await import('../install.mjs');
   const sd = fakeSystemd();
@@ -564,7 +469,7 @@ test('Linux: install writes the units and no Herdr mod unless --herdr; your own 
 
   const r = go('--adapter', adapter, '--machine', 'box', '--web-listen', '127.0.0.2', '--web-origin', 'https://box.example:4780/');
   assert.deepEqual(units(), ['dev.herdr-channels.host.service', 'dev.herdr-channels.tick.service', 'dev.herdr-channels.tick.timer', 'dev.herdr-channels.web.service']);
-  assert.deepEqual([r.modDir, r.layoutFile, r.selected, r.noLinger], [null, null, null, true]);
+  assert.equal(r.noLinger, true);
   assert.deepEqual(readdirSync(join(appHome, 'mods')), []);
   const wrapper = readFileSync(join(bin, 'channels'), 'utf8');
   assert.match(wrapper, /^export CHANNELS_MACHINE="\$\{CHANNELS_MACHINE:-box\}"$/m);
@@ -592,11 +497,6 @@ test('Linux: install writes the units and no Herdr mod unless --herdr; your own 
   assert.throws(() => go('--web-origin', ''), /--web-listen goes with --web-origin/);
   assert.throws(() => go('--adapter', join(home, 'none.mjs')), /isn't there/);
 
-  // --herdr asks for the mod.
-  assert.ok(go('--herdr').modDir);
-  assert.deepEqual(readdirSync(join(appHome, 'mods')), ['channels']);
-  assert.ok(recorded().includes('--herdr'));
-
   writeFileSync(unitPath(home, 'someone-else.service'), 'theirs');
   sd.took();
   const o = parse([], { HERDR_APP_HOME: '' }, home);
@@ -616,7 +516,7 @@ test('Linux: --no-host, --no-timer, --no-web and --dry-run write no unit for wha
   const deps = { home, env: { PATH: '/usr/bin:/bin', CHANNELS_CLAUDE: '/usr/bin/false' }, platform: 'linux', run: sd.run, sdk: () => ({ ok: true }), linger: () => true, log: () => {} };
   const go = (...args) => install(parse(['--no-codex', ...args], { HERDR_APP_HOME: '' }, home), deps);
   const dir = join(home, '.config', 'systemd', 'user');
-  assert.equal(go('--dry-run').modDir, null);
+  go('--dry-run');
   assert.equal(existsSync(dir), false);
   assert.equal(existsSync(join(home, '.local', 'bin', 'channels')), false);
   go('--no-timer');
@@ -638,7 +538,6 @@ test('--adapter, --machine, --web-listen and --web-origin are checked', async ()
   assert.throws(() => p('--machine', 'Not A Name'), /--machine/);
   assert.throws(() => p('--web-listen', '0.0.0.0'), /--web-listen/);
   assert.throws(() => p('--web-origin', 'https://x.example/path'), /--web-origin/);
-  assert.throws(() => p('--on', 's', '--command', 'x', '--local', 'l', '--projects', '/p', '--machine', 'm'), /not for --on/);
 });
 
 test('on Linux the running web apps are read from /proc', async (t) => {

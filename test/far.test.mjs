@@ -105,7 +105,7 @@ async function serving(t, h, { features = FAR_FEATURES, origins = [] } = {}) {
   mkdirSync(root);
   mkdirSync(dir);
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>Channels</title>');
-  const make = (port) => createApp({ run: h.run, hc: async () => ({ code: 0, out: '', err: '' }), home, root, port, dir, origins, features, far: createFar({ dir, run: h.run, features }), promptDir: null });
+  const make = (port) => createApp({ run: h.run, home, root, port, dir, origins, features, far: createFar({ dir, run: h.run, features }), promptDir: null });
   const probe = make(0);
   await new Promise((done) => probe.listen(0, '127.0.0.1', done));
   const { port } = probe.address();

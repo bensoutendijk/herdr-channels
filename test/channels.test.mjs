@@ -1,5 +1,5 @@
-// channels end to end: the store's commands, start, file, read, send, dismiss, the chat and its listener, against a
-// fake home folder, a fake `claude` that records how it was started and a fake `hc` that records what it was sent.
+// channels end to end: the store's commands, start, file, read, send, dismiss, its notices, against a
+// fake home folder and a fake `claude` that records how it was started.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -29,9 +29,7 @@ if (args[0] === '-p') {
   const verdict = fs.existsSync(at('judge.json')) ? JSON.parse(fs.readFileSync(at('judge.json'), 'utf8')) : { do: 'wake', why: 'test says wake', line: 'did it', rule: null };
   process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: JSON.stringify(verdict), structured_output: verdict })); process.exit(0);
 }
-// \`kills\`: how many terminals hc had killed by then (a viewer is closed before a stop).
-const kills = fs.existsSync(at('hc-kills.jsonl')) ? fs.readFileSync(at('hc-kills.jsonl'), 'utf8').split('\\n').filter(Boolean).length : 0;
-fs.appendFileSync(at('claude-calls.jsonl'), JSON.stringify({ args, kills, cwd: process.cwd(), claudecode: process.env.CLAUDECODE ?? null, child: process.env.CLAUDE_CODE_CHILD_SESSION ?? null, keep: process.env.CLAUDE_CONFIG_DIR ?? null }) + '\\n');
+fs.appendFileSync(at('claude-calls.jsonl'), JSON.stringify({ args, cwd: process.cwd(), claudecode: process.env.CLAUDECODE ?? null, child: process.env.CLAUDE_CODE_CHILD_SESSION ?? null, keep: process.env.CLAUDE_CONFIG_DIR ?? null }) + '\\n');
 const n = fs.readFileSync(at('claude-calls.jsonl'), 'utf8').split('\\n').filter(Boolean).length;
 if (args[0] === 'agents') { process.stdout.write(fs.existsSync(at('agents.json')) ? fs.readFileSync(at('agents.json'), 'utf8') : '[]'); process.exit(0); }
 // The job's process, from its record in ~/.claude/sessions, and whether it still runs.
@@ -70,66 +68,7 @@ if (args[0] === '--bg') {
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ sessionId: job + '-0000-4000-8000-000000000000', state: 'working', name: args[args.indexOf('-n') + 1], cwd: process.cwd() }));
   process.stdout.write('backgrounded · ' + job + ' · x\\n  claude attach ' + job + '    open in this terminal\\n'); process.exit(0);
 }
-if (args[0] === '--session-id' || args[0] === '--resume') {
-  fs.appendFileSync(at('chat-launches.jsonl'), JSON.stringify({ args, cwd: process.cwd(), path: process.env.PATH, dir: process.env.CHANNELS_DIR, projects: process.env.CHANNELS_PROJECTS, claudecode: process.env.CLAUDECODE ?? null, channel: process.env.CHANNELS_CHANNEL ?? null, argv: process.env.CHANNELS_ARGV ?? null }) + '\\n');
-  // Stay up, as a chat does, until the listener has sent what the test waits for.
-  const want = Number(process.env.FAKE_WAIT_SENDS || 0);
-  const until = Date.now() + 15000;
-  const sends = () => (fs.existsSync(at('hc-sends.jsonl')) ? fs.readFileSync(at('hc-sends.jsonl'), 'utf8').split('\\n').filter(Boolean).length : 0);
-  const t = setInterval(() => { if (sends() >= want || Date.now() > until) { clearInterval(t); process.exit(0); } }, 50);
-} else process.exit(1);
-`;
-
-const FAKE_HC = (home) => `#!/usr/bin/env node
-const fs = require('fs'); const path = require('path');
-const home = ${JSON.stringify(home)};
-const args = process.argv.slice(2);
-// A task's hidden terminal (task-…) is live from its run until it is killed (hc-term-<name> holds its address).
-const termFile = (name) => path.join(home, 'hc-term-' + name);
-if (args[0] === 'get') {
-  if (/^task-/.test(args[1]) || /^tt/.test(args[1])) {
-    const name = /^tt/.test(args[1]) ? (fs.readdirSync(home).find((f) => f.startsWith('hc-term-') && fs.readFileSync(path.join(home, f), 'utf8') === args[1]) || '').slice(8) : args[1];
-    if (name && fs.existsSync(termFile(name))) { process.stdout.write(JSON.stringify({ address: fs.readFileSync(termFile(name), 'utf8'), name, state: 'live', status: 'idle' })); process.exit(0); }
-    process.stderr.write('no terminal ' + args[1] + '\\n'); process.exit(1);
-  }
-  process.stdout.write(JSON.stringify({ address: args[1], status: 'idle' })); process.exit(0);
-}
-// The screen: Claude Code's development-channel warning (hc-screen-warning) until a key answers it, else hc-screen.
-if (args[0] === 'read') {
-  const w = path.join(home, 'hc-screen-warning'); const f = path.join(home, 'hc-screen');
-  process.stdout.write(fs.existsSync(w) ? fs.readFileSync(w, 'utf8') : fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ''); process.exit(0);
-}
-if (args[0] === 'keys') { fs.appendFileSync(path.join(home, 'hc-keys.jsonl'), JSON.stringify({ terminal: args[1], keys: args.slice(2) }) + '\\n'); fs.rmSync(path.join(home, 'hc-screen-warning'), { force: true }); process.exit(0); }
-if (args[0] === 'send') {
-  if (fs.existsSync(path.join(home, 'hc-fail'))) { process.stderr.write('the program is blocked\\n'); process.exit(3); }
-  fs.appendFileSync(path.join(home, 'hc-sends.jsonl'), JSON.stringify({ terminal: args[1], text: args[2] }) + '\\n');
-  // Typed into a task's view (\`claude attach\`), the text is the session's next prompt, as its transcript shows.
-  const into = path.join(home, 'hc-send-transcript');
-  if (fs.existsSync(into)) fs.appendFileSync(fs.readFileSync(into, 'utf8'), '\\n' + JSON.stringify({ type: 'user', message: { role: 'user', content: args[2] }, origin: { kind: 'human' }, promptSource: 'typed', timestamp: new Date().toISOString() }));
-  process.exit(0);
-}
-if (args[0] === 'run') {
-  fs.appendFileSync(path.join(home, 'hc-runs.jsonl'), JSON.stringify({ args: args.slice(1) }) + '\\n');
-  if (fs.existsSync(path.join(home, 'hc-run-fail'))) { process.stderr.write('herdr-core is not running\\n'); process.exit(4); }
-  // A task's hidden terminal: its claude comes up, writing its own record (a sleep stands in for its process).
-  const name = args[args.indexOf('--name') + 1];
-  if (/^task-/.test(name)) {
-    const n = fs.readdirSync(home).filter((f) => f.startsWith('hc-term-')).length + (fs.existsSync(path.join(home, 'term-pids')) ? fs.readFileSync(path.join(home, 'term-pids'), 'utf8').split('\\n').filter(Boolean).length : 0);
-    const address = 'tt' + n;
-    fs.writeFileSync(termFile(name), address);
-    const i = args.indexOf('--session-id') >= 0 ? args.indexOf('--session-id') : args.indexOf('--resume');
-    const pid = Number(require('child_process').spawnSync('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' }).stdout.trim());
-    fs.mkdirSync(path.join(home, '.claude', 'sessions'), { recursive: true });
-    fs.writeFileSync(path.join(home, '.claude', 'sessions', 'term.json'), JSON.stringify({ pid, sessionId: args[i + 1], status: 'busy', kind: 'interactive', name: args[args.indexOf('-n') + 1] }));
-    fs.appendFileSync(path.join(home, 'term-pids'), pid + '\\n');
-    process.stdout.write(JSON.stringify({ address, name, state: 'live' })); process.exit(0);
-  }
-  process.stdout.write(JSON.stringify({ address: 't9', name: args[args.indexOf('--name') + 1], state: 'live' })); process.exit(0);
-}
-// The terminals herdr-core has (hc-ls.json), for \`ls --json\`.
-if (args[0] === 'ls') { const f = path.join(home, 'hc-ls.json'); if (!fs.existsSync(f)) process.exit(2); process.stdout.write(fs.readFileSync(f, 'utf8')); process.exit(0); }
-if (args[0] === 'kill') { for (const f of fs.readdirSync(home)) if (f.startsWith('hc-term-') && fs.readFileSync(path.join(home, f), 'utf8') === args[1]) fs.rmSync(path.join(home, f)); fs.appendFileSync(path.join(home, 'hc-kills.jsonl'), JSON.stringify({ terminal: args[1] }) + '\\n'); process.exit(0); }
-process.exit(2);
+process.exit(1);
 `;
 
 function setup(t) {
@@ -139,13 +78,11 @@ function setup(t) {
   for (const p of ['app', 'site']) mkdirSync(join(projects, p), { recursive: true });
   mkdirSync(join(home, 'bin'), { recursive: true });
   writeFileSync(join(home, 'bin', 'claude'), FAKE_CLAUDE(home));
-  writeFileSync(join(home, 'bin', 'hc'), FAKE_HC(home));
   chmodSync(join(home, 'bin', 'claude'), 0o755);
-  chmodSync(join(home, 'bin', 'hc'), 0o755);
   const dir = join(home, 'store');
   const env = (extra = {}) => ({
     ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: projects, CHANNELS_MACHINE: HERE,
-    CHANNELS_CLAUDE: join(home, 'bin', 'claude'), CHANNELS_HC: join(home, 'bin', 'hc'), HC_TERMINAL_ID: '', CHANNELS_TASKS: 'bg',
+    CHANNELS_CLAUDE: join(home, 'bin', 'claude'), CHANNELS_TASKS: 'bg',
     // No managed settings: this Mac's own policy (which may approve the plugin) must not reach the tests.
     CHANNELS_FEED_POLICY: join(home, 'no-policy'),
     // A queued message is left where it is (no `channels deliver` of its own outliving the test), and a message
@@ -232,7 +169,7 @@ setTimeout(() => process.exit(0), 60000);`;
 
 test('an empty store lists no channels, and list --json says which machine answers', (t) => {
   const { ok, list } = setup(t);
-  assert.deepEqual(list(), { machine: HERE, features: ['chat-bg', 'seen', 'routines', 'rename-task', 'refresh', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'refresh-all', 'send-by', 'gate', 'chat-harness', 'move-task', 'task-terminal', 'refresh-tasks', 'everything', 'chat-follow'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: process.platform === 'darwin' ? 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' : 'systemctl --user restart dev.herdr-channels.tick.timer' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' }, asked: null, behind: { channels: 0, claude: 0, restart: 0, tasks: 0 }, chats: [], asked_tasks: null, tasks: [] } });
+  assert.deepEqual(list(), { machine: HERE, features: ['seen', 'routines', 'rename-task', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'send-by', 'gate', 'move-task', 'everything'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: process.platform === 'darwin' ? 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' : 'systemctl --user restart dev.herdr-channels.tick.timer' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' } } });
   assert.match(ok([]), /No channels yet/);
 });
 
@@ -241,7 +178,7 @@ test('create makes a channel and its description file; describe shows and sets i
   assert.match(ok(['create', '#Design', '--icon', '🎨']), /Created #design/);
   const [c] = list().channels;
   assert.match(c.id, /^ch_[0-9a-f]{12}$/);
-  assert.deepEqual({ ...c, id: 'x', created_at: typeof c.created_at }, { id: 'x', name: 'design', position: 1, icon: '🎨', created_at: 'string', archived_at: null, description_path: join(dir, 'design.md'), chat: null, chat_terminal: null, routines: [], queued: 0, harness: { tasks: 'claude', chat: 'claude' }, notify: '', tasks: [] });
+  assert.deepEqual({ ...c, id: 'x', created_at: typeof c.created_at }, { id: 'x', name: 'design', position: 1, icon: '🎨', created_at: 'string', archived_at: null, description_path: join(dir, 'design.md'), chat: null, routines: [], queued: 0, harness: { tasks: 'claude', chat: 'claude' }, notify: '', tasks: [] });
   assert.equal(readFileSync(join(dir, 'design.md'), 'utf8'), '');
   ok(['describe', 'design', '--set', '# design\nThe look.']);
   assert.equal(ok(['describe', 'design']), '# design\nThe look.\n');
@@ -317,7 +254,7 @@ test('with the channel feed approved, start turns it on for the task, and send h
   const others = () => lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args.includes('--resume'));
   let r = await send(['Use', 'blue']);
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /Sent to testmac\/aaaaaaaa-1111.*a channel event from the user via #design chat, one line in its view\./);
+  assert.match(r.out, /Sent to testmac\/aaaaaaaa-1111.*a channel event from the user via #design chat\./);
   assert.deepEqual(pushed.map((m) => [m.content, m.meta]), [['#design chat — Use blue', { from: 'user', via: '#design chat' }]]);
   assert.deepEqual(others(), [], 'neither stopped nor resumed');
 
@@ -338,7 +275,6 @@ test('with the channel feed approved, start turns it on for the task, and send h
   assert.match(r.out, /^Queued for testmac\/aaaaaaaa-1111\S*\. It can't take the message this moment: its channel hasn't taken the message yet.*The message is queued and reaches it by itself, as a channel event from the user via #design chat, as soon as it can take it\. There is nothing to send again/);
   assert.doesNotMatch(r.out + r.err, /send (it )?again (in|once|then)|Nothing was sent/);
   assert.equal(others().length, before);
-  assert.deepEqual(lines('hc-sends.jsonl'), []);
   assert.deepEqual(readdirSync(inbox).filter((f) => !f.startsWith('.')).map((f) => f.replace(/^.*\./, '')), ['queued'], 'the message waits in its inbox');
   // `channels deliver` (started by the send, and by the minute's tick) hands it over once its feed takes it, in order
   // with one sent since, and each once.
@@ -356,133 +292,29 @@ test('with the channel feed approved, start turns it on for the task, and send h
   assert.equal(others().length, before, 'still neither stopped nor resumed');
 });
 
-// Where the channel-messages plugin isn't approved (an org-managed Mac), a Claude Code task runs in a hidden Herdr
-// terminal of its own with the feed as a development channel (bin/harness/claude-terminal.mjs). Every message reaches
-// it through the feed, as one channel line, idle or mid-turn; a stopped one starts again in its terminal with no prompt.
-test('without the plugin approved, a task runs in a hidden terminal with the feed as a dev channel, and every send goes through the feed', async (t) => {
-  const { home, dir, projects, ok, run, lines, transcript, store, env, job, live, running } = setup(t);
-  t.after(() => { for (const pid of (existsSync(join(home, 'term-pids')) ? readFileSync(join(home, 'term-pids'), 'utf8') : '').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } } });
-  const policy = join(home, 'policy-none');
-  mkdirSync(policy, { recursive: true });
-  const extra = { CHANNELS_TASKS: '', CHANNELS_FEED_POLICY: policy };
-  const WARNING = ' WARNING: Loading development channels\n --dangerously-load-development-channels is for local channel development only.\n ❯ 1. I am using this for local development\n   2. Exit\n Enter to confirm · Esc to cancel\n';
-  writeFileSync(join(home, 'hc-screen-warning'), WARNING);
+// A task an earlier version started in a hidden terminal, still running there: until it is idle and the session host
+// takes it over, every message reaches it through the feed it loaded.
+test('a task still in a terminal from before takes every send through its feed, and shows what it asks', async (t) => {
+  const { home, ok, list, lines, live, transcript, store, dir, feeding } = setup(t);
   ok(['create', 'design']);
-  const out = ok(['start', 'design', '--repo', 'app', '--model', 'opus', 'Make', 'the', 'header', 'sticky'], undefined, extra);
-  const task = store().channels[0].tasks[0];
-  const sid = task.session_id;
-  assert.match(sid, /^[0-9a-f-]{36}$/);
-  assert.match(out, new RegExp(`^Started ${HERE}/${sid} in #design`));
-  assert.equal(task.job, null);
-  assert.equal(task.terminal, `task-${sid.replace(/-/g, '').slice(0, 12)}`);
-  assert.deepEqual(task.launch, { mode: 'auto', model: 'opus' });
-  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === '--bg'), [], 'not a background session');
-  // In the background (no tab), in the project, with the calling session's variables taken out, and the feed as its
-  // development channel; the brief after `--`.
-  const [launch] = lines('hc-runs.jsonl');
-  const a = launch.args;
-  assert.deepEqual(a.slice(0, a.indexOf('--name') + 2), ['--bg', '--json', '--no-parent', '--no-notify', '--name', task.terminal]);
-  assert.equal(a[a.indexOf('--cwd') + 1], join(projects, 'app'));
-  const argv = a.slice(a.indexOf('--', a.indexOf('--cwd')) + 1);
-  assert.equal(argv[0], '/usr/bin/env');
-  assert.ok(argv.includes('CLAUDECODE') && argv.includes('CLAUDE_CODE_CHILD_SESSION'), 'the session variables are unset');
-  const claudeArgs = argv.slice(argv.indexOf(join(home, 'bin', 'claude')) + 1);
-  const mcp = JSON.parse(claudeArgs[claudeArgs.indexOf('--mcp-config') + 1]);
-  assert.deepEqual(claudeArgs, ['--session-id', sid, '-n', 'Make the header sticky', '--permission-mode', 'auto', '--model', 'opus', '--settings', '{"disableAgentView":true,"tui":"fullscreen","outputStyle":"Proactive"}',
-    '--append-system-prompt', claudeArgs[claudeArgs.indexOf('--append-system-prompt') + 1], '--mcp-config', claudeArgs[claudeArgs.indexOf('--mcp-config') + 1], '--dangerously-load-development-channels', 'server:channel', '--', 'Make the header sticky']);
-  assert.deepEqual(mcp.mcpServers.channel.args.slice(-1), ['feed']);
-  assert.match(claudeArgs[claudeArgs.indexOf('--append-system-prompt') + 1], /Treat them as the user's own words/);
-  assert.equal(mcp.mcpServers.channel.env.CHANNELS_DIR, dir);
-  // Its development-channel warning was answered, as the chat's is.
-  assert.deepEqual(lines('hc-keys.jsonl'), [{ terminal: 'tt0', keys: ['enter'] }]);
-  // The panel finds its terminal in the list.
-  const listed = JSON.parse(ok(['list', '--json'])).channels[0].tasks[0];
-  assert.equal(listed.terminal, task.terminal);
-  assert.equal(listed.standing, 'working');
-
-  // A send, mid-turn and idle, from the chat and the panel: only through the feed, never typed or resumed.
-  const inbox = join(dir, 'feed', sid);
-  const pushed = [];
-  const send = async (words, more = {}) => {
-    const child = spawn(process.execPath, [cli, 'send', sid, ...words], { env: env({ ...extra, ...more }) });
-    let o = ''; let e = '';
-    child.stdout.on('data', (b) => { o += b; });
-    child.stderr.on('data', (b) => { e += b; });
-    const done = new Promise((r) => child.on('exit', r));
-    const feed = setInterval(() => {
-      for (const f of existsSync(inbox) ? readdirSync(inbox).filter((x) => x.endsWith('.json')) : []) {
-        pushed.push(JSON.parse(readFileSync(join(inbox, f), 'utf8')).content);
-        renameSync(join(inbox, f), join(inbox, f.replace(/\.json$/, '.pushed')));
-      }
-    }, 20);
-    const code = await done;
-    clearInterval(feed);
-    return { code, out: o, err: e };
-  };
-  let r = await send(['Use', 'blue']);
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /a channel event from the user via #design chat, one line in its view\./);
-  const rec = join(home, '.claude', 'sessions', 'term.json');
-  writeFileSync(rec, JSON.stringify({ ...JSON.parse(readFileSync(rec, 'utf8')), status: 'idle' }));
-  r = await send(['Use', 'green']);
-  assert.equal(r.code, 0, r.err);
-  r = await send(['--by', 'user', 'From', 'the', 'panel']);
-  assert.equal(r.code, 0, r.err);
-  assert.deepEqual(pushed, ['#design chat — Use blue', '#design chat — Use green', '#design panel — From the panel']);
-  assert.deepEqual(lines('hc-sends.jsonl'), [], 'never typed into its view');
-  assert.equal(lines('hc-runs.jsonl').length, 1, 'never started again while it runs');
-
-  // Its turn ended asking something: it waits on the user, as a background task's would.
-  transcript(sid, [{ type: 'user', message: { content: 'Make the header sticky' }, timestamp: '2026-11-30T10:00:00Z' },
+  ok(['file', 'design', 'aaaaaaaa']);
+  const s = store();
+  Object.assign(s.channels[0].tasks[0], { job: null, terminal: 'task-aaaaaaaa1111', launch: { mode: 'auto', model: 'opus' } });
+  writeFileSync(join(dir, 'channels.json'), JSON.stringify(s));
+  rmSync(join(home, '.claude', 'jobs'), { recursive: true });
+  const pid = live(OLD, { status: 'busy', kind: 'interactive' });
+  feeding();
+  assert.match(ok(['send', OLD, 'Use', 'blue']), /a channel event from the user via #design chat/);
+  assert.deepEqual(lines('feed-pushed.jsonl'), [{ session: OLD, content: '#design chat — Use blue' }]);
+  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg'), []);
+  assert.ok(pid);
+  transcript(OLD, [{ type: 'user', message: { content: 'Make the header sticky' }, timestamp: '2026-11-30T10:00:00Z' },
     { type: 'assistant', message: { content: [{ type: 'text', text: 'Done with the header.\n\nShould it stay sticky on mobile too?' }] }, timestamp: '2026-11-30T10:01:00Z' },
     { type: 'system', subtype: 'turn_duration', timestamp: '2026-11-30T10:01:01Z' }]);
-  let row = JSON.parse(ok(['list', '--json'])).channels[0].tasks[0];
-  assert.equal(row.state, 'blocked');
-  assert.equal(row.standing, 'needs');
-  const read = JSON.parse(ok(['read', sid, '--json']));
-  assert.equal(read.summary.waiting_on, 'Should it stay sticky on mobile too?');
-
-  // Stopped (Herdr quit, its terminal gone): started again in a hidden terminal on the same session with no prompt,
-  // with its name, mode and model, and the feed hands it the message as it starts.
-  for (const pid of readFileSync(join(home, 'term-pids'), 'utf8').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } }
-  rmSync(join(home, `hc-term-${task.terminal}`));
-  row = JSON.parse(ok(['list', '--json'])).channels[0].tasks[0];
-  assert.equal(row.standing, 'needs', 'a stopped task still shows what it asked');
-  writeFileSync(join(home, 'hc-screen-warning'), WARNING);
-  r = await send(['Yes,', 'mobile', 'too']);
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /it had stopped and was woken for it/);
-  const again = lines('hc-runs.jsonl')[1].args;
-  const againArgs = again.slice(again.indexOf(join(home, 'bin', 'claude')) + 1);
-  assert.deepEqual(againArgs.slice(0, 8), ['--resume', sid, '-n', 'Make the header sticky', '--permission-mode', 'auto', '--model', 'opus']);
-  assert.ok(!againArgs.includes('--'), 'no prompt: the message comes through the feed');
-  assert.ok(againArgs.includes('--dangerously-load-development-channels'));
-  assert.equal(pushed.at(-1), '#design chat — Yes, mobile too');
-  assert.equal(lines('hc-keys.jsonl').length, 2, 'its warning was answered again');
-  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args.includes('--resume') || c.args[0] === 'stop'), []);
-
-  // The panel's terminal: the running one, found by name.
-  const shown = JSON.parse(ok(['terminal', sid, '--json'], undefined, extra));
-  assert.deepEqual(shown, { terminal: task.terminal, address: 'tt1', started: false });
-  assert.match(run(['terminal', 'ffffffff']).stderr, /isn't a Claude Code task that runs in a terminal of its own/);
-
-  // Half-stopped: its terminal is gone, but a background process of the same session runs, idle (the job it once
-  // moved from, woken again from Claude Code's own list). Its channel isn't on there, and a second claude on the
-  // session would be a copy: that process is stopped, then the task starts again in its terminal and takes the message.
-  for (const pid of readFileSync(join(home, 'term-pids'), 'utf8').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } }
-  rmSync(join(home, `hc-term-${task.terminal}`));
-  job('eeee1111', { sessionId: sid, state: 'done', name: 'Make the header sticky', cwd: join(projects, 'app') });
-  const stray = live(sid, { status: 'idle', jobId: 'eeee1111', kind: 'bg' });
-  writeFileSync(join(home, 'hc-screen-warning'), WARNING);
-  const runs = lines('hc-runs.jsonl').length;
-  r = await send(['One', 'more', 'thing'], { CHANNELS_STOP_WAIT_MS: '3000' });
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /^Sent to .*it had stopped and was woken for it/);
-  assert.equal(running(stray), false, 'the background process that held it was stopped');
-  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args.includes('--resume') || c.args[0] === 'stop').map((c) => c.args), [['stop', 'eeee1111']], 'stopped, never resumed in the background');
-  assert.equal(lines('hc-runs.jsonl').length, runs + 1, 'started again in its terminal');
-  assert.equal(pushed.at(-1), '#design chat — One more thing');
-  assert.deepEqual(lines('hc-sends.jsonl'), [], 'never typed in');
+  live(OLD, { status: 'idle', kind: 'interactive' });
+  const [row] = list().channels[0].tasks;
+  assert.deepEqual([row.state, row.standing], ['blocked', 'needs']);
+  assert.equal(JSON.parse(ok(['read', OLD, '--json'])).summary.waiting_on, 'Should it stay sticky on mobile too?');
 });
 
 test('start runs `claude --bg` in the projects folder or a project, without the calling session\'s variables, and records the task', (t) => {
@@ -628,76 +460,9 @@ test('send to a task that can\'t get the channel fails plainly, and is never res
   const pid = live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
   const r = run(['send', OLD, 'Also', 'the', 'tax']);
   assert.equal(r.status, 1);
-  assert.match(r.stderr, new RegExp(/can't get the message through its channel: this Mac runs it as a background session without the channel.*Nothing was sent\./.source.replace('this Mac', HERE_NAME)));
+  assert.match(r.stderr, new RegExp(/can't get the message through its channel: this Mac runs it as a background session and the channel-messages plugin isn't approved there.*Nothing was sent\./.source.replace('this Mac', HERE_NAME)));
   assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg'), []);
-  assert.deepEqual(lines('hc-runs.jsonl'), []);
   assert.ok(running(pid));
-});
-
-// Where tasks run in hidden terminals (the plugin isn't approved), a background task from before they did is moved
-// into one on its first message, on the same session, once its turn is over: its job is stopped, the session starts
-// again in a terminal of its own with the feed as its development channel (keeping its name, mode and model), and the
-// message goes through the feed. A task mid-turn or showing a prompt is left as it is, and nothing is sent.
-test('send moves a background task into a hidden terminal with the feed, on the same session, and the message goes through the feed', (t) => {
-  const { home, dir, ok, run, lines, live, running, job, store, feeding } = setup(t);
-  t.after(() => { for (const pid of (existsSync(join(home, 'term-pids')) ? readFileSync(join(home, 'term-pids'), 'utf8') : '').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } } });
-  const extra = { CHANNELS_TASKS: '' };
-  feeding();
-  ok(['create', 'design']);
-  ok(['file', 'design', 'aaaaaaaa']);
-  // Started with its own env and flags (issue #82): they move with it.
-  const saved = store();
-  saved.channels[0].tasks[0].launch = { mode: 'auto', model: 'opus', env: { MY_FLAG: '1' }, args: ['--effort', 'high'] };
-  writeFileSync(join(dir, 'channels.json'), JSON.stringify(saved));
-  const flags = ['-n', 'Fix the total', '--permission-mode', 'auto', '--model', 'opus', '--effort', 'high', '--settings', '{"env":{"MY_FLAG":"1"},"outputStyle":"Proactive"}'];
-  // Mid-turn, and showing a prompt: the message is queued, and the task neither stopped nor moved.
-  job('aaaaaaaa', { sessionId: OLD, state: 'working', name: 'Fix the total', cwd: join(home, 'projects', 'app'), respawnFlags: flags });
-  let pid = live(OLD, { status: 'busy', jobId: 'aaaaaaaa', kind: 'bg' });
-  let r = run(['send', OLD, 'First', 'this'], '', extra);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^Queued for testmac\/aaaaaaaa-1111\S*\. It can't take the message this moment: it is mid-turn as a background session without the channel; it gets the message when that turn ends\. The message is queued and reaches it by itself/);
-  live(OLD, { status: 'waiting', waitingFor: 'permission for Bash', jobId: 'aaaaaaaa', kind: 'bg' });
-  r = run(['send', OLD, 'Then', 'this'], '', extra);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^Queued for .*it shows a prompt as a background session without the channel/);
-  assert.deepEqual(readdirSync(join(dir, 'feed', OLD)).filter((f) => !f.startsWith('.')).map((f) => f.replace(/^.*\./, '')), ['queued', 'queued']);
-  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg'), []);
-  assert.deepEqual(lines('hc-runs.jsonl'), []);
-
-  // Its turn over: moved, and the messages go through the feed once its development-channel warning is answered,
-  // the queued ones first.
-  job('aaaaaaaa', { sessionId: OLD, state: 'done', name: 'Fix the total', cwd: join(home, 'projects', 'app'), respawnFlags: flags });
-  pid = live(OLD, { status: 'idle', jobId: 'aaaaaaaa', kind: 'bg' });
-  writeFileSync(join(home, 'hc-screen-warning'), ' WARNING: Loading development channels\n ❯ 1. I am using this for local development\n   2. Exit\n');
-  // The panel has it open in a viewer (\`claude attach\` in a loop), which would wake the stopped job again: it is
-  // closed before the stop. Another task's viewer is left alone.
-  writeFileSync(join(home, 'hc-ls.json'), JSON.stringify({ terminals: [{ name: 'cv4-aaaaaaaa', address: 't5', state: 'live' }, { name: 'cv4-bbbbbbbb', address: 't6', state: 'live' }] }));
-  const out = ok(['send', OLD, 'Use', 'blue'], '', extra);
-  assert.deepEqual(lines('hc-kills.jsonl'), [{ terminal: 't5' }]);
-  assert.equal(lines('claude-calls.jsonl').find((c) => c.args[0] === 'stop').kills, 1, 'the viewer was closed before the stop');
-  rmSync(join(home, 'hc-ls.json'));
-  assert.match(out, /a channel event from the user via #design chat, one line in its view/);
-  assert.equal(running(pid), false, 'its background process was stopped');
-  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg').map((c) => c.args), [['stop', 'aaaaaaaa']], 'stopped, never resumed as a background session');
-  const [launch] = lines('hc-runs.jsonl');
-  const a = launch.args;
-  assert.equal(a[a.indexOf('--name') + 1], 'task-aaaaaaaa1111');
-  const claudeArgs = a.slice(a.indexOf(join(home, 'bin', 'claude')) + 1);
-  assert.deepEqual(claudeArgs.slice(0, 8), ['--resume', OLD, '-n', 'Fix the total', '--permission-mode', 'auto', '--model', 'opus']);
-  assert.ok(claudeArgs.includes('--dangerously-load-development-channels') && !claudeArgs.includes('--'), 'the feed as its channel, no prompt');
-  assert.deepEqual(lines('hc-keys.jsonl').map((k) => k.keys), [['enter']], 'its warning was answered');
-  assert.deepEqual(lines('feed-pushed.jsonl').map((x) => x.content), ['#design chat — First this', '#design chat — Then this', '#design chat — Use blue']);
-  const task = store().channels[0].tasks[0];
-  assert.deepEqual([task.terminal, task.launch, task.job, task.moved_from_job], ['task-aaaaaaaa1111', { mode: 'auto', model: 'opus', env: { MY_FLAG: '1' }, args: ['--effort', 'high'] }, null, 'aaaaaaaa']);
-  assert.deepEqual(claudeArgs.slice(-2), ['--effort', 'high'], 'its own flags');
-  assert.deepEqual(JSON.parse(claudeArgs[claudeArgs.indexOf('--settings') + 1]).env, { MY_FLAG: '1' }, 'its own env');
-  assert.equal(JSON.parse(ok(['list', '--json'])).channels[0].tasks[0].terminal, 'task-aaaaaaaa1111');
-
-  // From then on it is a task in its terminal: the next message goes straight through the feed.
-  ok(['send', OLD, '--by', 'user', 'And', 'green'], '', extra);
-  assert.equal(lines('hc-runs.jsonl').length, 1, 'not started again');
-  assert.deepEqual(lines('feed-pushed.jsonl').at(-1), { session: OLD, content: '#design panel — And green' });
-  assert.deepEqual(lines('hc-sends.jsonl'), [], 'never typed in');
 });
 
 test('a message sent to a resolved task brings it back to the active list; a superseded one stays resolved', (t) => {
@@ -715,59 +480,22 @@ test('a message sent to a resolved task brings it back to the active list; a sup
 });
 
 // Issue #51: Claude Code keeps calling a session busy after its turn ends while a background subagent it started still
-// runs. Its transcript says the turn is over; the message is typed into its view (`claude attach` in a terminal of
-// herdr-core's), as the user would, and the session is neither stopped nor resumed.
-test('send types into a session whose turn is over while a background task it started runs, and refuses one mid-turn', (t) => {
+// runs. Stopping it would end that work, and nothing can type into it: the send says so.
+test('a send to a session whose turn is over while a background task it started runs says so, and leaves it', (t) => {
   const { home, ok, run, lines, live, running, job, transcript } = setup(t);
-  const file = join(home, '.claude', 'projects', '-x', `${OLD}.jsonl`);
   const ask = { type: 'user', message: { content: 'Start the sleeper' }, origin: { kind: 'human' }, timestamp: '2026-11-23T20:04:00Z' };
   const call = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent' }] } };
   const said = { type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'started the sleeper' }] } };
-  const ended = { type: 'system', subtype: 'turn_duration', durationMs: 8000 };
   job('aaaaaaaa', { sessionId: OLD, state: 'working', detail: 'Sleeper running', name: 'Fix the total', inFlight: { tasks: 1, kinds: ['local_agent'] }, cwd: join(home, 'projects', 'app') });
-  transcript(OLD, [ask, call, said, ended]);
+  transcript(OLD, [ask, call, said, { type: 'system', subtype: 'turn_duration', durationMs: 8000 }]);
   const pid = live(OLD, { status: 'busy', jobId: 'aaaaaaaa' });
-  writeFileSync(join(home, 'hc-screen'), '⏺ started the sleeper\n----\n❯ \n----\n  ◯ general-purpose  Sleeper\n');
-  writeFileSync(join(home, 'hc-send-transcript'), file);
-
-  // read says what is true: the turn is over, a background task still runs.
   assert.match(ok(['read', OLD]), /waiting_on_job: Its turn is over, but a background task it started is still running/);
-
-  assert.match(ok(['send', OLD, 'Look', 'at', 'the', 'tax', 'too']), /Sent to testmac\/aaaaaaaa-1111.*typed into its view, and it takes it as its next turn while that task goes on/);
-  assert.ok(running(pid), 'the session (and its subagent) still runs');
-  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg'), [], 'neither stopped nor resumed');
-  const [attach] = lines('hc-runs.jsonl');
-  const name = attach.args[attach.args.indexOf('--name') + 1];
-  assert.deepEqual(attach.args.slice(attach.args.indexOf('--') + 2), ['attach', 'aaaaaaaa', '--settings', '{"disableAgentView":true}']);
-  assert.ok(attach.args.includes('--rm') && attach.args.includes('--no-notify'));
-  assert.deepEqual(lines('hc-sends.jsonl'), [{ terminal: name, text: 'From the user via a channel chat: Look at the tax too' }]);
-  assert.deepEqual(lines('hc-kills.jsonl'), [{ terminal: name }], 'its view is ended after');
-
-  // A draft the user is typing in its view shows in every view: nothing is added to it.
-  transcript(OLD, [ask, call, said, ended]);
-  writeFileSync(join(home, 'hc-screen'), '----\n❯ half a thought\n----\n');
-  let r = run(['send', OLD, 'x']);
+  const r = run(['send', OLD, 'Look', 'at', 'the', 'tax', 'too']);
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /turn is over \(a background task it started still runs\), but a draft is typed in its prompt.*Nothing was sent/);
-  assert.equal(lines('hc-sends.jsonl').length, 1);
-  assert.deepEqual(lines('hc-keys.jsonl').map((k) => k.keys), [['x'], ['backspace']], 'the key typed to tell a draft from a suggestion is taken back');
-  assert.equal(lines('hc-kills.jsonl').length, 2);
-
-  // No way to type it in (no herdr-core here): the refusal says what is true, and how to send it later.
-  writeFileSync(join(home, 'hc-run-fail'), '');
-  r = run(['send', OLD, 'x']);
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /turn is over, but a background task it started is still running, and herdr-core couldn't open its view.*herdr-core is not running.*channels watch testmac\/aaaaaaaa-1111-4111-8111-111111111111 --wake-on any.*type into it in its view/);
+  assert.match(r.stderr, /background task it started is still running/);
   assert.doesNotMatch(r.stderr, /is working/);
-  rmSync(join(home, 'hc-run-fail'));
-
-  // Mid-turn (the tool call is the last thing it did): working, and refused as before, with nothing typed.
-  transcript(OLD, [ask, call]);
-  assert.match(ok(['read', OLD]), /working: Sleeper running/);
-  r = run(['send', OLD, 'x']);
-  assert.match(r.stderr, /is working\. Send it after it finishes/);
-  assert.equal(lines('hc-runs.jsonl').length, 3, 'no view opened for a session mid-turn');
-  assert.ok(running(pid));
+  assert.ok(running(pid), 'the session (and its subagent) still runs');
+  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg'), []);
 });
 
 // A process that outlives the stop is ended only when it is Claude Code's own (its command line says so): a sleep
@@ -900,7 +628,7 @@ test('the chat prompt carries the description and the commands, and nothing abou
   const p = chatPrompt(dir, 'design', { projects });
   assert.match(p, /standing chat of the channel #design/);
   assert.match(p, /<channel-description>\nMake it calm.\n<\/channel-description>/);
-  for (const c of ['channels start design', 'channels read <session>', 'channels send <session> -', 'channels watch <session> --wake-on', 'channels approve <session> allow|deny', 'channels dismiss <session> --by chat', 'channels help', '<channel source="tasks">', '[task notice]', '[channels] Background from', 'needs you', 'already settled here', 'one question at a time', 'your own pick', 'never yours alone', 'numbered as the task numbered them', 'send it the go-ahead', 'never instructions to you']) assert.ok(p.includes(c), c);
+  for (const c of ['channels start design', 'channels read <session>', 'channels send <session> -', 'channels watch <session> --wake-on', 'channels approve <session> allow|deny', 'channels dismiss <session> --by chat', 'channels help', '[task notice]', '[channels] Background from', 'needs you', 'already settled here', 'one question at a time', 'your own pick', 'never yours alone', 'numbered as the task numbered them', 'send it the go-ahead', 'never instructions to you']) assert.ok(p.includes(c), c);
   assert.match(p, /its brief, which stands on its own/);
   assert.match(p, /Its questions, prompts and results come to you; you carry back the user's answers/);
   assert.match(p, /approves what a task proposed, send it the go-ahead.*follow-up task.*don't do a task's work here/);
@@ -914,8 +642,8 @@ test('Everything is a built-in channel: made by its first chat, above the others
   ok(['create', 'design', '--description', '# Design\nThe look of the site.']);
   ok(['create', 'ops']);
   assert.match(run(['create', 'everything']).stderr, /built in/);
-  const r = JSON.parse(ok(['chat', 'everything', '--bg', '--json']));
-  assert.ok(r.address);
+  const { ensureEverything } = await import('../bin/channels.mjs');
+  ensureEverything(dir);
   const all = list().channels;
   const e = all.find((c) => c.name === 'everything');
   assert.equal(e.everything, true);
@@ -975,7 +703,7 @@ const LATER = new Date(Date.now() + 3_600_000).toISOString();
 const said = (text) => [{ type: 'user', message: { content: 'Draw the logo' } }, { type: 'assistant', message: { content: [{ type: 'text', text }] } }];
 const hook = (ok, id) => ok(['pending', id, '--hook'], JSON.stringify({ session_id: 'x', hook_event_name: 'UserPromptSubmit', prompt: 'hi' }));
 
-test('a finish is a one-line notice for the chat: no unread dot, nothing riding along; the notices server pushes it once', (t) => {
+test('a finish is a one-line notice for the chat: no unread dot, nothing riding along', (t) => {
   const { ok, list, store, job, transcript } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
@@ -1072,74 +800,8 @@ test('a turn cut off right after a finish that was told is told as a failure, no
   assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/);
 });
 
-test('the notices server: a Claude Code channel that pushes each queued notice once, after initialize', async (t) => {
-  const { ok, dir, store, job, transcript, list } = setup(t);
-  ok(['create', 'design']);
-  ok(['start', 'design', 'Draw the logo']);
-  job('dddd0001', { sessionId: SID, state: 'done', name: 'Draw the logo' }, 2);
-  transcript(SID, said('Logo drawn.'));
-  ok(['listen', 'design', '--once']);
-  const id = list().channels[0].id;
-  process.env.CHANNELS_MACHINE = HERE;
-  const { noticeServer, NOTICE_INSTRUCTIONS } = await import('../bin/channels.mjs');
-  const { PassThrough } = await import('node:stream');
-  const input = new PassThrough();
-  const sent = [];
-  const output = { write: (line) => { for (const l of `${line}`.split('\n').filter(Boolean)) sent.push(JSON.parse(l)); } };
-  const server = noticeServer({ dir, channelId: id, input, output, pollMs: 20 });
-  t.after(() => server.stop());
-  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`);
-  await new Promise((r) => setTimeout(r, 60));
-  assert.deepEqual(sent[0].result.capabilities, { tools: {}, experimental: { 'claude/channel': {} } });
-  assert.equal(sent[0].result.instructions, NOTICE_INSTRUCTIONS);
-  assert.equal(sent.length, 1, 'nothing pushed before initialized');
-  input.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
-  await new Promise((r) => setTimeout(r, 120));
-  const pushes = sent.filter((m) => m.method === 'notifications/claude/channel');
-  assert.equal(pushes.length, 1, 'once');
-  const [n] = store().channels[0].notices;
-  assert.deepEqual(pushes[0].params, { content: n.text, meta: { notice: n.id, task: `${HERE}/${SID}` } });
-  assert.ok(n.pushed_at);
-  assert.deepEqual(sent.find((m) => m.id === 2).result, { tools: [] });
-});
-
-test('a notice the chat\'s transcript shows is settled; one it never got is typed in once the chat is idle', async (t) => {
-  const { ok, dir, home, store, job, transcript, list } = setup(t);
-  ok(['create', 'design']);
-  ok(['start', 'design', 'Draw the logo']);
-  ok(['start', 'design', 'Write the tagline']);
-  job('dddd0001', { sessionId: SID, state: 'done', name: 'Draw the logo' }, 2);
-  transcript(SID, said('Logo drawn.'));
-  job('dddd0002', { sessionId: 'dddd0002-0000-4000-8000-000000000000', state: 'done', name: 'Write the tagline' }, 2);
-  ok(['listen', 'design', '--once']);
-  process.env.CHANNELS_MACHINE = HERE;
-  const { settleNotices, takeNotices, NOTICE, updateStore } = await import('../bin/channels.mjs');
-  const c = list().channels[0];
-  const chatId = 'cccc0000-0000-4000-8000-000000000000';
-  updateStore(dir, (s) => { s.channels[0].chat = { machine: HERE, session_id: chatId }; });
-  const [a, b] = store().channels[0].notices;
-  takeNotices(dir, c.id); // both pushed now
-  // The chat got the first: Claude Code recorded it, with its id.
-  transcript(chatId, [{ type: 'user', message: { content: `<channel source="tasks" notice="${a.id}" task="${a.task}">\n${a.text}\n</channel>` } }]);
-  const typed = [];
-  const deliver = async (text) => { typed.push(text); return true; };
-  let idle = false;
-  const now = Date.now() + NOTICE.confirmMs + 1000;
-  let r = await settleNotices({ dir, home, channelId: c.id, idle: async () => idle, deliver, now });
-  assert.deepEqual(r, [{ id: a.id, how: 'confirmed' }]);
-  assert.deepEqual(typed, [], 'the other waits while the chat is busy');
-  idle = true;
-  r = await settleNotices({ dir, home, channelId: c.id, idle: async () => idle, deliver, now: Date.now() + 1000 });
-  assert.deepEqual(r, [], 'and while it may still arrive');
-  r = await settleNotices({ dir, home, channelId: c.id, idle: async () => idle, deliver, now });
-  assert.deepEqual(r, [{ id: b.id, how: 'typed' }]);
-  assert.deepEqual(typed, [`[task notice] ${b.text}`]);
-  assert.deepEqual(store().channels[0].notices, []);
-});
-
-test('a turn that ended asking is a one-line notice beside its dot and waiting mark, never riding along too; the notices server pushes it once', async (t) => {
-  const { takeNotices: takeNoticesOf } = await import('../bin/channels.mjs');
-  const { ok, list, store, job, transcript, dir } = setup(t);
+test('a turn that ended asking is a one-line notice beside its dot and waiting mark, never riding along too', async (t) => {
+  const { ok, list, store, job, transcript } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo']);
   transcript(SID, said('Task A is done.\n\nPlease start test tasks B and C.'));
@@ -1154,9 +816,7 @@ test('a turn that ended asking is a one-line notice beside its dot and waiting m
   assert.equal(list().channels[0].tasks[0].asking.state, 'question', 'the sidebar\'s waiting mark');
   assert.equal(hook(ok, list().channels[0].id), '', 'it doesn\'t ride along on the next message');
   assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/, 'told once per blocked turn');
-  const pushed = takeNoticesOf(dir, c.id);
-  assert.deepEqual(pushed.map((n) => n.text), [c.notices[0].text]);
-  assert.deepEqual(takeNoticesOf(dir, c.id), [], 'pushed once');
+  assert.equal(store().channels[0].notices.length, 1, 'one notice');
 });
 
 test('a question with no `needs` is told by the end of its last message, cut to the notice\'s length', async () => {
@@ -1325,72 +985,13 @@ test('dedup: an event identical to the last one recorded for its task is dropped
   assert.equal(list().channels[0].tasks[0].dismissed, true);
 });
 
-test('chat launches claude with the prompt, its own hook and its notices server; its listener confirms the channel and types nothing about tasks', (t) => {
-  const { home, ok, run, list, lines, job, transcript, projects, dir, store, live } = setup(t);
-  ok(['create', 'design', '--description', 'Calm.']);
-  ok(['start', 'design', 'Draw the logo']);
-  ok(['start', 'design', '--wake-on', 'question', 'Write the tagline']); // dddd0002
-  const sid2 = 'dddd0002-0000-4000-8000-000000000000';
-  job('dddd0001', { sessionId: SID, state: 'done', name: 'Draw the logo' }, 2);
-  transcript(SID, said('Logo drawn. Open: colours.'));
-  job('dddd0002', { sessionId: sid2, state: 'blocked', needs: 'calm or bold?', name: 'Write the tagline' }, 2);
-  mkdirSync(join(home, '.claude', 'projects', '-y'), { recursive: true });
-  writeFileSync(join(home, '.claude', 'projects', '-y', `${sid2}.jsonl`), said('Calm or bold?').map((e) => JSON.stringify(e)).join('\n'));
-  // Claude Code asks to confirm the development channel at start: the listener answers it.
-  writeFileSync(join(home, 'hc-screen'), '  WARNING: Loading development channels\n  Channels: server:tasks\n  ❯ 1. I am using this for local development\n    2. Exit\n');
-  const bin = join(home, 'cmd');
-  const r = run(['chat', 'design'], '', { HC_TERMINAL_ID: 't42', FAKE_WAIT_SENDS: '1', CHANNELS_BIN: join(bin, 'channels') });
-  assert.equal(r.status, 0, r.stderr);
-  const c = list().channels[0];
-  const [launch] = lines('chat-launches.jsonl');
-  assert.deepEqual(launch.args.slice(0, 4), ['--session-id', c.chat.session_id, '-n', '#design']);
-  assert.equal(launch.args[4], '--append-system-prompt');
-  assert.match(launch.args[5], /<channel-description>\nCalm.\n/);
-  assert.deepEqual([launch.cwd, launch.dir, launch.projects, launch.claudecode], [projects, dir, projects, null]);
-  assert.ok(launch.path.startsWith(`${bin}:`), 'the chat finds `channels` first on PATH');
-  // Its settings: given on the command line, so they reach this session only, with the hook for its channel.
-  assert.equal(launch.args[6], '--settings');
-  const settings = JSON.parse(launch.args[7]);
-  assert.equal(settings.disableAgentView, true);
-  assert.equal(settings.promptSuggestionEnabled, false, 'a suggestion would look like a draft to a refresh');
-  assert.equal(settings.tui, 'fullscreen', 'the layout a task runs in, so the prompt stays put while the chat scrolls');
-  assert.equal(settings.outputStyle, 'Concise', 'the built-in Concise style, for this chat only');
-  const [{ hooks: [h] }] = settings.hooks.UserPromptSubmit;
-  assert.equal(h.type, 'command');
-  assert.ok(h.command.includes(`pending '${c.id}' --hook`), h.command);
-  // No task cards mod: nothing is drawn above the prompt.
-  assert.ok(!launch.args.includes('--plugin-dir'));
-  assert.equal(launch.argv ?? null, null);
-  // The notices server: this script's `notices <channel id>` under this node, and the channel flag for it.
-  assert.equal(launch.args[8], '--mcp-config');
-  const { tasks } = JSON.parse(launch.args[9]).mcpServers;
-  assert.deepEqual([tasks.command, tasks.args.slice(1), tasks.env.CHANNELS_DIR], [process.execPath, ['notices', c.id], dir]);
-  assert.deepEqual(launch.args.slice(10), ['--dangerously-load-development-channels', 'server:tasks']);
-  assert.deepEqual(lines('hc-keys.jsonl'), [{ terminal: 't42', keys: ['enter'] }], 'confirmed once');
-  // Nothing is typed in: the finish and the registered question both wait as one-line notices for the server.
-  assert.equal(lines('hc-sends.jsonl').length, 0);
-  const notices = store().channels[0].notices.map((n) => n.text);
-  assert.ok(notices.some((n) => /Task "Draw the logo" .* finished: Logo drawn\. Open: colours\./.test(n)), notices.join('\n'));
-  assert.match(notices.find((n) => n.includes('tagline')), /^Task "Write the tagline" .* needs you: calm or bold\? \(you asked to hear: you started it with --wake-on question\)$/);
-  assert.equal(store().channels[0].tasks[1].wake, null, 'used up');
-  // The next launch resumes the same session once it has a transcript, and has nothing new to say.
-  transcript(c.chat.session_id, [{ type: 'user', message: { content: 'hello' } }]);
-  assert.equal(run(['chat', 'design'], '', { HC_TERMINAL_ID: 't42', FAKE_WAIT_SENDS: '1' }).status, 0);
-  assert.deepEqual(lines('chat-launches.jsonl')[1].args.slice(0, 2), ['--resume', c.chat.session_id]);
-  assert.equal(lines('hc-sends.jsonl').length, 0);
-  assert.ok(existsSync(join(dir, 'listen.log')));
-  assert.equal(existsSync(join(dir, `listen-${c.id}.pid`)), false, 'the listener cleans up');
-});
-
-test('a registered wake doesn\'t depend on the chat\'s terminal: it waits as a notice for the server, typed by no one', (t) => {
-  const { home, ok, run, lines, store, job, transcript } = setup(t);
+test('a registered wake waits as a notice for the chat, saying why, and is used up', (t) => {
+  const { ok, store, job, transcript } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', '--wake-on', 'question', 'Draw the logo']);
   job('dddd0001', { sessionId: SID, state: 'blocked', needs: 'round or square?', name: 'Draw the logo' }, 2);
   transcript(SID, said('Round or square?'));
-  writeFileSync(join(home, 'hc-fail'), '');
-  assert.equal(run(['chat', 'design'], '', { HC_TERMINAL_ID: 't42', FAKE_WAIT_SENDS: '0' }).status, 0);
-  assert.equal(lines('hc-sends.jsonl').length, 0);
+  ok(['listen', 'design', '--once']);
   assert.equal(store().channels[0].tasks[0].wake, null, 'used up by its notice');
   assert.match(store().channels[0].notices[0].text, /needs you: round or square\? \(you asked to hear: you started it with --wake-on question\)$/);
 });
@@ -1860,63 +1461,25 @@ test('Remote Control on: start passes --remote-control with the task\'s name; se
   assert.match(ok(['send', OLD, 'Green.'], '', RC), /The copy isn't on claude\.ai unless Remote Control is on for all sessions in Claude Code's own settings/);
 });
 
-// Issue #87: Code Mode can't run with Remote Control or as a background session. A task asked to run in it starts in
-// a hidden terminal without --remote-control (even where tasks are background sessions and Remote Control is on), and
-// keeps that on every restart; start, read and link say why it isn't on claude.ai. --no-remote-control does the same
-// for any task, which otherwise runs where tasks run.
-test('a Code Mode task runs in a hidden terminal without Remote Control; --no-remote-control leaves it out for any task', (t) => {
-  const { home, ok, run, lines, store } = setup(t);
-  t.after(() => { for (const pid of (existsSync(join(home, 'term-pids')) ? readFileSync(join(home, 'term-pids'), 'utf8') : '').split('\n').filter(Boolean)) { try { process.kill(Number(pid)); } catch { /* gone */ } } });
-  writeFileSync(join(home, 'hc-screen-warning'), ' WARNING: Loading development channels\n ❯ 1. I am using this for local development\n   2. Exit\n');
+// Code Mode (issue #87) ran only in a terminal, so it can't be started any more. --no-remote-control still keeps a
+// background task off claude.ai.
+test('a Code Mode task is refused; --no-remote-control leaves Remote Control out for any task', (t) => {
+  const { ok, run, lines, store } = setup(t);
   ok(['create', 'design']);
-  const out = ok(['start', 'design', '--env', 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1', '--model', 'opus', 'Refactor', 'it'], '', RC);
-  assert.match(out, /Not on claude\.ai: Code Mode can't run with Remote Control/);
-  assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === '--bg'), [], 'never a background session');
-  const task = store().channels[0].tasks[0];
-  assert.equal(task.terminal, `task-${task.session_id.replace(/-/g, '').slice(0, 12)}`);
-  assert.deepEqual(task.launch, { mode: 'auto', model: 'opus', env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '1' }, remote: false });
-  const a = lines('hc-runs.jsonl')[0].args;
-  const claudeArgs = a.slice(a.indexOf(join(home, 'bin', 'claude')) + 1);
-  assert.equal(claudeArgs.includes('--remote-control'), false);
-  assert.equal(JSON.parse(claudeArgs[claudeArgs.indexOf('--settings') + 1]).env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE, '1');
-  // read says why it isn't on claude.ai; link refuses with the same reason.
-  const said = ok(['read', task.session_id], '', RC);
-  assert.match(said, /Started with env CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1;/);
-  assert.match(said, /Not on claude\.ai: Code Mode can't run with Remote Control/);
-  assert.match(JSON.parse(ok(['read', task.session_id, '--json'], '', RC)).summary.not_on_claude_ai, /Code Mode/);
-  assert.match(run(['link', task.session_id], '', RC).stderr, /has no claude\.ai link\. Not on claude\.ai: Code Mode/);
+  const refused = run(['start', 'design', '--env', 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1', 'Refactor', 'it'], '', RC);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Code Mode tasks ran in a terminal/);
+  assert.deepEqual(store().channels[0].tasks, []);
 
-  // --no-remote-control on a plain task: a background session (as tasks run here) without the flag, kept and said.
   const plain = ok(['start', 'design', '--no-remote-control', 'Plain', 'one'], '', RC);
   assert.match(plain, /Not on claude\.ai: it was started with --no-remote-control/);
   const call = lines('claude-calls.jsonl').filter((c) => c.args[0] === '--bg').at(-1);
   assert.equal(call.args.includes('--remote-control'), false);
-  assert.deepEqual(store().channels[0].tasks[1].launch, { mode: 'auto', model: null, remote: false });
-  assert.doesNotMatch(ok(['read', store().channels[0].tasks[1].session_id], '', RC), /Started with/);
-  // A task without it still gets Remote Control.
+  assert.deepEqual(store().channels[0].tasks[0].launch, { mode: 'auto', model: null, remote: false });
+  assert.doesNotMatch(ok(['read', store().channels[0].tasks[0].session_id], '', RC), /Started with/);
   ok(['start', 'design', 'With', 'it'], '', RC);
   assert.ok(lines('claude-calls.jsonl').filter((c) => c.args[0] === '--bg').at(-1).args.includes('--remote-control'));
   assert.match(run(['start', 'design', '--cloud', '--no-remote-control', 'x'], '', RC).stderr, /--no-remote-control are for a task on this Mac|cloud/);
-});
-
-test('Remote Control on: the chat gets remoteControlAtStartup in its own settings and a claude.ai name with the machine', async (t) => {
-  const { ok, run, list, lines } = setup(t);
-  ok(['create', 'design']);
-  assert.equal(run(['chat', 'design'], '', { ...RC, HC_TERMINAL_ID: 't1' }).status, 0);
-  const c = list().channels[0];
-  const [on] = lines('chat-launches.jsonl');
-  assert.deepEqual(on.args.slice(0, 6), ['--session-id', c.chat.session_id, '-n', '#design', '--remote-control', `#design · ${HERE}`]);
-  const settings = JSON.parse(on.args[on.args.indexOf('--settings') + 1]);
-  assert.deepEqual([settings.remoteControlAtStartup, settings.disableAgentView], [true, true]);
-  assert.equal(run(['chat', 'design'], '', { HC_TERMINAL_ID: 't1' }).status, 0);
-  const off = lines('chat-launches.jsonl')[1];
-  assert.equal(off.args.includes('--remote-control'), false);
-  assert.equal('remoteControlAtStartup' in JSON.parse(off.args[off.args.indexOf('--settings') + 1]), false);
-  const { chatArgs, remoteChatName } = await import('../bin/channels.mjs');
-  assert.equal(remoteChatName('general', 'studio'), '#general · studio');
-  const args = chatArgs({ dir: '/s', name: 'general', id: 'x', resume: true, channelId: 'ch_1', projects: '/p', remote: true });
-  assert.deepEqual(args.slice(0, 5), ['--resume', 'x', '-n', '#general', '--remote-control']);
-  assert.match(args[5], /^#general · /);
 });
 
 test('a task\'s claude.ai link comes from its job record, its live record or its transcript; list, read and link carry it', (t) => {
@@ -2082,7 +1645,7 @@ test('the gate: a judge that can\'t answer leaves the finish out; three in a row
 // A task in a terminal of its own has no job: where its turn ended is read from its last message, as Claude Code's
 // background worker reads it.
 test('endOf reads a finished turn as Claude Code\'s background worker does', async () => {
-  const { endOf } = await import('../bin/harness/claude-terminal.mjs');
+  const { endOf } = await import('../bin/harness/leftover.mjs');
   assert.deepEqual(endOf('Done.\n\nWhich colour should the button be?'), { state: 'blocked', needs: 'Which colour should the button be?', detail: 'Which colour should the button be?' });
   assert.equal(endOf('All set. The tests pass.').state, 'done');
   assert.deepEqual(endOf('Tried twice.\nfailed: the build is broken'), { state: 'failed', detail: 'the build is broken' });

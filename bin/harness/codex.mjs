@@ -3,12 +3,12 @@
 // A Codex task runs in Codex's own background service, the app-server daemon Codex's TUI starts and uses, so it is as
 // much a Codex session as one the user started: it shows in `codex resume`, in Codex's other tools and, when the
 // daemon is paired, in the Codex app. Every call to that service is in bin/codex-rpc.mjs. When the service can't be
-// reached (Codex changed its protocol, the daemon won't start), a task runs in a herdr-core terminal instead
-// (terminal mode): `codex` there, its state from Herdr's view of the terminal and its session file.
+// reached (Codex changed its protocol, the daemon won't start), a start says so. A task recorded as in "terminal mode"
+// is from when such a task ran in a Herdr terminal: it is only read, from its session file.
 //
 // The same shape as bin/harness/claude.mjs (see bin/harness/index.mjs). It has no imports outside Node and this
 // folder's bin/codex-rpc.mjs, so another channels store (a hub) can carry verbatim copies of the two.
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as rpc from '../codex-rpc.mjs';
 
@@ -27,7 +27,7 @@ export const caps = {
   rename: true, remoteControl: false, cloud: false, approvals: true, open: true,
   sendWhileWorking: 'queue', question: 'heuristic', copies: false,
 };
-// A task in terminal mode has less: Herdr types into it, and it has no name or approvals to reach from outside.
+// One from terminal mode has less: nothing reaches it from outside.
 export const taskCaps = (t) => (t?.codex?.mode === 'terminal' ? { ...caps, rename: false, approvals: false, sendWhileWorking: 'refuse' } : caps);
 
 // Codex has no way to say a turn ended asking something (outside its Plan mode), so each task is told how to end one:
@@ -175,15 +175,14 @@ export async function installed({ dir, deps }) {
 
 // A task: a thread in Codex's daemon with the folder, the sandbox and approvals for the mode, the question rule as
 // developer instructions and CLAUDE.md as the fallback for AGENTS.md, then its name and its first turn, the brief.
-// When the daemon can't be reached, or won't take the thread, the task runs in a terminal instead (terminal mode).
-// Answers { session_id, job: null, codex: { mode, sandbox, approval, model, terminal?, why? } }.
+// Answers { session_id, job: null, codex: { mode, sandbox, approval, model } }.
 export async function start({ deps, cwd, brief, name, model = null, mode = null, launch = null }) {
   checkStart({ mode });
   const m = modeOf(mode);
   const env = envOf(launch);
   const kept = { sandbox: m.sandbox, approval: m.approval, model: model ?? null, ...(env ? { env } : {}) };
   let why = null;
-  if (deps.codexMode !== 'terminal') {
+  {
     let c = null;
     try { c = await service(deps); } catch (err) { why = `Codex's service can't be reached (${cut(oneLine(err.message), 160)})`; }
     if (c) {
@@ -205,7 +204,7 @@ export async function start({ deps, cwd, brief, name, model = null, mode = null,
       } finally { c.close(); }
     }
   }
-  return startInTerminal({ deps, cwd, brief, name, m, kept, why: why ?? 'terminal mode was asked for (CHANNELS_CODEX_MODE)' });
+  fail(why ?? "Codex's service didn't take the task");
 }
 
 const toml = (s) => JSON.stringify(s); // a TOML basic string is a JSON string
@@ -214,69 +213,6 @@ const toml = (s) => JSON.stringify(s); // a TOML basic string is a JSON string
 const envOf = (launch) => (launch?.env && Object.keys(launch.env).length ? launch.env : null);
 const envConfig = (env) => (env ? Object.fromEntries(Object.entries(env).map(([k, v]) => [`shell_environment_policy.set.${k}`, `${v}`])) : {});
 export const envArgs = (env) => (env ? Object.entries(env).flatMap(([k, v]) => ['-c', `shell_environment_policy.set.${k}=${toml(`${v}`)}`]) : []);
-async function startInTerminal({ deps, cwd, brief, name, m, kept, why }) {
-  const codex = onPath(deps.codex) ?? deps.codex;
-  const term = `codex-${Math.random().toString(16).slice(2, 10)}`;
-  const since = Date.now() - 2000;
-  const args = [codex, '-s', m.sandbox, '-a', m.approval, '-c', `developer_instructions=${toml(QUESTION_RULE)}`, '-c', 'project_doc_fallback_filenames=["CLAUDE.md"]', ...envArgs(kept.env), ...(kept.model ? ['-m', kept.model] : []), brief];
-  const r = await deps.run(deps.hc, ['run', '--bg', '--json', '--no-parent', '--name', term, '--cwd', cwd, '--', ...args], { timeout: 30_000 });
-  let address = null;
-  try { address = JSON.parse(r.out).address ?? null; } catch { /* below */ }
-  if (r.code !== 0 || !address) fail(`${why}, and Codex didn't start in a terminal either: ${cut(oneLine(r.err || r.out || `hc exited ${r.code}`), 240)}`);
-  // The thread's id is in the session file Codex writes once the turn starts.
-  const want = real(cwd);
-  let threadId = null;
-  for (let k = 0; k < 60 && !threadId; k++) {
-    threadId = newRollout(deps, since, want);
-    if (!threadId) await deps.sleep(500);
-  }
-  if (!threadId) fail(`${why}. Codex runs in terminal ${address}, but its session file didn't appear: file it by hand once it does (channels file <channel> <thread id> --harness codex).`);
-  return { session_id: threadId, job: null, codex: { mode: 'terminal', terminal: address, why, ...kept } };
-}
-
-// The thread of a session file written since `since` for the folder `cwd`, or null.
-function newRollout(deps, since, cwd) {
-  const root = sessionsDir(deps);
-  const ls = (d) => { try { return readdirSync(d).sort().reverse(); } catch { return []; } };
-  for (const y of ls(root).slice(0, 1)) for (const mo of ls(join(root, y)).slice(0, 1)) for (const d of ls(join(root, y, mo)).slice(0, 2)) {
-    for (const f of ls(join(root, y, mo, d))) {
-      const file = join(root, y, mo, d, f);
-      try { if (statSync(file).mtimeMs < since) continue; } catch { continue; }
-      const head = firstLine(file);
-      if (head?.type === 'session_meta' && real(head.payload?.cwd ?? '') === cwd && head.payload?.id) return head.payload.id;
-    }
-  }
-  return null;
-}
-function firstLine(file) {
-  try {
-    const fd = openSync(file, 'r');
-    const buf = Buffer.alloc(65536);
-    const n = readSync(fd, buf, 0, buf.length, 0);
-    closeSync(fd);
-    return JSON.parse(buf.subarray(0, n).toString('utf8').split('\n')[0]);
-  } catch { return null; }
-}
-
-// An empty task (the panel's New Codex session): the thread with its settings and name, and no turn; you type its first
-// message in its view in the panel (`codex resume`). Only over the service: a terminal would need a first message.
-export async function startEmpty({ deps, cwd, name, model = null, mode = null, launch = null }) {
-  checkStart({ mode });
-  const m = modeOf(mode);
-  const env = envOf(launch);
-  const c = await service(deps).catch((err) => fail(`Codex's service can't be reached (${cut(oneLine(err.message), 160)}): start a Codex session in a terminal instead.`));
-  try {
-    const thread = await rpc.startThread(c, {
-      cwd, sandbox: m.sandbox, approvalPolicy: m.approval, ...(m.reviewer ? { approvalsReviewer: m.reviewer } : {}), ...(model ? { model } : {}),
-      developerInstructions: QUESTION_RULE, config: { project_doc_fallback_filenames: ['CLAUDE.md'], ...envConfig(env) },
-    });
-    await rpc.setThreadName(c, thread.id, name);
-    return { session_id: thread.id, job: null, codex: { mode: 'service', sandbox: m.sandbox, approval: m.approval, model: model ?? null, ...(env ? { env } : {}) } };
-  } finally { c.close(); }
-}
-
-// ---------- looking ----------
-
 // When the task's last turn started, if after `since` (an ISO time: when it was resolved), from its session file;
 // else null. A resolved task comes back to the panel's active list when one did.
 export function startedSince(sc, t, since) {
@@ -321,7 +257,7 @@ const unknown = (t, why) => ({
 //   systemError             → failed
 export async function look(sc, t) {
   const sid = t.session_id;
-  if (t.codex?.mode === 'terminal') return lookTerminal(sc, t);
+  if (t.codex?.mode === 'terminal') return lookLeftover(sc, t);
   const c = await sc.conn();
   if (!c) return unknown(t, `Codex's service can't be reached (${sc.why})`);
   let th;
@@ -383,22 +319,12 @@ function snap(t, { sid, st, prompt, roll, file, at, agentName, terminal = null }
   };
 }
 
-async function lookTerminal(sc, t) {
+// A task from when it ran in a terminal: where its session file says it stands.
+function lookLeftover(sc, t) {
   const sid = t.session_id;
   const file = findRollout(sc.deps, sid);
   const roll = readRollout(file);
-  let status = null;
-  let live = false;
-  const r = await sc.deps.run(sc.deps.hc, ['get', t.codex.terminal, '--json'], { timeout: 15_000 });
-  try { const j = JSON.parse(r.out); live = j.state === 'live'; status = j.status ?? null; } catch { /* gone */ }
-  const state = typeof status === 'string' ? status : status?.state ?? null;
-  let st;
-  let prompt = false;
-  if (live && state === 'blocked') { st = { state: 'waiting_on_user', doing: 'Waiting on you: a prompt in its terminal' }; prompt = true; }
-  else if (live && state === 'working') st = { state: 'working', doing: 'Working' };
-  else st = byLastTurn(roll, live ? 'idle' : 'notLoaded', file);
-  if (!live && st.stale) st = { ...st, doing: 'Its terminal ended in the middle of a turn', gone: true };
-  return snap(t, { sid, st, prompt, roll, file, at: null, agentName: '', terminal: t.codex.terminal }, sc);
+  return snap(t, { sid, st: byLastTurn(roll, 'notLoaded', file), prompt: false, roll, file, at: null, agentName: '' }, sc);
 }
 
 // The task's own words for what look saw: its last finished turn's message. For a task waiting on an approval, the
@@ -486,25 +412,15 @@ export async function read({ deps, task, machine, limit }) {
 }
 
 // A message to a task. Its turn over: a new turn (the thread loaded first when the daemon unloaded it). Working: queued,
-// to run once the turn ends. Waiting on an approval: refused, since the approval comes first. In terminal mode it is
-// typed into the terminal when the task is idle. Answers { delivered_as: 'resumed' | 'queued' }.
+// to run once the turn ends. Waiting on an approval: refused, since the approval comes first. Answers { delivered_as: 'resumed' | 'queued' }.
 export async function send({ deps, task, body, machine }) {
   const ref = `${machine}/${task.session_id}`;
-  if (task.codex?.mode === 'terminal') {
-    const sc = scan({ deps });
-    const now = await lookTerminal(sc, task);
-    if (now.st.state === 'working') fail(`${ref} is working. Send it after it finishes; or type into it in its view in the panel.`);
-    if (now.prompt) fail(`${ref} is showing a prompt: answer it in its view in the panel.`);
-    if (now.st.gone || !now.terminal) fail(`${ref}'s terminal has ended: open it in the panel to resume it there.`);
-    const r = await deps.run(deps.hc, ['send', task.codex.terminal, body], { timeout: 60_000 });
-    if (r.code !== 0) fail(`Couldn't type into ${ref}'s terminal: ${cut(oneLine(r.err || r.out || `hc exited ${r.code}`), 200)}`);
-    return { delivered_as: 'resumed' };
-  }
+  if (task.codex?.mode === 'terminal') fail(`${ref} ran in a terminal, which channels no longer has: start a new task, or continue it with \`codex resume ${task.session_id}\`.`);
   const c = await service(deps).catch((err) => fail(`Codex's service can't be reached: ${err.message}`));
   try {
     let th = await rpc.readThread(c, task.session_id).catch((err) => fail(`Codex doesn't know ${ref}: ${err.message}`));
     const flags = th.status?.activeFlags ?? [];
-    if (th.status?.type === 'active' && flags.includes('waitingOnApproval')) fail(`${ref} is waiting on an approval: answer it first (in its view in the panel, or \`channels approve ${ref} allow|deny\`).`);
+    if (th.status?.type === 'active' && flags.includes('waitingOnApproval')) fail(`${ref} is waiting on an approval: answer it first (in the web app, or \`channels approve ${ref} allow|deny\`).`);
     if (th.status?.type === 'notLoaded') th = await rpc.resumeThread(c, task.session_id, task.codex?.env ? { config: envConfig(task.codex.env) } : {});
     if (th.status?.type === 'active') {
       await rpc.queueMessage(c, task.session_id, body);
@@ -540,127 +456,6 @@ export async function rename({ deps, task, name }) {
   try { await rpc.setThreadName(c, task.session_id, name); return true; } catch { return false; } finally { c.close(); }
 }
 
-// What shows a task live in a terminal: `codex resume <id>`, which attaches to the daemon's thread (mid-turn too); a
-// task in terminal mode is shown in its own terminal (`terminal`).
-export const openArgv = (t) => (t.codex?.mode === 'terminal' ? { terminal: t.codex.terminal } : { argv: ['codex', ...envArgs(t.codex?.env), 'resume', t.session_id] });
-
-// ---------- a channel's chat on Codex (docs/harnesses.md §4) ----------
-//
-// The chat runs a Codex server of its own (`codex app-server --listen unix://<socket>`), with the chat's prompt as
-// developer instructions and channels' UserPromptSubmit hook, given as -c settings so they reach that server only and
-// never the user's config files. The thread is an ordinary Codex session in the user's Codex home; the user types into
-// Codex's own TUI attached to the server (`codex --remote … resume <thread>`), and the listener is another client of the
-// same server: notices and routines go in as turns (queued behind one that runs), not typed.
-
-export const chatSocket = (dir, channelId) => join(dir, `codex-${channelId}.sock`);
-
-// The hook's command. Codex asks the user to trust a hook once per command text, so it is the same text for every chat
-// and every version of channels: what differs (node, this script, the store, the channel) comes from the environment
-// the chat's server runs in (chatEnv).
-export const CHAT_HOOK = '"$CHANNELS_NODE" "$CHANNELS_SCRIPT" pending "$CHANNELS_CHANNEL" --hook';
-export const chatHookEnv = ({ node, script, dir, channelId }) => ({ CHANNELS_NODE: node, CHANNELS_SCRIPT: script, CHANNELS_DIR: dir, CHANNELS_CHANNEL: channelId });
-
-export const chatServerArgs = ({ socket, prompt }) => [
-  'app-server', '--listen', `unix://${socket}`,
-  '-c', `developer_instructions=${toml(prompt)}`,
-  '-c', `hooks.UserPromptSubmit=[{hooks=[{type="command",command=${toml(CHAT_HOOK)},timeout=10}]}]`,
-];
-export const chatTuiArgs = ({ socket, threadId }) => ['--remote', `unix://${socket}`, 'resume', threadId];
-
-// A client of the chat's server, once it answers (it takes a moment to start).
-export async function chatConnect(socket, { waitMs = 20_000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
-  const until = Date.now() + waitMs;
-  for (;;) {
-    try { return await rpc.connect({ socket, timeoutMs: 5000 }); } catch (err) {
-      if (Date.now() >= until) throw err;
-      await sleep(250);
-    }
-  }
-}
-
-// The chat runs with Codex's own defaults (the workspace-write sandbox, asking before it leaves it), with Codex's
-// automatic reviewer answering those requests (as `--permission-mode auto` does for a task): `channels` works outside
-// the chat's folder, in the channels store and the sessions it starts, so every call of it leaves the sandbox, and a
-// person asked twice per call would soon stop reading. What the reviewer finds risky still comes to the user.
-export const CHAT_SETTINGS = { approvalsReviewer: 'auto_review' };
-
-// The chat's thread: the one recorded, loaded again and given this launch's prompt and settings; else a new one, named
-// #<channel>. The client stays subscribed, which keeps the thread loaded until Codex's TUI resumes it. Answers
-// { thread, fresh }.
-export async function chatThread(c, { threadId, cwd, prompt, name }) {
-  if (threadId) {
-    let thread = null;
-    try { thread = await rpc.resumeThread(c, threadId, { developerInstructions: prompt }); } catch { /* never used, or gone: a new one */ }
-    if (thread) {
-      await rpc.updateThreadSettings(c, threadId, CHAT_SETTINGS).catch(() => null);
-      return { thread, fresh: false };
-    }
-  }
-  const thread = await rpc.startThread(c, { cwd, developerInstructions: prompt, ...CHAT_SETTINGS });
-  await rpc.setThreadName(c, thread.id, name);
-  await rpc.resumeThread(c, thread.id).catch(() => null);
-  return { thread, fresh: true };
-}
-
-// Where the chat's thread stands: 'idle', 'busy' (a turn runs, or one is queued), 'waiting' (on an approval or an
-// answer in the TUI), or null when the server can't say.
-export async function chatState(c, threadId) {
-  let th;
-  try { th = await rpc.readThread(c, threadId); } catch { return null; }
-  const type = th.status?.type;
-  if (type === 'active') return (th.status.activeFlags ?? []).some((f) => /^waitingOn/.test(f)) ? 'waiting' : 'busy';
-  if (type === 'idle') {
-    try { if ((await rpc.queuedMessages(c, threadId)).length) return 'busy'; } catch { /* none known */ }
-    return 'idle';
-  }
-  return type === 'notLoaded' ? 'idle' : null;
-}
-
-// A message into the chat from the listener (a notice, a wake, a routine run): a turn when the chat is idle, queued
-// behind the turn that runs otherwise, so it never interrupts an answer and never lands in a half-typed draft. Answers
-// 'started' or 'queued'.
-export async function chatDeliver(c, threadId, text) {
-  let th = await rpc.readThread(c, threadId);
-  if (th.status?.type === 'notLoaded') th = await rpc.resumeThread(c, threadId);
-  if (th.status?.type === 'active') { await rpc.queueMessage(c, threadId, text); return 'queued'; }
-  // Idle with messages queued: they run first, so this goes behind them.
-  let queued = [];
-  try { queued = await rpc.queuedMessages(c, threadId); } catch { /* none known */ }
-  if (queued.length) { await rpc.queueMessage(c, threadId, text); return 'queued'; }
-  await rpc.startTurn(c, threadId, text);
-  return 'started';
-}
-
-// Whether channels' hook is trusted: null when the server doesn't list it.
-export async function chatHookTrusted(c) {
-  const mine = (await rpc.listHooks(c)).find((h) => h.command === CHAT_HOOK);
-  return mine ? mine.trustStatus === 'trusted' : null;
-}
-export const chatNote = (c, threadId, text) => rpc.injectNote(c, threadId, text);
-
-// Codex's "Hooks need review" prompt on the chat's screen, and whether its cursor is on "Trust all and continue".
-export const hookReview = (screen) => /Hooks need review/.test(screen ?? '') && /Trust all and continue/.test(screen ?? '');
-export const trustAllSelected = (screen) => `${screen ?? ''}`.split('\n').some((l) => /^\s*›\s*\d+\.\s*Trust all and continue/.test(l));
-
-// What is typed in the chat's prompt (the last `›` line on its screen): '' when it is empty, null when no prompt shows.
-// Codex draws a placeholder in an empty prompt ("Ask Codex to do anything", and others), which reads like text; the
-// key hint under it ("? for shortcuts") shows only while the prompt is empty, so it tells the two apart.
-export function chatDraft(screen) {
-  const lines = `${screen ?? ''}`.split('\n');
-  let at = -1;
-  for (let i = lines.length - 1; i >= 0; i--) if (/^›(?:\s|$)/.test(lines[i])) { at = i; break; }
-  if (at < 0) return null;
-  if (lines.slice(at + 1).some((l) => /\? for shortcuts/.test(l))) return '';
-  return lines[at].replace(/^›\s?/, '').trim(); // its first line is enough to tell a draft
-}
-
-// The chat's own words, for the judge: its session file read as a task's is.
-export function chatRead(deps, threadId) {
-  return readRollout(findRollout(deps, threadId));
-}
-
 export default {
-  id, label, caps, taskCaps, installed, checkStart, start, startEmpty, scan, look, startedSince, withLast, row, find, read, send, approve, rename, openArgv, approvalState,
-  // the chat
-  chatSocket, chatHookEnv, chatServerArgs, chatTuiArgs, chatConnect, chatThread, chatState, chatDeliver, chatHookTrusted, chatNote, hookReview, trustAllSelected, chatDraft, chatRead,
+  id, label, caps, taskCaps, installed, checkStart, start, scan, look, startedSince, withLast, row, find, read, send, approve, rename, approvalState,
 };

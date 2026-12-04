@@ -46,7 +46,7 @@ function setup(t) {
   mkdirSync(join(home, 'projects'), { recursive: true });
   writeFileSync(join(dir, 'channels.json'), JSON.stringify(STORE, null, 2));
   for (const c of STORE.channels) writeFileSync(join(dir, `${c.name}.md`), `# ${c.name}\n`);
-  const env = { ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: join(home, 'projects'), CHANNELS_MACHINE: 'server', CHANNELS_ADAPTER: '', CHANNELS_UPDATE_CHECK: 'off', CHANNELS_CLAUDE: '/usr/bin/false', CHANNELS_HC: '/usr/bin/false' };
+  const env = { ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: join(home, 'projects'), CHANNELS_MACHINE: 'server', CHANNELS_ADAPTER: '', CHANNELS_UPDATE_CHECK: 'off', CHANNELS_CLAUDE: '/usr/bin/false' };
   const ok = (...args) => { const r = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env, timeout: 30000 }); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}${r.stdout}`); return r.stdout; };
   const stored = () => JSON.parse(readFileSync(join(dir, 'channels.json'), 'utf8'));
   stored.dir = dir;

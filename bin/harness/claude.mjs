@@ -11,7 +11,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, rea
 import { dirname, join } from 'node:path';
 import { promptSettings } from '../prompts.mjs';
 import { feedFlags } from '../feed.mjs';
-import { launch as launchTerminal, newSessionId, runningTerm, terminalArgs, termJobOf, termName, termJob } from './claude-terminal.mjs';
+import { termJob, termJobOf } from './leftover.mjs';
 
 // A refusal the user can act on: bin/channels.mjs prints its message and exits 1, as for its own.
 export class HarnessError extends Error {
@@ -574,13 +574,9 @@ export const remoteFor = (launch) => remoteOn() && !remoteOffWhy(launch);
 // The same in words, for `channels start` and `channels read`. null when there's nothing to say.
 export function remoteOffWords(launch) {
   const why = remoteOffWhy(launch);
-  if (why === 'code-mode') return 'Not on claude.ai: Code Mode can\'t run with Remote Control (or as a background session), so it runs in a hidden terminal without it. Messages, approvals and notices still go through its channel.';
   if (why === 'asked') return 'Not on claude.ai: it was started with --no-remote-control. Messages, approvals and notices still go through its channel.';
   return null;
 }
-// Whether a task runs in a hidden terminal on this Mac: a Code Mode task always (with herdr-core here), any other
-// as this Mac's tasks do (tasksInTerminal).
-export const taskInTerminal = (deps, launch) => (codeMode(launch) ? Boolean(deps.hc) : tasksInTerminal(deps));
 
 // Settings the user gave (`user`) merged under channels' own (`ours`): every key of ours wins (the output style, the
 // prompt hook, the feed's plugin), and `env`, `hooks` and `enabledPlugins` are merged one level down, ours winning.
@@ -609,22 +605,17 @@ export function withSettings(flags, extra, user = null) {
 export const TASK_STYLE = 'Proactive';
 // The --settings every Claude Code task starts with: its output style, and the PermissionRequest hook (bin/prompts.mjs).
 export const taskSettings = (deps) => ({ outputStyle: TASK_STYLE, ...(promptSettings(deps.bin) ?? {}) });
-export async function start({ deps, dir = null, cwd, brief, name, model = null, mode = null, launch: given = null }) {
+export async function start({ deps, cwd, brief, name, model = null, mode = null, launch: given = null }) {
   checkStart({ mode, launch: given });
   const launch = launchRecord({ mode, model, given });
-  // A channel task runs the channel feed (bin/feed.mjs), so messages reach it as one-line events. Where this Mac's
-  // managed settings approve the channel-messages plugin, it is a background session with the plugin as its channel;
-  // elsewhere it runs in a hidden Herdr terminal with the feed as a development channel (bin/harness/claude-terminal.mjs).
-  // CHANNELS_TASKS (deps.taskMode) can say which: "bg" or "terminal". Either way it gets a PermissionRequest hook
-  // (bin/prompts.mjs), so its questions and permission prompts can be answered from the channel's chat. Claude Code
-  // keeps a background session's flags for every resume; their settings go in one --settings.
+  // A background session, for a computer the session host can't run on (bin/hosted.mjs runs the rest). Where its
+  // managed settings approve the channel-messages plugin, that is the task's channel, so messages reach it as one-line
+  // events; and a PermissionRequest hook (bin/prompts.mjs), so its questions and permission prompts can be answered
+  // from the channel's chat. Claude Code keeps a background session's flags for every resume.
   const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
-  // A Code Mode task always runs in a terminal: Code Mode can't run as a background session.
-  const how = codeMode(launch) ? 'terminal' : deps.taskMode === 'bg' || deps.taskMode === 'terminal' ? deps.taskMode : feed.length ? 'bg' : 'terminal';
-  if (how === 'terminal' && dir && deps.hc) return startInTerminal({ deps, dir, cwd, brief, name, launch });
-  if (codeMode(launch)) fail(`A Code Mode task (${CODE_MODE_ENV}) runs in a hidden terminal of its own, and herdr-core (hc) isn't here to start one.`);
+  if (codeMode(launch)) fail(`Code Mode can't run as a background session: start it without ${CODE_MODE_ENV}.`);
   const flags = withSettings(feed, taskSettings(deps), userSettings(launch));
-  const args = ['--bg', ...(remoteFor(launch) ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...extraArgs(launch), ...(brief == null ? flags.filter((f) => f !== '--') : [...flags, brief])];
+  const args = ['--bg', ...(remoteFor(launch) ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...extraArgs(launch), ...flags, brief];
   const r = await deps.run(deps.claude, args, { cwd, env: cleanEnv(), timeout: 90_000 });
   const said = `${r.out}\n${r.err}`;
   const job = (/backgrounded · (\S+)/.exec(said) || /claude attach (\S+)/.exec(said) || [])[1];
@@ -647,47 +638,7 @@ function launchRecord({ mode, model, given }) {
   return { mode: mode ?? null, model: model ?? null, ...(env ? { env } : {}), ...(settings ? { settings } : {}), ...(args ? { args } : {}), ...(off ? { remote: false } : {}) };
 }
 
-// A session with no brief (the panel's New session): you type its first message in the panel.
-export const startEmpty = (o) => start({ ...o, brief: null });
-
-// A task in a hidden Herdr terminal of its own: a new session with the brief as its first message. Answers
-// { session_id, job: null, terminal }: the store keeps the terminal's name, and how it was started (`launch`), so a
-// stopped one starts again the same way.
-async function startInTerminal({ deps, dir, cwd, brief, name, launch }) {
-  const sessionId = newSessionId();
-  const remote = remoteFor(launch);
-  try {
-    const t = await launchTerminal({ deps, dir, cwd, sessionId, claudeBin: onPath(deps.claude) ?? deps.claude, name, mode: launch.mode, model: launch.model, remote, settings: termSettings(deps, launch), args: extraArgs(launch), brief, readLive });
-    return { session_id: sessionId, job: null, terminal: t.terminal, launch };
-  } catch (err) {
-    fail(`Claude Code didn't start a session in ${cwd}: ${err.message}`);
-  }
-}
-
-// Settings a task's terminal session starts with beside its own: the same as a background task's, over the user's.
-const termSettings = (deps, launch = null) => mergeSettings(userSettings(launch), taskSettings(deps));
-
-// Starts a task's hidden terminal again on its own session (`claude --resume`, no prompt: the feed hands it what
-// waits for it), with the flags it started with: its name, permission mode and model, and Remote Control as this
-// Mac has it now (never for a task without it: Code Mode, or --no-remote-control). A terminal that still runs it is left as it is. Answers { terminal, address, already? }.
-export async function wakeTerminal({ deps, dir, task, cwd }) {
-  const sessionId = task.session_id;
-  const live = readLive(deps.home).get(sessionId) ?? null;
-  const file = findTranscript(deps.home, sessionId);
-  const where = [cwd, transcriptCwd(file), live?.cwd, task.folder].find((d) => d && existsSync(d)) || deps.projects;
-  const name = task.name || transcriptTitle(deps.home, sessionId) || 'Task';
-  try {
-    return await launchTerminal({ deps, dir, cwd: where, sessionId, claudeBin: onPath(deps.claude) ?? deps.claude, resume: true, name, mode: task.launch?.mode ?? null, model: task.launch?.model ?? null, remote: remoteFor(task.launch), settings: termSettings(deps, task.launch), args: extraArgs(task.launch), readLive });
-  } catch (err) {
-    fail(`${task.machine}/${sessionId} didn't start again in its terminal: ${err.message}`);
-  }
-}
-
-// The task's terminal, running: { address } or null.
-export const taskTerminal = (deps, task) => runningTerm(deps, task.session_id);
-export { termName };
-
-// The job-like record of a session that runs in a terminal (claude-terminal.mjs, termJob), for the looks below.
+// The job-like record of a session still in an old terminal (leftover.mjs, termJob), for the looks below.
 export const terminalJob = (home, sessionId, live) => termJobOf({ home, sessionId, live, findTranscript, turnEnd, parseTranscript });
 
 // A session the session host runs (bin/host/) has no job, and its transcript doesn't say where a turn ends: the host's
@@ -901,86 +852,6 @@ export async function exited(deps, pid, ms) {
   return true;
 }
 
-// What Claude Code's prompt holds on a terminal's screen (`hc read`): the text after its ❯ ('' when empty), or null when
-// no prompt is on screen.
-export function promptDraft(screen) {
-  const lines = `${screen ?? ''}`.split('\n').slice(-40);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const m = /^\s*❯(.*)$/.exec(lines[i].replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''));
-    if (m) return m[1].replace(/ /g, ' ').trim();
-  }
-  return null;
-}
-
-// Typing into a session's view: how long its view may take to come up, and the message to show in its transcript.
-export const VIEW = { upMs: 20_000, seenMs: 30_000, pollMs: 300 };
-
-// Whether the transcript shows the message as a prompt of the session's own (not a subagent's), at or after `since`.
-function promptSeen(file, body, since) {
-  if (!file) return false;
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch { return false; }
-  const want = oneLine(body).slice(0, 120);
-  for (const line of text.slice(-TURN_TAIL).split('\n').reverse()) {
-    if (!line.includes('"type":"user"')) continue;
-    let r;
-    try { r = JSON.parse(line); } catch { continue; }
-    if (r.type !== 'user' || r.isSidechain) continue;
-    if (r.timestamp && Date.parse(r.timestamp) < since) return false;
-    if (oneLine(textOf(r.message?.content)).startsWith(want)) return true;
-  }
-  return false;
-}
-
-// A message to a session whose turn is over while background work it started still runs: typed into its view, the
-// way the user types into it in the panel. Its own `claude attach` runs for a moment in a terminal of herdr-core's
-// (`hc run`); once its prompt is on screen, and empty (a draft the user is typing there shows in every view, and is
-// never added to), the message is pasted and sent there (`hc send`), and the terminal is ended. Claude Code takes it
-// as the session's next turn, a prompt the user typed, and the background work goes on. It is sent once its
-// transcript shows it. Answers { delivered_as: 'typed', job }.
-async function typeIntoView({ deps, ref, jobId, sid, job, body }) {
-  const busy = (why) => fail(`${ref}'s turn is over, but a background task it started is still running, and ${why}. Run \`channels watch ${ref} --wake-on any\` and send it once that wakes you, or type into it in its view in the panel.`);
-  if (!deps.hc) busy('herdr-core (hc) isn\'t here to type the message into its view');
-  const transcript = () => (job?.transcript && existsSync(job.transcript) ? job.transcript : findTranscript(deps.home, sid));
-  const name = `send-${jobId}-${randomUUID().slice(0, 4)}`.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
-  const started = await deps.run(deps.hc, ['run', '--bg', '--json', '--no-parent', '--no-notify', '--rm', '--name', name, '--label', `channels.send=${jobId}`,
-    '--cwd', deps.home, '--', onPath(deps.claude) ?? deps.claude, 'attach', jobId, '--settings', JSON.stringify({ disableAgentView: true })], { timeout: 30_000 });
-  if (started.code !== 0) busy(`herdr-core couldn't open its view to type the message in (hc run: ${cut(oneLine(started.err || started.out || `exit ${started.code}`), 160)})`);
-  try {
-    const screen = async () => { const r = await deps.run(deps.hc, ['read', name], { timeout: 15_000 }); return r.code === 0 ? promptDraft(r.out) : null; };
-    let draft = null;
-    for (const until = Date.now() + VIEW.upMs; draft === null && Date.now() < until;) {
-      draft = await screen();
-      if (draft === null) await deps.sleep(VIEW.pollMs);
-    }
-    if (draft === null) busy('its view didn\'t show its prompt, so the message wasn\'t typed in');
-    // Claude Code may show a suggestion for the next prompt, which reads like a draft. A key typed replaces a
-    // suggestion but adds to a draft, so a prompt that then holds just that key was empty; the key is taken back.
-    if (draft) {
-      await deps.run(deps.hc, ['keys', name, 'x'], { timeout: 15_000 });
-      const typed = await screen();
-      await deps.run(deps.hc, ['keys', name, 'backspace'], { timeout: 15_000 });
-      if (typed === 'x') draft = '';
-    }
-    if (draft) fail(`${ref}'s turn is over (a background task it started still runs), but a draft is typed in its prompt, and the message would be added to it. Nothing was sent: send or clear the draft in its view in the panel, then send again.`);
-    // Claude Code's word again, the moment before: still the same process, its turn still over.
-    const now = sessionState(deps.home, sid, { live: readLive(deps.home).get(sid) ?? null, job: readJobs(deps.home).get(sid) ?? null });
-    if (now.state === 'working') fail(`${ref} is working. Send it after it finishes; or type into it in its view in the panel.`);
-    if (now.state !== 'waiting_on_job') fail(`${ref} changed while the message was being typed in (${now.state}: ${now.doing}). Nothing was sent; send it again.`);
-    const since = Date.now() - 2000;
-    const sent = await deps.run(deps.hc, ['send', name, body], { timeout: 60_000 });
-    if (sent.code !== 0) fail(`Couldn't type the message into ${ref}'s view: ${cut(oneLine(sent.err || sent.out || `hc exited ${sent.code}`), 200)}`);
-    for (const until = Date.now() + VIEW.seenMs; ;) {
-      if (promptSeen(transcript(), body, since)) return { delivered_as: 'typed', job: jobId };
-      if (Date.now() >= until) break;
-      await deps.sleep(VIEW.pollMs);
-    }
-    fail(`The message was typed into ${ref}'s view, but its transcript doesn't show it after ${VIEW.seenMs / 1000}s. Check with \`channels read ${ref}\` before sending it again.`);
-  } finally {
-    await deps.run(deps.hc, ['kill', name], { timeout: 15_000 });
-  }
-}
-
 // The message itself, to a session `facts` found. One whose turn is over (done, or ended asking something) is woken
 // with it: its process is stopped, and once that process has exited the same session resumes in the background with
 // the message as its next turn (`claude --bg --resume` on a session whose process still runs starts a copy instead).
@@ -996,8 +867,8 @@ export async function send({ deps, facts: { s, job, live, st }, body, machine, s
   if (st.state === 'waiting_on_user') fail(`${ref} is showing a prompt (${live?.waitingFor || 'a dialog'}): answer it in its view in the panel.`);
   const jobId = job?.job ?? s.job;
   // Its turn is over but background work it started still runs: stopping it would stop that work, and resuming a
-  // session whose process runs starts a copy. So the message is typed into its view, as the user would.
-  if (live && (st.state === 'waiting_on_job' || st.background)) return typeIntoView({ deps, ref, jobId, sid: s.session_id, job, body });
+  // session whose process runs starts a copy.
+  if (live && (st.state === 'waiting_on_job' || st.background)) fail(`${ref}'s turn is over, but a background task it started is still running, so a message can't be given to it without stopping that. Send it once that has finished.`);
   const secs = `${Math.round(stopWaitMs / 100) / 10}s`;
   // The job's own process, to stop: not someone's interactive Claude Code that has the session open.
   const own = live?.kind === 'interactive' ? null : live;
@@ -1100,24 +971,6 @@ function isClaudeProcess(pid) {
   return Boolean(cmd) && /(^|\/|\s)claude(\s|$)|\/claude\/versions\/|(^|\s)claude bg-/.test(cmd);
 }
 
-// The panel shows a background task through a viewer (mods/channels/viewer.py: `claude attach <job>` in a loop, in a
-// herdr-core terminal named "<prefix>-<job or session id's first part>"), and an attach wakes a stopped job again
-// within a second, in a worker of its own: a stop followed by a resume then finds the session running (a resume
-// starts a copy, and a send that waits for it waits forever). So before a task's job is stopped, its viewers are
-// closed. They are only views of it: the session goes on, and the panel opens it again when asked.
-export const VIEWER_PREFIXES = ['cv4', 'cv3', 'ch'];
-export async function closeViewers(deps, { sid, job }) {
-  if (!deps.hc) return [];
-  const ids = [...new Set([job, `${sid ?? ''}`.split('-')[0]].filter(Boolean))];
-  const names = new Set(VIEWER_PREFIXES.flatMap((p) => ids.map((x) => `${p}-${x}`.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32))));
-  const r = await deps.run(deps.hc, ['ls', '--json'], { timeout: 15_000 });
-  let terms = [];
-  try { terms = JSON.parse(r.out)?.terminals ?? []; } catch { terms = []; }
-  const hits = terms.filter((t) => t?.state === 'live' && names.has(t.name));
-  for (const t of hits) await deps.run(deps.hc, ['kill', t.address], { timeout: 15_000 });
-  return hits.map((t) => t.name);
-}
-
 // Stops a background task's own Claude Code process so the session is free for something else to continue it: its
 // job is stopped (`claude stop`), and a background process of the same session that still runs after that (a
 // worker whose daemon has lost track of it, which `claude stop` doesn't reach, and which Claude Code counts as the
@@ -1125,7 +978,6 @@ export async function closeViewers(deps, { sid, job }) {
 // of this very session are signalled, never an interactive Claude Code (someone's own, open on it), and never one
 // mid-turn. Answers what still holds the session ([] when nothing does).
 export async function stopOwn({ deps, sid, job, ms = 30_000 }) {
-  await closeViewers(deps, { sid, job });
   const stopJob = () => (job ? deps.run(deps.claude, ['stop', job], { cwd: deps.home, env: cleanEnv(), timeout: 60_000 }) : null);
   await stopJob();
   let left = await released(deps, sid, ms);
@@ -1140,91 +992,6 @@ export async function stopOwn({ deps, sid, job, ms = 30_000 }) {
     left = await released(deps, sid, 5_000);
   }
   return left;
-}
-
-// Where Claude Code tasks run on this Mac: in hidden terminals with the feed as a development channel, unless its
-// managed settings approve the channel-messages plugin (then as background sessions with it). CHANNELS_TASKS
-// (deps.taskMode) can say which. Needs herdr-core (hc).
-export function tasksInTerminal(deps) {
-  if (!deps.hc || deps.taskMode === 'bg') return false;
-  if (deps.taskMode === 'terminal') return true;
-  return !feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {}).length;
-}
-
-// The value a command line gives an option, or null.
-const optionOf = (argv, name) => {
-  const a = Array.isArray(argv) ? argv : [];
-  for (let i = 0; i < a.length && a[i] !== '--'; i++) if (a[i] === name && a[i + 1] != null) return `${a[i + 1]}`;
-  return null;
-};
-
-// Moves a background task (`claude --bg`, from before tasks ran in hidden terminals, or started where the plugin
-// was approved) into a hidden terminal of its own with the feed as its development channel, on the same session:
-// its own background process is stopped (stopOwn), and the session starts again in the terminal (`claude --resume`),
-// keeping its name, permission mode, model and what else it was started with. Nothing of the conversation is lost and it takes no turn for it; its
-// stopped job stays in Claude Code's list. Its turn must be over: the caller checks. Answers { terminal, launch,
-// from_job } for the store. Throws a HarnessError that says why it can't move this moment (the message waits).
-export async function moveToTerminal({ deps, dir, task, job = null, live = null, stopWaitMs = 30_000 }) {
-  const sid = task.session_id;
-  const ref = `${task.machine}/${sid}`;
-  if (!deps.hc) fail(`${ref} runs as a background session without the channel, and herdr-core (hc) isn't here to move it into a terminal with it. Nothing was sent.`);
-  if (live?.kind === 'interactive') fail(`it is open in a Claude Code of its own (pid ${live.pid}), not as the task's background session; it moves onto the channel, and gets the message, once that is closed`);
-  const j = jobState(deps.home, job);
-  const flags = Array.isArray(j?.respawnFlags) ? j.respawnFlags : [];
-  // Its own --env, --settings and other claude flags (task.launch) come with it.
-  const launch = { ...(task.launch ?? {}), mode: optionOf(flags, '--permission-mode') ?? task.launch?.mode ?? null, model: optionOf(flags, '--model') ?? task.launch?.model ?? null };
-  const left = await stopOwn({ deps, sid, job, ms: stopWaitMs });
-  if (left.length) {
-    const busy = left.some((h) => h.status === 'busy');
-    fail(busy
-      ? `it started a turn as it was being moved onto the channel (${left.map(holderLine).join('; ')}); it gets the message when that turn ends`
-      : `its background process is still ending (${left.map(holderLine).join('; ')}); it moves onto the channel, and gets the message, as soon as that is gone`);
-  }
-  const name = task.name || j?.name || transcriptTitle(deps.home, sid) || 'Task';
-  const t = await wakeTerminal({ deps, dir, task: { ...task, name, launch }, cwd: transcriptCwd(j?.linkScanPath && existsSync(j.linkScanPath) ? j.linkScanPath : findTranscript(deps.home, sid)) });
-  return { terminal: t.terminal, launch, from_job: job };
-}
-
-// How long background work a session started (a command, a subagent) is given to finish before the session is
-// stopped all the same to take a message it can't get any other way.
-export const BG_WORK_MS = Number(process.env.CHANNELS_BG_WORK_MS ?? 120_000);
-
-// Whether a process is a task's own claude, as its hidden terminal starts it (with the feed as its channel).
-function isTaskClaude(pid) {
-  const r = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 });
-  return `${r.stdout ?? ''}`.includes('--dangerously-load-development-channels');
-}
-
-// Gets a task that runs in a hidden terminal ready to take a message through its channel: its terminal running, its
-// claude up, its startup prompts answered. One that stopped starts again on the same session with no prompt. A
-// session with no terminal that something else still runs (its old background job woken again, a worker its daemon
-// lost, a claude that outlived its terminal) would make a second claude a copy, so that is ended first, unless a turn
-// is under way there or it is someone's own Claude Code; background work it started gets BG_WORK_MS to finish
-// (`waitedMs`: how long the message has waited). Never throws for a task that can't take it now:
-// answers { ready: true, woken } or { ready: false, why }.
-export async function readyTerminal({ deps, dir, task, st, waitedMs = 0, stopWaitMs = 30_000 }) {
-  const sid = task.session_id;
-  const start = async () => {
-    try { const t = await wakeTerminal({ deps, dir, task }); return { ready: true, woken: !t.already }; } catch (err) {
-      if (err instanceof HarnessError) return { ready: false, why: `its terminal didn't start (${cut(oneLine(err.message), 200)}); it is started again shortly` };
-      throw err;
-    }
-  };
-  if (await runningTerm(deps, sid)) return start();
-  const held = holders(deps.home, sid);
-  if (!held.length) return start();
-  const who = held.map(holderLine).join('; ');
-  if (st?.state === 'working') return { ready: false, why: `a turn of it is under way outside its terminal (${who}); it gets the message when that turn ends` , later: true };
-  if (st?.state === 'waiting_on_user') return { ready: false, why: `it shows a prompt outside its terminal (${who}); it gets the message once that is answered` , later: true };
-  const own = held.filter((h) => h.kind === 'interactive' && !isTaskClaude(h.pid));
-  if (own.length) return { ready: false, why: `it is open in a Claude Code of its own (${own.map(holderLine).join('; ')}); it gets the message once that is closed` , later: true };
-  if ((st?.state === 'waiting_on_job' || st?.background) && waitedMs < BG_WORK_MS) return { ready: false, why: `background work it started still runs outside its terminal (${who}); it gets the message when that ends, or in ${Math.max(1, Math.round((BG_WORK_MS - waitedMs) / 60_000))} min at the latest` , later: true };
-  // A claude of the task's that outlived its terminal, idle: ended like its terminal was.
-  for (const h of held.filter((x) => x.kind === 'interactive')) { try { process.kill(h.pid, 'SIGTERM'); } catch { /* gone */ } }
-  for (const h of held.filter((x) => x.kind === 'interactive')) await exited(deps, h.pid, 10_000);
-  const left = await stopOwn({ deps, sid, job: readJobs(deps.home).get(sid)?.job ?? null, ms: stopWaitMs });
-  if (left.length) return { ready: false, why: `a Claude Code background process of it is still ending (${left.map(holderLine).join('; ')}); it gets the message as soon as that is gone` };
-  return start();
 }
 
 // Whether a session's transcript shows Claude Code took a channel line (queued it for the session, or made it a
@@ -1385,30 +1152,6 @@ export function bgOptions(deps, launch = null) {
   const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
   return [...(remoteFor(launch) ? ['--remote-control'] : []), ...withSettings(feed, taskSettings(deps), userSettings(launch)).filter((f) => f !== '--')];
 }
-// Today's options for a task in a hidden terminal, as wakeTerminal gives them.
-const termOptions = (deps, dir, sessionId, launch = null) => terminalArgs({ dir, sessionId, resume: true, name: 'Task', remote: remoteFor(launch), settings: termSettings(deps, launch), args: extraArgs(launch) });
-
-// What the running task was launched with, against what a start would give it today: { now, want, behind } (keys
-// from launchKey), or null when that can't be read (no job record, no terminal).
-export async function launchOf({ deps, dir, task, live }) {
-  if (task.terminal) {
-    const r = await deps.run(deps.hc, ['get', termName(task.session_id), '--json'], { timeout: 15_000 });
-    let argv = null;
-    try { const t = JSON.parse(r.out); argv = t?.state === 'live' ? t.argv : null; } catch { argv = null; }
-    if (!Array.isArray(argv)) return null;
-    const now = launchKey(argv);
-    const want = launchKey(termOptions(deps, dir, task.session_id, task.launch));
-    return { now, want, behind: now !== want };
-  }
-  const job = jobState(deps.home, live?.job ?? task.job);
-  if (!Array.isArray(job?.respawnFlags)) return null;
-  const now = launchKey(job.respawnFlags);
-  // A background task where tasks run in hidden terminals (or a Code Mode one, anywhere) is behind on where it runs:
-  // it moves into one.
-  if (taskInTerminal(deps, task.launch)) return { now, want: 'terminal', behind: true };
-  const want = launchKey(bgOptions(deps, task.launch));
-  return { now, want, behind: now !== want };
-}
 
 // A job's flags with the task's own (`launch`: its permission mode, model and other claude flags) added where they're
 // missing. A copy Claude Code starts in a task's place (a resume while it ran) keeps none of the original's flags.
@@ -1446,58 +1189,6 @@ export async function freshFlags(deps, job, launch = null) {
   return holds(readJson(file)?.respawnFlags);
 }
 
-// How long a restart watches for the task's own job to be woken again by something else after its stop.
-const WOKEN_MS = Number(process.env.CHANNELS_WOKEN_MS ?? 6_000);
-
-// Restarts a running task whose turn is over on what is installed now (see above). `live` is its process's record as
-// the refresh saw it idle. Answers { did: 'restarted' | 'waits' | 'failed', why }.
-export async function restartTask({ deps, dir, task, live }) {
-  const sid = task.session_id;
-  const still = () => { const now = readLive(deps.home).get(sid); return now?.pid === live.pid && now.status === 'idle' ? null : `its claude is ${now?.status ?? 'gone'}`; };
-  if (task.terminal) {
-    const t = await runningTerm(deps, sid);
-    if (!t) return { did: 'waits', why: 'herdr-core can\'t see its terminal' };
-    // A draft typed in its view in the panel would be lost.
-    const r = await deps.run(deps.hc, ['read', t.address], { timeout: 15_000 });
-    const draft = r.code === 0 ? promptDraft(r.out) : null;
-    if (draft === null) return { did: 'waits', why: 'its prompt isn\'t on screen', draft: true };
-    if (draft) return { did: 'waits', why: 'a draft is typed in its prompt', draft: true };
-    const busy = still();
-    if (busy) return { did: 'waits', why: busy };
-    try { process.kill(live.pid, 'SIGTERM'); } catch (err) { return { did: 'failed', why: `couldn't stop its claude (pid ${live.pid}): ${err.code ?? err.message}` }; }
-    if (!(await exited(deps, live.pid, 30_000))) return { did: 'failed', why: `its claude still runs 30s after it was stopped (pid ${live.pid})` };
-    // Its terminal ends with its claude; a new one under the same name starts it again on the same session.
-    for (let i = 0; i < 25 && (await runningTerm(deps, sid)); i++) await deps.sleep(200);
-    try {
-      const w = await wakeTerminal({ deps, dir, task });
-      return { did: 'restarted', terminal: w.terminal };
-    } catch (err) { return { did: 'failed', why: err.message }; }
-  }
-  const job = live.job ?? task.job;
-  if (!job) return { did: 'failed', why: 'it isn\'t a background session' };
-  const busy = still();
-  if (busy) return { did: 'waits', why: busy };
-  // Where tasks run in hidden terminals, a background task moves into one, onto the channel.
-  if (taskInTerminal(deps, task.launch) && dir) {
-    try { return { did: 'restarted', moved: await moveToTerminal({ deps, dir, task, job, live }) }; } catch (err) { return { did: 'failed', why: err.message }; }
-  }
-  // Today's options go in before the stop as well as after it (the same as the hub's own restart): whatever wakes the job again
-  // (an attach someone has open on it) starts it on them, and its own job running again is the restart.
-  await freshFlags(deps, job, task.launch);
-  await closeViewers(deps, { sid, job });
-  const stop = await deps.run(deps.claude, ['stop', job], { cwd: deps.home, env: cleanEnv(), timeout: 60_000 });
-  if (stop.code !== 0) return { did: 'failed', why: `couldn't stop it: ${cut(oneLine(stop.err || stop.out || 'no output'), 200)}` };
-  if (!(await exited(deps, live.pid, 30_000))) return { did: 'failed', why: `its claude still runs 30s after it was stopped (pid ${live.pid}); it resumes with the next message` };
-  for (const until = Date.now() + WOKEN_MS; Date.now() < until; await deps.sleep(250)) {
-    const again = readLive(deps.home).get(sid);
-    if (again && again.pid !== live.pid && again.job === job) return { did: 'restarted', woken: true };
-  }
-  const left = await released(deps, sid, 30_000);
-  if (left.length) return { did: 'failed', why: `it was stopped, but a Claude Code background process still holds it (${left.map(holderLine).join('; ')}); it resumes with the next message` };
-  if (!(await freshFlags(deps, job, task.launch))) return { did: 'failed', why: 'it stopped, but its job\'s options couldn\'t be set; it resumes with the next message' };
-  return wakeJob({ deps, sid, job, cwd: live.cwd });
-}
-
 // Resumes a stopped background task in place with no prompt and no option (it keeps its job's), from the folder its
 // transcript says it last worked in. A copy Claude Code starts instead is stopped again.
 export async function wakeJob({ deps, sid, job, cwd = null }) {
@@ -1511,4 +1202,4 @@ export async function wakeJob({ deps, sid, job, cwd = null }) {
   return { did: 'failed', why: woke ? `Claude Code started a copy (${woke}) instead of resuming it, and the copy was stopped; it resumes with the next message` : `it didn't resume: ${cut(oneLine(r.err || r.out || 'no output'), 200)}` };
 }
 
-export default { id, label, caps, installed, checkStart, start, startEmpty, scan, look, startedSince, withLast, remote, row, find, facts, read, send, rename };
+export default { id, label, caps, installed, checkStart, start, scan, look, startedSince, withLast, remote, row, find, facts, read, send, rename };
