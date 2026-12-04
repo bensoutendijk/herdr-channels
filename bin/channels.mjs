@@ -1775,6 +1775,9 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asT
   const f = await sessionFacts(deps, ref, dir);
   const { s, job } = f;
   const filed = taskOf(dir, s.session_id);
+  // A channel's chat is not a task: resuming it with the message would start a second Claude Code on it.
+  const chatOf = filed ? null : readStore(dir).channels.find((c) => c.chat?.machine === LOCAL && c.chat.session_id === s.session_id);
+  if (chatOf) fail(`That is #${chatOf.name}’s chat, not a task: write to it in the chat itself.`);
   const channel = filed?.channel ?? null;
   const body = `${viaLine(channel, by)}${text}`;
   // A question or permission prompt it shows, through its prompt hook: the user's words answer it, and the task goes
