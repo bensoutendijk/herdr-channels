@@ -91,6 +91,17 @@ It is more than a layout: a store, a command, and processes that watch the tasks
 | `test/` | Tests for the command and the installer |
 | `preview.png`, `docs/` | Screenshots of the layout, taken in a sandbox with demo channels |
 
+## Tasks on other computers
+
+By itself `channels` works with this computer only. A program that can reach other computers plugs in as a *backend*:
+set `CHANNELS_ADAPTER` to the absolute path of an `.mjs` module whose default export is
+`createBackend({ machine, dir, version })`, answering `{ id, features, machines(), call(machine, op, args, { timeout }) }`.
+This repo ships no backend. On each other computer, its transport runs `channels worker serve` (one JSON line each
+way) with a store of its own there, and `channels worker install` adds the session host that runs the tasks. Then
+`channels start <channel> --machine <name>` starts a task there, and `read`, `send`, `approve`, `rename-task`,
+`dismiss`, the list, notices and the web app work with it as with a task here. [docs/one-system.md](docs/one-system.md)
+has the design.
+
 ## Requirements
 
 - macOS

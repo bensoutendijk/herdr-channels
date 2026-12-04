@@ -79,7 +79,7 @@ const refOf = (t) => t.id ?? `${t.machine}/${t.session_id}`;
 // A store with a command of its own (channels web --command) says what that command can do, and whether tasks on
 // its other machines read here; this repo's own store does everything the page offers, for this computer's tasks.
 const can = (f) => !S.data?.web || S.data.web.features.includes(f);
-const readable = (t) => Boolean(t) && (t.machine === S.data?.machine || Boolean(S.data?.web?.far && t.machine !== 'cloud'));
+const readable = (t) => Boolean(t) && (t.machine === S.data?.machine || Boolean((S.data?.far || S.data?.web?.far) && t.machine !== 'cloud'));
 // Whether the page was opened on the computer that serves it, or from another one (through a server's own address).
 const HERE = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 // The host this page talks to is the server's own: a task on another machine is never its.
