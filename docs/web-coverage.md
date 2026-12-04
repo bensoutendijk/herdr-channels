@@ -195,7 +195,7 @@ beside the web app in a sandbox with a throwaway chat and task on the session ho
 and limit walls, attaching files, artifacts, voice, the desktop app's own window. `!` commands showing their output as
 they run is pull request 140, so it has no row.
 
-**open**: not done. **partly**: some of it. **closed**: matches or betters it. 61 rows: 2 open, 2 partly, 57 closed.
+**open**: not done. **partly**: some of it. **closed**: matches or betters it. 68 rows: 2 open, 3 partly, 63 closed.
 
 | # | What | The Claude app | The web app | State |
 | --- | --- | --- | --- | --- |
