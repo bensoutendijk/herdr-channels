@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.4.1](https://github.com/bensoutendijk/herdr-channels/compare/v3.4.0...v3.4.1) (2026-12-04)
+
+### Bug Fixes
+
+* A task given back to its terminal on purpose stays there ([#142](https://github.com/bensoutendijk/herdr-channels/issues/142)) ([25bf807](https://github.com/bensoutendijk/herdr-channels/commit/25bf8075fd2c6b2b0ec4a77dca7c11cc2e6a0459))
+
 ## [3.4.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.3.0...v3.4.0) (2026-12-04)
 
 ### Features
