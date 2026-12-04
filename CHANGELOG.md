@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [4.2.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.1.1...v4.2.0) (2026-12-04)
+
+### Features
+
+* The web app shows file changes as diffs, answers prompts like the Claude app, has mode, effort, context and usage by the message box, and opens files from a reply ([#154](https://github.com/bensoutendijk/herdr-channels/issues/154)) ([9672751](https://github.com/bensoutendijk/herdr-channels/commit/9672751838befa3d93cf1c9efe403343700ec990))
+
 ## [4.1.1](https://github.com/bensoutendijk/herdr-channels/compare/v4.1.0...v4.1.1) (2026-12-04)
 
 ### Bug Fixes
