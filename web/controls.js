@@ -65,7 +65,7 @@ export function contextMenu({ box, data }) {
   return pop('Context', `<div class="pop-h">Context</div>${inner}`);
 }
 
-const when = (resets) => (resets ? new Date(resets).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '');
+export const when = (resets) => (resets ? new Date(resets).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '');
 export const limitsHtml = (limits) => limits.map((l) => `<div class="lim"><div class="lim-h"><span>${esc(l.label)}</span><span>${l.percent}% used</span></div>${bar(l.percent)}${l.resets ? `<span class="help">Resets ${esc(when(l.resets))}</span>` : ''}</div>`).join('');
 export function usageMenu({ data }) {
   const inner = !data ? '<div class="pop-note">Asking Claude Code…</div>' : data.limits.length ? `<div class="lims">${limitsHtml(data.limits)}</div>` : `<div class="pop-note">${esc(data.error ?? 'Claude Code gave no limits for this account.')}</div>`;

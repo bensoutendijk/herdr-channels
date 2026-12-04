@@ -29,6 +29,7 @@ import * as P from './prompts.mjs';
 import { counted, gitChanges } from './changes.mjs';
 import { askDetail, formContent, formFields, PLAN_MODES, ruleWords, sessionRules } from './asks.mjs';
 import { changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
+import { createLimitWaits, resetOf, WAIT } from './limit-wait.mjs';
 import { commandList, modelList, refusal, serverList, slashOf, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
 import { createCatalog } from './catalog.mjs';
@@ -1112,6 +1113,17 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const threads = createThreads({ makeReader: () => threadReader() });
 
   const uploads = dir ? join(dir, 'uploads') : null;
+  // "Continue when the limit resets" (bin/limit-wait.mjs): kept here, so no page has to stay open.
+  const waits = createLimitWaits({ file: dir ? join(dir, 'limit-waits.json') : null, send: (w) => goOn(w), changed: () => lookList({ all: true }), log: (m) => log(m) });
+  async function goOn({ channel, ref }) {
+    if (channel) {
+      const r = await byHost('chat-send', channel, { channel, text: WAIT.words }, null);
+      if (r.code !== 200) throw new Error(r.body.error ?? 'The chat didn’t take it.');
+      return;
+    }
+    const s = await sessionOf({ ref });
+    if (!s.task.dismissed) await giveTask(s.ref, s.hosted ? ['--as-typed'] : [])(WAIT.words);
+  }
   const artDir = dir ? join(dir, 'artifacts') : null;
   // A conversation's items with its artifacts as the store has them: whether there is a copy to draw, and its title.
   const keptAlready = (p) => { const m = artDir ? readMeta(artDir, p.id) : null; return Boolean(m) && (m.call === p.call || (Date.parse(p.at ?? '') || 0) <= (Date.parse(m.at ?? '') || 0)); };
@@ -1288,7 +1300,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     }
     if (hostedIds.size) await hostNow();
     const stuck = stuckNow(data, held);
-    if (!held.length && !features && !far?.reads && !Object.keys(stuck).length && !hostedIds.size) return text;
+    if (waits.size) data.limit_waits = waits.view();
+    if (!held.length && !features && !far?.reads && !Object.keys(stuck).length && !hostedIds.size && !waits.size) return text;
     if (Object.keys(stuck).length) data.stuck = stuck;
     if (held.length) {
       const chats = new Set((data.channels ?? []).map((c) => c.chat?.session_id).filter(Boolean));
@@ -1828,6 +1841,22 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     // Before anything else is done with it: words that would swap or end the session are answered, never typed.
     const never = path === 'chat-send' || path === 'task-send' ? refusal(data.text) : path === 'task-start' ? refusal(data.brief) : null;
     if (never) return send(res, 422, { error: never });
+    if (path === 'limit-wait') {
+      // Carry on when the usage limit is over, or take that back.
+      const ref = data.ref ? need(data.ref, REF, 'a task') : null;
+      const channel = ref ? null : need(data.channel, NAME, 'a channel');
+      const key = ref ? `task:${ref}` : `chat:${channel}`;
+      if (data.on === false) { waits.cancel(key); return send(res, 200, { ok: true }); }
+      const s = await sessionOf(ref ? { ref } : { channel });
+      await hostNow();
+      const at = resetOf({ limit: hosted.get(s.task ? s.task.session_id : s.channel.chat?.session_id)?.limit, limits: (await usageNow(true)).limits });
+      if (!at) return send(res, 422, { error: 'Claude Code didn’t say when this limit resets. /usage shows the limits.' });
+      waits.add(key, { channel, ref, at });
+      return send(res, 200, { ok: true, at });
+    }
+    // The person wrote first: nothing is sent for them later.
+    if (path === 'chat-send' && typeof data.channel === 'string') waits.cancel(`chat:${data.channel}`);
+    if (path === 'task-send' && typeof data.ref === 'string') waits.cancel(`task:${data.ref}`);
     if (Array.isArray(data.files) && data.files.length) {
       if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
       // A task on another machine reads the file there: it is put on that machine first, under the same name.
@@ -2059,6 +2088,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
 
   const codeTimer = running && code ? setInterval(lookCode, WEB.codeMs) : null;
   codeTimer?.unref();
+  const waitTimer = setInterval(() => { if (waits.size) waits.tick(); }, WAIT.everyMs);
+  waitTimer.unref?.();
   const app = createServer(async (req, res) => {
     if (!req.url.startsWith('/api/events')) { active += 1; res.once('close', () => { active -= 1; if (moved && !active) setImmediate(lookCode); }); }
     try {
@@ -2078,7 +2109,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     }
   });
   app.on('listening', () => { if (warm) { timers(); warmUp(); } });
-  app.once('close', () => { closed = true; shells.close(); stopWatch?.(); clearTimeout(listSoon); clearInterval(codeTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); });
+  app.once('close', () => { closed = true; shells.close(); stopWatch?.(); clearTimeout(listSoon); clearInterval(codeTimer); clearInterval(waitTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); });
   app.lookCode = lookCode; // one look, as the timer takes (tests)
   return app;
 }

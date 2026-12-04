@@ -104,7 +104,7 @@ before the terminal parts were removed.
 | Model change, usage credits, stale-resume and autocompact questions | partly | partly | Same as the first row: said, not answerable. Not tried. |
 | **Errors and session trouble** | | | |
 | API error ending a turn (overloaded, rate or usage limit, sign-in expired) | works | works | An error block with what to do and your message put back. Overloaded tried against a mock API; the others share the record. |
-| Waiting for a usage limit to reset | missing | missing | The error says when; no wait-and-continue. |
+| Waiting for a usage limit to reset | works | works | "Continue when the limit resets" on the error; the server sends "Continue where you left off." then, with no page open, unless you write first (tried in a chat with a made-up limit; not with a real one, nor in a task). |
 | Signing in again | missing | missing | /login is a terminal step; the page says so. |
 | Context full, attachment too large, model unavailable, safety refusal | partly | partly | Shown if written as an error or a reply; not tried. |
 | Session ended or crashed | works | works | A chat or task comes back by itself, also after a restart of the computer, and finishes the turn it was in. |
@@ -139,21 +139,21 @@ before the terminal parts were removed.
 | `/design-revoke` | partly | partly | In the menu and typed into the chat; its output was not tried. Same. |
 | **Slash commands: terminal only** | | | |
 | `/model, /effort, /config, /goal typed bare` | partly | partly | /model and /effort (and /mode) open their menus by the box; /config and /goal say what to type after them. |
-| `/help` | missing | missing | Typed, it says it only works in a terminal. |
+| `/help` | works | works | A view of what the message box takes and this session’s skills and commands, each a click from the box (tried in a chat). |
 | `/status` | works | works | A view: version, model, folder, permission mode, account, session. |
-| `/cost, /stats` | missing | missing | Says to use the /usage view. |
+| `/cost, /stats` | partly | partly | Open the /usage view: the plan’s limits; no cost or token breakdown of the session (tried in a chat). |
 | `/permissions, /allowed-tools` | works | works | A view of the rules by the settings file they are in; add and remove them. A running session follows a new rule (tried in a chat). On this computer’s own store only. |
 | `/memory` | works | works | Reads and edits the CLAUDE.md files and what is remembered for the folder. On this computer’s own store only. |
 | `/hooks` | partly | partly | Lists the settings files’ hooks, read only. A plugin’s own hooks aren’t listed. |
-| `/skills` | missing | missing | Typed, it says it only works in a terminal. |
+| `/skills` | partly | partly | Lists your own and your plugins’ skills, each a click from the box; no turning on or off (tried in a chat). |
 | `/plugin` | partly | partly | Installed plugins, on or off, for sessions that start afterwards. No installing or marketplaces. |
 | `/diff` | works | works | Opens the Changes view (not tried). |
-| `/export` | missing | missing | Typed, it says it only works in a terminal. |
-| `/copy` | missing | missing | Copy buttons do it. |
-| `/rename` | missing | missing | Tasks have Rename in their menu. |
+| `/export` | works | works | Saves the whole conversation as a Markdown file (tried in a chat). |
+| `/copy` | works | works | Copies the latest reply, /copy 2 the one before (tried in a chat). |
+| `/rename` | works | works | Renames the channel or the task: with a name at once, bare in its dialog (the chat’s dialog tried; not in a task). |
 | `/add-dir` | partly | partly | Adds the folder to the settings, in the permissions view. Whether a running session takes it at once was not tried. |
 | `/plan` | works | works | Switches to plan mode, then sends any words after it (not tried live). |
-| `/tasks, /bashes` | missing | missing | The strip and the tasks panel cover part of it. |
+| `/tasks, /bashes` | partly | partly | A view of the conversation’s background work, running and ended, with Stop on the running ones; no output there (tried empty in a chat). |
 | `/workflows` | missing | missing | Typed, it says it only works in a terminal. |
 | `/btw` | missing | missing | No side question. |
 | `/agents` | missing | missing | Claude Code says it was removed. |
@@ -240,3 +240,8 @@ they run is pull request 140, so it has no row.
 | 39 | Looking at an attachment | A picture or text file opens before and after sending. | Pictures, text, markdown, tables and PDFs open, before and after sending. | closed |
 | 40 | Reading and taking a file of the session | Markdown drawn, tables as tables. | The file view draws markdown and CSV (Source shows the text), downloads any file and opens a PDF. Not tried on a PDF in a browser. | closed |
 | 41 | Marking up a picture before sending | Annotate image. | Missing. | open |
+| 37 | A turn that ended on an error | Retry. | "Try again" sends the message again (not for sign-in, billing or limit errors, or a message with files); "Put my message back" stays. | closed |
+| 38 | The network gone and back, or the computer asleep | Says the connection was lost; tries again on request. | Says so, and opens its stream again by itself when the network is back or after a long sleep. Not tried on another device. | closed |
+| 39 | A reload | The message being written is kept. | Drafts are kept, and the chat and a task open where they were being read (the task not tried). | closed |
+| 40 | A conversation still loading | A loading state. | "Opening the conversation…" instead of the empty channel’s greeting. Not tried in a browser. | closed |
+| 41 | Told while away that a turn failed, and how much waits | Push notifications for finished responses and questions. | The notification says "stopped on an error"; the installed app’s icon carries the count of what needs you. Not tried. Only while a page is open (row 34). | partly |

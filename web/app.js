@@ -12,6 +12,7 @@
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { byFile, countHtml, diffHtml, hunksOf } from './diff.js';
+import { commandsDialog, exportName, jobsDialog, pageCommand, replyAt, transcriptMarkdown } from './commands.js';
 import * as C from './controls.js';
 import { createFiles, dialogHtml, rawSrc } from './files.js';
 import { createFind } from './find.js';
@@ -29,6 +30,7 @@ const S = {
   threads: new Map(), // session id → { epoch, v, items, more, working, model, … }: a run of it, to its end
   hash: '', // the list's mark, as the server gave it
   anchor: null, // { sid, id, off }: the message a reload should come back to, and where it sat
+  tanchor: null, // the same, for the task beside the chat
   reads: new Map(), // task ref → { key, summary } (`channels read`, for a held prompt's options)
   route: { channel: null, pane: null, task: null, m: null, art: null, pages: false, inn: null },
   pg: { list: [], loaded: false, off: null, q: '', sel: null, keys: false, seen: null, cards: new Map() }, // Pages: every channel's, what is typed to find one, the one the arrows are on
@@ -72,6 +74,7 @@ const S = {
   layer: null, // the switcher or the keys sheet: { kind, q, i }
   jump: {}, // a conversation's scroller → { key, read }: how much of it was read at its end
   offline: false, // the server stopped answering
+  noNet: false, // …because this device has no network
   routedKey: null, // the channel and task the page last set itself up for
   feedKey: null, // the chat and message the feed was last scrolled for
   mDone: null, // the linked message already scrolled to
@@ -288,10 +291,8 @@ function wantOlder() {
 }
 // Where the chat is being read, kept for a reload to come back to: the first message in view, and how far down
 // the screen it sits. Nothing is kept while the chat is read at its end.
-function keepPlace() {
-  const sid = current()?.chat?.session_id;
-  const feed = $('#feed');
-  if (!sid || S.anchor) return;
+function keepPlace(sid = current()?.chat?.session_id, feed = $('#feed')) {
+  if (!sid || (feed.id === 'feed' ? S.anchor : S.tanchor)) return;
   try {
     if (nearBottom(feed)) { sessionStorage.removeItem(`at:${sid}`); return; }
     const top = feed.getBoundingClientRect().top;
@@ -737,6 +738,19 @@ const ERROR_HINTS = {
   rate_limit: 'Type /usage to see the limits and when they reset.',
 };
 
+// What can be done about the error a conversation ends on.
+function errorActionsHtml(it, last, box, wait) {
+  const btn = (act, label, extra = '') => `<button type="button" class="btn" data-act="${act}" data-box="${box}" ${extra}>${label}</button>`;
+  const out = [];
+  if (it.kind === 'rate_limit') {
+    if (wait?.error) out.push(`<span class="mut">It couldn’t carry on by itself: ${esc(wait.error)}</span>`);
+    if (wait && !wait.error) out.push(`<span class="mut" role="status">Will continue by itself ${esc(C.when(new Date(wait.at).toISOString()))}.</span>`, btn('limit-wait', 'Don’t continue', 'data-on="0"'));
+    else out.push(btn('limit-wait', 'Continue when the limit resets', 'data-on="1"'));
+  } else if (last?.text && !last.files?.length && !['authentication_failed', 'oauth_org_not_allowed', 'billing_error'].includes(it.kind)) out.push(btn('send-again', 'Try again', `data-text="${esc(last.text)}"`));
+  if (last?.text) out.push(btn('retry', 'Put my message back', `data-text="${esc(last.text)}"`));
+  return out.length ? `<div class="err-acts">${out.join('')}</div>` : '';
+}
+
 // A plan the session asks to start on, as the form above the message box: the plan whole, then yes or no.
 const planDock = (plan, who, yes, no) => `<div class="dock" role="group" aria-label="${who} asks to start on a plan"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('file', 16)}</span><span>${who} has a plan. Start on it?</span></div><div class="plan-bd dock-plan">${bubbles(plan, (s) => s).map((b) => b.html).join('')}</div><div class="btns"><button class="btn pri" data-go ${yes}>Start on the plan</button><button class="btn" ${no}>Keep planning</button><span class="help" style="flex:1;text-align:right">Or say what to change below.</span></div></div>`;
 
@@ -817,7 +831,9 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'error') {
       const last = items.slice(0, idx).findLast((i) => i.t === 'me' || i.t === 'relay');
       const hint = ERROR_HINTS[it.kind] ?? '';
-      out.push(`<div class="err" ${mark} role="alert"><b>${ic('shield', 14)}It stopped on an error</b><span>${esc(it.text)}</span>${hint ? `<span class="mut">${esc(hint)}</span>` : ''}${last?.text && idx === items.length - 1 ? `<button class="btn" data-act="retry" data-box="${task ? 'tsay' : 'say'}" data-text="${esc(last.text)}">Put my message back</button>` : ''}</div>`);
+      const key = task ? `task:${refOf(task)}` : chat ? `chat:${chat.name}` : null;
+      const open = idx === items.length - 1 && !pending.length && !th.working;
+      out.push(`<div class="err" ${mark} role="alert"><b>${ic('shield', 14)}It stopped on an error</b><span>${esc(it.text)}</span>${hint ? `<span class="mut">${esc(hint)}</span>` : ''}${open ? errorActionsHtml(it, last, task ? 'tsay' : 'say', key ? S.data?.limit_waits?.[key] : null) : ''}</div>`);
     } else if (it.t === 'plan') {
       const waiting = it.state === 'asked' && (chat ? chatPrompt(chat)?.plan : task && (taskAsk(task)?.plan || S.reads.get(refOf(task))?.summary?.prompt?.plan));
       if (waiting && idx === items.length - 1) return; // it is in the form above the message box
@@ -937,6 +953,8 @@ function chatParts() {
   const pending = S.pending.get(c.id) ?? [];
   if (!th?.items?.length && !pending.length) {
     if (shellsOf(`chat:${c.name}`, th).length) return [];
+    // A conversation not read yet isn't an empty channel.
+    if (c.chat?.session_id && !th) return ['<div class="hero"><p role="status">Opening the conversation…</p></div>'];
     return [`<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.archived_at ? 'This channel is archived. Restore it to carry on here.' : c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p></div>`];
   }
   return feedHtml(th, { chat: c, pending });
@@ -1085,6 +1103,7 @@ function overlayHtml() {
   if (o?.kind === 'files') return dialogHtml();
   if (o?.kind === 'preview') return previewHtml(o);
   if (o?.kind === 'outputs') return outputsHtml(o.session, S.threads.get(o.session)?.made);
+  if (o?.kind === 'page-command') return pageCommandHtml(o);
   if (o?.kind === 'mcp' || o?.kind === 'usage') return formsHtml(o);
   if (o?.kind === 'claude') return claudeHtml(o);
   if (o?.kind === 'diff') return diffViewHtml(o);
@@ -1163,7 +1182,7 @@ function render() {
   const held = new Map([...document.querySelectorAll('pre[data-keep]')].map((el) => [el.dataset.keep, el.scrollHeight - el.scrollTop - el.clientHeight < 24 ? null : el.scrollTop]));
   put('side', sideHtml());
   put('hd', headHtml());
-  put('conn', S.offline ? `<div class="conn" role="status">${st.w}<span>Channels on ${esc(where())} isn’t answering. Trying again…</span><span class="sp"></span>${HERE ? '<span class="q">If it was stopped, start it with <code class="c">channels web</code>.</span>' : ''}</div>` : '');
+  put('conn', S.offline ? `<div class="conn" role="status">${st.w}<span>${S.noNet ? 'This device is offline. It reconnects when the network is back.' : `Channels on ${esc(where())} isn’t answering. Trying again…`}</span><span class="sp"></span>${HERE ? '<span class="q">If it was stopped, start it with <code class="c">channels web</code>.</span>' : ''}</div>` : '');
   patch($('#col'), chatParts());
   const c = current();
   shellCards($('#shells'), c ? `chat:${c.name}` : null, c?.chat?.session_id);
@@ -1219,6 +1238,12 @@ function render() {
     put('pan-dock', inTask && t ? `${hostedHere(t) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
+    // After a reload, a task that was being read further back opens where it was.
+    if (inTask && S.tanchor && t?.session_id === S.tanchor.sid && S.threads.has(S.tanchor.sid)) {
+      const el = tfeed.querySelector(`[data-mid="${CSS.escape(S.tanchor.id)}"]`);
+      if (el) tfeed.scrollTop += el.getBoundingClientRect().top - tfeed.getBoundingClientRect().top - S.tanchor.off;
+      S.tanchor = null;
+    }
     S.panKey = S.route.task;
     $('#pan-cmp').hidden = !t || !readable(t);
     if (t) drawControls('tsay');
@@ -1254,6 +1279,7 @@ function render() {
   drawJump('tfeed', 'tcol', S.route.task ?? null);
   if (S.layer?.kind === 'switch') drawLayer();
   const total = allChannels().filter((x) => !x.archived_at).reduce((n, x) => n + needCount(x), 0);
+  badge(total);
   document.title = `${total ? `(${total}) ` : ''}${P ? 'Pages' : c ? (c.everything ? 'Everything' : `#${c.name}`) : 'Channels'}`;
 }
 
@@ -1306,6 +1332,13 @@ function grow(ta) {
 }
 
 // ---------- told outside the page ----------
+// The installed app's icon carries the count too.
+let badged = 0;
+function badge(n) {
+  if (n === badged) return;
+  badged = n;
+  try { (n ? navigator.setAppBadge?.(n) : navigator.clearAppBadge?.())?.catch?.(() => {}); } catch { /* none here */ }
+}
 // While the page isn't being looked at, what newly needs the person, or has new replies, is a notification of the
 // system's: pressing it brings the page to it. Leave to send them is asked once, at the first message sent.
 let waited = null;
@@ -1327,7 +1360,7 @@ function tellDone(was, thread) {
   if (!was || thread.working) return;
   const c = openChannels().find((x) => x.chat?.session_id === thread.session) ?? (everything()?.chat?.session_id === thread.session ? everything() : null);
   const said = thread.items?.at(-1);
-  if (c) notify(`done:${thread.session}`, { title: `#${c.name} replied`, body: `${said?.text ?? ''}`.replace(/\s+/g, ' ').slice(0, 160), to: { channel: c.name } });
+  if (c) notify(`done:${thread.session}`, { title: `#${c.name} ${said?.t === 'error' ? 'stopped on an error' : 'replied'}`, body: `${said?.text ?? ''}`.replace(/\s+/g, ' ').slice(0, 160), to: { channel: c.name } });
 }
 const askToTell = () => { try { if (globalThis.Notification?.permission === 'default') Notification.requestPermission()?.catch?.(() => {}); } catch { /* none here */ } };
 
@@ -1470,6 +1503,9 @@ function submit(box) {
     if (ctl.menu) openCtl(box, ctl.menu); else planFirst(box, ctl.rest);
     return;
   }
+  // Commands the page answers itself (web/commands.js): copy, export, help, skills, rename, background work, cost.
+  const paged = !files.length && !r && !answering ? pageCommand(words, (name) => Boolean(findCmd(box, name)?.own)) : null;
+  if (paged) { S.slash = null; ta.value = ''; grow(ta); saveDraft(box); drawSlash(box); pageDo(box, paged); return; }
   // The screens only a terminal drew have views here, whether or not the command list has arrived yet.
   const screen = !files.length && !r && !answering ? screenOf(words) : null;
   if (screen && openForm(box, screen.form, screen.arg)) { S.slash = null; ta.value = ''; grow(ta); saveDraft(box); drawSlash(box); return; }
@@ -2013,6 +2049,7 @@ function pickSlash(box, c) {
 function openForm(box, form, arg = '') {
   const q = box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`;
   if (VIEWS.some(([v]) => v === form)) { openClaude(box === 'say' ? { channel: current()?.name } : { ref: S.route.task }, form, arg); return true; }
+  if (['copy', 'export', 'help', 'skills', 'rename', 'tasks'].includes(form)) { pageDo(box, { what: form, args: arg }); return true; }
   if (form === 'diff') { openDiff(box === 'say' ? current()?.chat?.session_id ?? null : taskByRef(S.route.task)?.session_id ?? null); return true; }
   if (form === 'model') { if (!canPick(box) && !canControl(box)) return false; openCtl(box, 'model'); return true; }
   if (form === 'mcp') {
@@ -2029,6 +2066,64 @@ function openForm(box, form, arg = '') {
   }
   return false;
 }
+// ---------- commands the page answers itself ----------
+// A line by the message box that something happened, gone in a moment.
+function boxTip(box, text) {
+  const at = $(`#${box}`).getBoundingClientRect();
+  S.pt = { x: at.left + at.width / 2, y: at.top };
+  tip(text);
+}
+async function pageDo(box, { what, args }) {
+  const inTask = box === 'tsay';
+  const c = current();
+  const t = inTask ? taskByRef(S.route.task) : null;
+  const sid = inTask ? t?.session_id : c?.chat?.session_id;
+  const title = inTask ? t?.name || 'Task' : c?.everything ? 'Everything' : `#${c?.name}`;
+  if (what === 'usage') { openForm(box, 'usage'); return; }
+  if (what === 'copy') {
+    const text = replyAt(S.threads.get(sid)?.items, args ? Number(args) : 1);
+    if (text == null) trouble(args ? `There is no reply number ${args}, counting back from the latest.` : 'There is no reply to copy yet.');
+    else { await copy(text); boxTip(box, 'Reply copied'); }
+    return;
+  }
+  if (what === 'export') {
+    if (!sid || !S.threads.get(sid)?.items?.length) { trouble('There is nothing to export yet.'); return; }
+    if (!(await loadAll(sid))) { trouble('The whole conversation couldn’t be read, so nothing was saved.'); return; }
+    const url = URL.createObjectURL(new Blob([transcriptMarkdown(S.threads.get(sid).items, title)], { type: 'text/markdown' }));
+    Object.assign(document.createElement('a'), { href: url, download: exportName(title) }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    boxTip(box, `Saved ${exportName(title)}`);
+    return;
+  }
+  if (what === 'rename') {
+    if (inTask) {
+      if (args) await post('task-rename', { ref: S.route.task, name: args });
+      else ACTS['task-rename']({ dataset: { ref: S.route.task } });
+      return;
+    }
+    if (!c || c.everything) { trouble('Everything can’t be renamed.'); return; }
+    if (!args) { const opening = ACTS['edit-channel'](); $('#ec-name')?.select(); await opening; return; }
+    const name = args.toLowerCase();
+    if (await post('channel-rename', { channel: c.name, name })) {
+      S.data = await fetch('/api/state').then((x) => x.json()).catch(() => S.data);
+      go({ channel: name }, { replace: true });
+    }
+    return;
+  }
+  loadCommands(box);
+  S.overlay = { kind: 'page-command', what, box, sid };
+  render();
+}
+function pageCommandHtml(o) {
+  if (o.what === 'tasks') {
+    const th = o.sid ? S.threads.get(o.sid) : null;
+    const h = S.data?.hosted?.[o.sid];
+    return jobsDialog({ sid: o.sid, jobs: th?.jobs ?? [], running: new Set(th ? runningOf(o.sid, th).map((j) => j.id) : []), stoppable: Boolean(h && !h.down), age });
+  }
+  const d = S.cmds.get(keyOf(o.box));
+  return commandsDialog({ box: o.box, only: o.what, commands: d?.commands ?? [], loading: !d || d.loading, keys: KEYS.filter(([what]) => /Send|new line|commands|shell|Talk|last message|Stop/.test(what)) });
+}
+
 // ---------- the controls by a message box: mode, model and effort, context, usage limits (web/controls.js) ----------
 const boxThread = (box) => { const sid = box === 'say' ? current()?.chat?.session_id : taskByRef(S.route.task)?.session_id; return sid ? S.threads.get(sid) ?? null : null; };
 const boxBusy = (box) => (box === 'say' ? Boolean(boxThread(box)?.working) : taskByRef(S.route.task)?.standing === 'working');
@@ -2275,7 +2370,7 @@ function drawJump(feedId, colId, key) {
 
 // ---------- what only the terminal drew: /status, /permissions, /memory, /hooks, /plugin, /add-dir ----------
 const VIEWS = [['status', 'Status'], ['permissions', 'Permissions'], ['memory', 'Memory'], ['hooks', 'Hooks'], ['plugins', 'Plugins']];
-const SCREENS = { diff: 'diff', status: 'status', permissions: 'permissions', 'allowed-tools': 'permissions', memory: 'memory', hooks: 'hooks', plugin: 'plugins', 'add-dir': 'permissions' };
+const SCREENS = { usage: 'usage', diff: 'diff', status: 'status', permissions: 'permissions', 'allowed-tools': 'permissions', memory: 'memory', hooks: 'hooks', plugin: 'plugins', 'add-dir': 'permissions' };
 function screenOf(words) {
   const m = /^\/([a-z-]+)(?:\s+(.*))?$/.exec(words);
   const form = m && Object.hasOwn(SCREENS, m[1]) ? SCREENS[m[1]] : null;
@@ -2496,12 +2591,15 @@ const ACTS = {
   'shell-retry': (el) => post('shell-retry', { id: el.dataset.id }),
   'shell-dismiss': (el) => post('shell-dismiss', { id: el.dataset.id }),
   'shell-key': (el) => post('shell-input', { id: el.dataset.id, key: el.dataset.key }),
+  'cmds-pick': (el) => { const { box, name } = el.dataset; S.overlay = null; render(); editAgain(box, `/${name} `); },
   'code-copy': (el) => copy(el.closest('.code').querySelector('pre').textContent),
   'pre-copy': (el) => copy(el.parentElement.querySelector('pre').textContent),
   files: (el) => openFiles(el.dataset.in === 'task'),
   'open-file': (el) => openFiles(Boolean(el.closest('#pan')), el.dataset.path, Number(el.dataset.line) || null),
   // A message that ended on an error goes back in its box, to be sent again.
   retry: (el) => editAgain(el.dataset.box, quoted(el.dataset.text).text),
+  'send-again': (el) => { el.disabled = true; if (el.dataset.box === 'say') say(el.dataset.text); else tell(S.route.task, el.dataset.text); },
+  'limit-wait': async (el) => { el.disabled = true; if (!(await post('limit-wait', { ...boxTarget(el.dataset.box), on: el.dataset.on === '1' }))) el.disabled = false; },
   'layer-close': (el, e) => { if (el.dataset.force != null || e.target === el) closeLayer(); },
   'layer-pick': (el) => pickPlace(Number(el.dataset.i)),
   switcher: () => openLayer('switch'),
@@ -2663,7 +2761,11 @@ function start() {
     wantOlder();
     placing ??= setTimeout(() => { placing = null; keepPlace(); }, 150);
   }, { passive: true });
-  $('#tfeed').addEventListener('scroll', wantOlder, { passive: true });
+  let tplacing = null;
+  $('#tfeed').addEventListener('scroll', () => {
+    wantOlder();
+    tplacing ??= setTimeout(() => { tplacing = null; keepPlace(S.route.task ? taskByRef(S.route.task)?.session_id : null, $('#tfeed')); }, 150);
+  }, { passive: true });
   app.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target.dataset.form;
@@ -2964,6 +3066,17 @@ function start() {
   addEventListener('keydown', () => { S.typedAt = Date.now(); }, true);
   addEventListener('input', () => { S.typedAt = Date.now(); }, true);
   document.addEventListener('visibilitychange', freshen);
+  // A network that went and came back (or a computer that slept) can leave the stream dead without saying so: it is
+  // opened again at once. Only a page served from another computer needs the network at all.
+  const again = () => { S.source?.close(); S.source = null; S.sourceKey = ''; connect(); };
+  addEventListener('online', () => { S.noNet = false; again(); render(); });
+  addEventListener('offline', () => { if (!HERE) { S.noNet = true; S.offline = true; render(); } });
+  let hiddenAt = null;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (hiddenAt && Date.now() - hiddenAt > 5 * 60_000) again();
+    hiddenAt = null;
+  });
   S.route = readRoute();
   // The page came with the list and the conversations its address shows: they are drawn before anything is asked.
   let came = null;
@@ -2987,6 +3100,8 @@ function start() {
       }
     }
   }
+  const tsid = S.route.task ? taskByRef(S.route.task)?.session_id : null;
+  try { const at = tsid ? JSON.parse(sessionStorage.getItem(`at:${tsid}`) ?? 'null') : null; if (at?.id) S.tanchor = { sid: tsid, id: at.id, off: Number(at.off) || 0 }; } catch { /* it opens at its end */ }
   connect();
   routed();
   loadUsage();

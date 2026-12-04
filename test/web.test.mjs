@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { ACTIONS, allowed, attachments, chatAnswer, createApp, jobsLive, parseThread, pictureOf, runOf, settleJobs, shellRun, shellWords, stuckOf, uploadName, withFiles, promptView, relayOf, stepDetail, stepOf, stepsLine } from '../bin/web.mjs';
 import { chatSettings } from '../bin/channels.mjs';
+import { commandsDialog, exportName, jobsDialog, pageCommand, replyAt, transcriptMarkdown } from '../web/commands.js';
+import { createLimitWaits, resetOf, WAIT } from '../bin/limit-wait.mjs';
 import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, waitsOf } from '../web/text.js';
 import { joinWords, listen, listMics, micName, openMic, takesTrack, unheard } from '../web/voice.js';
 import { decisionFor, hold } from '../bin/prompts.mjs';
@@ -798,3 +800,67 @@ test('a routine\'s run is one line of the conversation, with its prompt, not a m
   assert.equal(th.working, true);
 });
 
+
+test('commands the page answers itself: which words, what is copied, what is saved', () => {
+  assert.deepEqual(pageCommand('/copy 2'), { what: 'copy', name: 'copy', args: '2' });
+  assert.equal(pageCommand('/stats').what, 'usage');
+  assert.equal(pageCommand('/bashes').what, 'tasks');
+  assert.equal(pageCommand('/export', (n) => n === 'export'), null); // the person's own keeps its name
+  assert.equal(pageCommand('/compact'), null);
+  assert.equal(pageCommand('/copy this\nand that'), null);
+  const items = [{ t: 'me', text: 'Add pickup.' }, { t: 'ai', text: 'First.' }, { t: 'steps', line: 'Ran a command', steps: [{}] }, { t: 'ai', text: 'Done.' }, { t: 'error', text: 'Overloaded' }];
+  assert.equal(replyAt(items), 'Done.');
+  assert.equal(replyAt(items, 2), 'First.');
+  assert.equal(replyAt(items, 3), null);
+  assert.equal(replyAt(items, 0), null);
+  assert.equal(replyAt(items, Number('x')), null);
+  assert.equal(transcriptMarkdown(items, '#shop'), '# #shop\n\n## You\n\nAdd pickup.\n\n## Claude\n\nFirst.\n\n> Ran a command\n\nDone.\n\n> It stopped on an error: Overloaded\n');
+  assert.equal(exportName('#My shop!'), 'my-shop.md');
+  assert.equal(exportName('#'), 'conversation.md');
+});
+
+test('the help, skills and background work views', () => {
+  const commands = [{ name: 'ship', about: 'Ship <it>', own: true, from: 'user' }, { name: 'compact', about: 'Shorter', own: false }];
+  const help = commandsDialog({ box: 'say', commands, keys: [['Send', 'Enter']] });
+  assert.match(help, /data-name="compact"/);
+  assert.match(help, /Ship &lt;it&gt;/);
+  assert.doesNotMatch(commandsDialog({ box: 'say', only: 'skills', commands }), /data-name="compact"/);
+  assert.match(commandsDialog({ box: 'say', only: 'skills', commands: [] }), /No skills/);
+  const jobs = [{ id: 'a', kind: 'command', name: 'tests', state: 'done' }, { id: 'b', kind: 'agent', name: 'look', state: 'running' }];
+  const html = jobsDialog({ sid: 's', jobs, running: new Set(['b']), stoppable: true });
+  assert.ok(html.indexOf('look') < html.indexOf('tests'));
+  assert.match(html, /data-job="b"/);
+  assert.doesNotMatch(html, /data-job="a"/);
+  assert.match(jobsDialog({ sid: 's' }), /No background work/);
+});
+
+test('when a usage limit is over, and carrying on then', async () => {
+  const now = 1_000_000_000_000;
+  assert.equal(resetOf({ limit: { resetsAt: now / 1000 + 60 }, now }), now + 60_000);
+  assert.equal(resetOf({ limits: [{ percent: 100, resets: new Date(now + 5000).toISOString() }, { percent: 40, resets: new Date(now + 9000).toISOString() }], now }), now + 5000);
+  assert.equal(resetOf({ limit: { resetsAt: now / 1000 - 60 }, now }), null);
+  assert.equal(resetOf({ now }), null);
+
+  const dir = mkdtempSync(join(tmpdir(), 'waits-'));
+  const file = join(dir, 'limit-waits.json');
+  let clock = now;
+  const sent = [];
+  let fail = null;
+  const make = () => createLimitWaits({ file, now: () => clock, send: async (w) => { if (fail) throw new Error(fail); sent.push(w.key); } });
+  make().add('chat:shop', { channel: 'shop', at: now + 1000 });
+  const waits = make(); // kept through a restart
+  assert.deepEqual(waits.view(), { 'chat:shop': { at: now + 1000 } });
+  await waits.tick();
+  assert.deepEqual(sent, []);
+  clock = now + 1000 + WAIT.after;
+  await waits.tick();
+  assert.deepEqual(sent, ['chat:shop']);
+  assert.equal(waits.size, 0);
+  waits.add('task:a/b', { ref: 'a/b', at: clock });
+  fail = 'no host';
+  for (let i = 0; i < WAIT.tries + 1; i++) { clock += WAIT.again + WAIT.after; await waits.tick(); }
+  assert.equal(waits.view()['task:a/b'].error, 'no host');
+  waits.cancel('task:a/b');
+  assert.equal(make().size, 0);
+  rmSync(dir, { recursive: true, force: true });
+});
