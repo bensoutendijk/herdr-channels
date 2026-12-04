@@ -1061,6 +1061,9 @@ closing or updating the web app doesn't stop a turn.
 - **Nothing is lost.** A message is written down before it is handed over. If the host is killed or the
   Mac restarts, each chat and task is brought back, checks what was already done and finishes its turn. An
   update waits until no turn is running.
+- **A session that won't start** is tried a few times, then left: the task or chat says why, your
+  message is kept for the next one you send, and a task's channel chat is told once. Resolving a task
+  ends its retries. A task that moved into a worktree is resumed from the checkout it started in.
 - **A newer Claude Code.** After Claude Code updates, each chat and task takes its next message on the new
   version, in the same conversation.
 - **Not there.** These sessions don't show at claude.ai/code or in the Claude apps. Codex chats and

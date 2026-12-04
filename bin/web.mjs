@@ -811,7 +811,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     } catch { hosted.clear(); hostUp = false; }
   }
   // A turn under way, or about to be: the transcript of a session run this way doesn't record where a turn ends.
-  const workingOf = (h) => Boolean(h) && (h.state !== 'idle' || (!h.failed && !h.blocked && !h.draining && (h.queue ?? []).some((i) => i.from === 'person')));
+  const workingOf = (h) => Boolean(h) && (h.state !== 'idle' || (!h.failed && !h.stalled && !h.off && !h.blocked && !h.draining && (h.queue ?? []).some((i) => i.from === 'person')));
   const hostedView = (h) => (!h ? { down: true } : {
     state: h.state, working: workingOf(h), live: h.live, waiting: h.waiting, failed: h.failed, blocked: h.blocked, error: h.error, draining: h.draining,
     notice: h.notice && (h.notice.kind !== 'retry' || h.notice.until > Date.now()) ? h.notice.text : null,
