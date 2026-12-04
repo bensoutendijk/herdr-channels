@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [3.2.0](https://github.com/bensoutendijk/herdr-channels/compare/v3.1.2...v3.2.0) (2026-12-04)
+
+### Features
+
+* Choose which microphone voice input uses in the web app, and a silent one is named ([#139](https://github.com/bensoutendijk/herdr-channels/issues/139)) ([a06cc32](https://github.com/bensoutendijk/herdr-channels/commit/a06cc320280beb9e36f086f2864cc29fa1efc18a)), closes [#137](https://github.com/bensoutendijk/herdr-channels/issues/137)
+
 ## [3.1.2](https://github.com/bensoutendijk/herdr-channels/compare/v3.1.1...v3.1.2) (2026-12-04)
 
 ### Bug Fixes
