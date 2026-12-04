@@ -505,7 +505,7 @@ test('start runs `claude --bg` in the projects folder or a project, without the 
   assert.match(run(['start', 'design', '--repo', 'nope', 'x']).stderr, /--repo is a folder in .*: app, site/);
   assert.match(run(['start', 'design', '--repo', '..', 'x']).stderr, /--repo is a folder/);
   assert.match(run(['start', 'ghost', 'x']).stderr, /No channel #ghost/);
-  assert.match(run(['start', 'design', '--machine', 'other', 'x']).stderr, /Unknown option --machine/);
+  assert.match(run(['start', 'design', '--machine', 'other', 'x']).stderr, /--machine is testmac/);
   assert.equal(lines('claude-calls.jsonl').length, 2, 'a refused start runs nothing');
 });
 

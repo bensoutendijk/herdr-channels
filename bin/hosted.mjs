@@ -161,14 +161,15 @@ function extraOf(args) {
 }
 
 export function taskSpec({ dir, deps, channel, task: t }) {
-  const launch = t.launch ?? {};
+  // A record another program's hosting made keeps its mode, model and folder under `host`.
+  const launch = t.launch ?? { ...(t.host?.mode ? { mode: t.host.mode } : {}), ...(t.host?.model ? { model: t.host.model } : {}) };
   const env = { ...(launch.env ?? {}) };
   delete env[claude.CODE_MODE_ENV];
   const file = t.session_id ? findTranscript(deps.home, t.session_id) : null;
   // Where it last worked, else the folder it started in. Not a worktree it moved into: it is resumed from the checkout
   // it started in, and goes back there itself (bin/host/host.mjs, checkoutOf).
   const last = claude.transcriptCwd(file);
-  const cwd = [last && checkoutOf(last) === last ? last : null, t.folder, deps.projects].find((d) => d && existsSync(d));
+  const cwd = [last && checkoutOf(last) === last ? last : null, t.host?.cwd, t.folder, deps.projects].find((d) => d && existsSync(d));
   return {
     cwd,
     claude: deps.claude,

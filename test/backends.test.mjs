@@ -21,8 +21,11 @@ export default function createBackend({ machine }) {
     id: 'fake',
     features: ['machines', 'refresh'],
     async machines() { return [{ name: machine, connected: true }, { name: 'far', connected: true }]; },
-    async read(a) { note('read', a); return { summary: { id: a.id, title: 'far task', state: 'done', doing: 'finished', folder: '/x' }, messages: [{ role: 'assistant', text: 'all done' }] }; },
-    async deliver(a) { note('deliver', a); return { delivered_as: 'resumed' }; },
+    async call(name, op, args) {
+      note(op, { name, args });
+      if (op === 'read') return { summary: { id: args.id, title: 'far task', state: 'done', doing: 'finished', folder: '/x' }, messages: [{ role: 'assistant', text: 'all done' }] };
+      return { delivered_as: 'resumed' };
+    },
   };
 }
 `;
@@ -74,14 +77,10 @@ test('an adapter adds its features, and read and send on its machines go through
   assert.equal(sent.status, 0, sent.stderr);
   assert.match(sent.stdout, new RegExp(`Sent to far/${ID}\\. Delivered on far \\(resumed\\)\\.`));
   assert.deepEqual(calls(), [
-    { m: 'read', a: { machine: 'far', id: ID, limit: 10 } },
-    { m: 'deliver', a: { machine: 'far', id: ID, text: 'carry on', by: 'user' } },
+    { m: 'read', a: { name: 'far', args: { id: ID, limit: 10 } } },
+    { m: 'send', a: { name: 'far', args: { id: ID, text: 'carry on', by: 'user', asTyped: false } } },
   ]);
 
-  // --wake-on is the core's listener's, which watches this machine only for now.
-  const wake = run(['send', `far/${ID}`, 'hi', '--wake-on', 'finish'], extra);
-  assert.equal(wake.status, 1);
-  assert.match(wake.stderr, /--wake-on is for a task on studio/);
   // A machine the adapter doesn't reach is still refused.
   assert.match(run(['read', `elsewhere/${ID}`], extra).stderr, /"elsewhere" isn't studio/);
 });
@@ -101,5 +100,5 @@ test('an adapter that isn\'t a backend is refused with what is wrong', async () 
   await assert.rejects(loadBackend({ env: { CHANNELS_ADAPTER: 'relative.mjs' }, machine: 'studio' }), /absolute path of an \.mjs module/);
   assert.throws(() => checkBackend({ id: 'x', features: [] }), (e) => e instanceof BackendError && /no machines\(\)/.test(e.message));
   assert.throws(() => checkBackend({ id: 'x', features: ['Bad Word'], machines() {} }), /features are lowercase words/);
-  assert.throws(() => checkBackend({ id: 'x', features: [], machines() {}, read: 'no' }), /read isn't a function/);
+  assert.throws(() => checkBackend({ id: 'x', features: [], machines() {}, call: 'no' }), /call isn't a function/);
 });

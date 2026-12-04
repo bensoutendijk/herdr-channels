@@ -1160,7 +1160,9 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
       }
     }
     // A store with a command of its own: what that command can do, and whether tasks on its other machines read here.
-    if (features) { data.web = { features, far: Boolean(far?.reads) }; index(data); }
+    if (features) data.web = { features, far: Boolean(far?.reads) };
+    else if (far?.reads) data.far = true;
+    if (far?.reads) index(data);
     return JSON.stringify(data);
   }
   const waitingSince = new Map();
@@ -1858,7 +1860,7 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     const channel = url.pathname === '/pages' ? null : url.pathname === '/everything' ? everything : name ? all.find((c) => c.name === name) : everything ?? all.find((c) => !c.archived_at);
     const ref = url.pathname === '/pages' ? null : url.searchParams.get('task');
     const task = ref ? all.flatMap((c) => c.tasks ?? []).find((t) => (t.id ?? `${t.machine}/${t.session_id}`) === ref) : null;
-    const local = (t) => t.machine === data.machine || Boolean(features && far?.reads && t.machine !== 'cloud');
+    const local = (t) => t.machine === data.machine || Boolean(far?.reads && t.machine !== 'cloud');
     const want = [[channel?.chat?.session_id, url.searchParams.get('m')], [task && local(task) ? task.session_id : null, null]].filter(([sid]) => sid && SESSION.test(sid));
     const got = await Promise.all(want.map(([sid, from]) => within(conv(sid).then((cv) => wire(cv, { from })), WEB.bootMs)));
     return `{"hash":${JSON.stringify(listHash)},"at":${listAt},"state":${text},"threads":${JSON.stringify(got.filter(Boolean))}}`;

@@ -413,7 +413,7 @@ export function installWeb({ label, script, wrapper, store, home, path, port = W
 export const hostLabel = (label) => `${label.replace(/\.tick$/, '')}.host`;
 
 export function hostPlistText({ label, node, main, store, wrapper, home, path, log }) {
-  const words = [node, main, '--dir', store, '--sidekick', wrapper].map((w) => `<string>${xml(w)}</string>`).join('');
+  const words = [node, main, '--dir', store, ...(wrapper ? ['--sidekick', wrapper] : [])].map((w) => `<string>${xml(w)}</string>`).join('');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Written by herdr-channels' install.mjs: the session host, which runs chats with no terminal. \`node install.mjs --uninstall\` removes it. -->
@@ -456,11 +456,11 @@ const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 
 // Writes the host's agent and loads it. One that is loaded as it should be is left running; one whose agent has to
 // change is replaced only while nothing in it is at work.
-export function installHost({ label, node, store, wrapper, home, path, platform = process.platform, run = launchctl, sdk = installSdk, busy = hostBusy, wait = pause }) {
+export function installHost({ label, name: given = null, node, store, wrapper, home, path, platform = process.platform, run = launchctl, sdk = installSdk, busy = hostBusy, wait = pause }) {
   if (platform !== 'darwin') return { plist: null, state: 'not added: launchd is macOS only. Chats run in terminals here' };
   const got = sdk({ node, path });
   if (!got.ok) return { plist: null, state: `not added (${got.why}), so chats run in terminals. Install again to try once more` };
-  const name = hostLabel(label);
+  const name = given ?? hostLabel(label);
   const plist = plistPath(home, name);
   mkdirSync(dirname(plist), { recursive: true });
   mkdirSync(join(store, 'host'), { recursive: true, mode: 0o700 });
