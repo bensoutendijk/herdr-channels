@@ -57,7 +57,7 @@ export function startedRef(said) {
 const pick = (name, label, value, options) => `<label class="ntpick"><span>${esc(label)}</span><select data-nt="${name}" aria-label="${esc(label)}">${options.map(([v, words, off]) => `<option value="${esc(v)}"${v === value ? ' selected' : ''}${off ? ' disabled' : ''}>${esc(words)}</option>`).join('')}</select></label>`;
 
 export function optionsHtml(nt, channels) {
-  const where = channels.length > 1 ? pick('channel', 'Channel', nt.channel, channels.map((c) => [c.name, `#${c.name}`])) : '';
+  const where = channels.length > 1 ? pick('channel', 'Channel', nt.channel, channels.map((c) => [c.name, c.everything ? 'Everything' : `#${c.name}`])) : '';
   const o = nt.opts;
   if (!o) return `${where}<span class="help" role="status">Asking what this computer offers…</span>`;
   if (o.basic) return `${where}<span class="help">${esc(o.error ?? 'This store takes the words alone: folder, model and mode are its own.')}</span>`;
