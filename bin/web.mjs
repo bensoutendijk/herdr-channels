@@ -1124,7 +1124,8 @@ export function createApp({ dir = null, run, hc, home, port = WEB.port, root = R
     for (const c of data.channels ?? []) {
       if (!host) break;
       if (c.chat?.runs_on === 'host') { hostedChats.add(c.chat.session_id); hostedIds.add(c.chat.session_id); }
-      for (const t of c.tasks ?? []) if (t.runs_on === 'host' && !t.dismissed) hostedIds.add(t.session_id);
+      // Only this computer's host: a task on another machine that its own host runs is read and written through the command.
+      for (const t of c.tasks ?? []) if (t.runs_on === 'host' && !t.dismissed && (!data.machine || t.machine === data.machine)) hostedIds.add(t.session_id);
     }
     if (hostedIds.size) await hostNow();
     const stuck = stuckNow(data, held);
