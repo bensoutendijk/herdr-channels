@@ -1824,6 +1824,7 @@ function msgItems(msg, target) {
     write && plain && { icon: 'reply', label: 'Reply to this message', run: () => replyTo(box, who, plain) },
     plain && { icon: 'copy', label: 'Copy message', run: () => copy(plain) },
     it && th.session && { icon: 'pin', label: pins.get(th.session, id) ? 'Unpin' : 'Pin as a chapter', run: () => pinMessage(th.session, msg) },
+    plain && { icon: 'plus', label: 'Start a task from this', run: () => openNewTask({ ...(inTask && t ? { channel: t.channel } : {}), text: `\n\n${who === 'You' ? 'I said' : `The ${who.toLowerCase()} said`}:\n${quoteOf(plain)}` }) },
     !mine && it?.text && { icon: 'speak', label: reader.now === id ? 'Stop reading' : 'Read aloud', run: () => readAloud(msg) },
     !mine && it?.text && it.text.trim() !== plain && { icon: 'file', label: 'Copy as Markdown', run: () => copy(it.text) },
     !inTask && id && { icon: 'link', label: 'Copy link to message', run: () => copy(location.origin + href({ m: id }), 'Link copied') },
@@ -1907,7 +1908,9 @@ function openNewTask({ channel = null, text = null, talk = false } = {}) {
   saveDraft('nsay');
   grow(ta);
   ta.focus();
-  ta.setSelectionRange(ta.value.length, ta.value.length);
+  // Words quoted for the task go under the line you write.
+  const caret = ta.value.startsWith('\n') ? 0 : ta.value.length;
+  ta.setSelectionRange(caret, caret);
   loadStartOptions();
   render();
   slashInput('nsay');
@@ -2400,6 +2403,7 @@ function openForm(box, form, arg = '') {
   const q = box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`;
   if (VIEWS.some(([v]) => v === form)) { openClaude(box === 'say' ? { channel: current()?.name } : { ref: S.route.task }, form, arg); return true; }
   if (['btw', 'copy', 'export', 'help', 'skills', 'rename', 'tasks'].includes(form)){ pageDo(box, { what: form, args: arg }); return true; }
+  if (form === 'plan') { if (!canControl(box)) return false; planFirst(box, arg); return true; }
   if (form === 'diff') { openDiff(box === 'say' ? current()?.chat?.session_id ?? null : taskByRef(S.route.task)?.session_id ?? null); return true; }
   if (form === 'model') { if (!canPick(box) && !canControl(box)) return false; openCtl(box, 'model'); return true; }
   if (form === 'mcp') {

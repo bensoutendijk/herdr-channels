@@ -82,7 +82,7 @@ before the terminal parts were removed.
 | Scheduled wake-ups and /loop | partly | partly | Their turns show; nothing lists what is scheduled. |
 | Pull request links and branch | works | works | Shown for the conversation. |
 | Artifacts | works | works | Opened in the app. |
-| Files the session sends you (SendUserFile) | works | partly | Pictures and file cards where they were sent, each to open or download, and listed with the pages under a button at the top. Tried in a chat. In a task, here and on another computer: by test, not in a browser. About 3 MB compressed at most from another computer, and the page says so (not tried in a browser). |
+| Files the session sends you (SendUserFile) | works | partly | Pictures and file cards where they were sent, each to open or download, and listed with the pages under a button at the top. Tried in a chat. In a task, here and on another computer: by test, not in a browser. About 3 MB compressed at most from another computer, and the page says so (not tried in a browser). A reply that names a sent file opens it. |
 | Interrupted marker | works | works | "You stopped this". |
 | Session recap after time away | works | works | Claude Code's recap line shows in the conversation (tried from a test record). |
 | Compaction | works | works | A marker where the conversation was summarized. |
@@ -113,9 +113,9 @@ before the terminal parts were removed.
 | `skills (/code-review, /deep-research, /loop …)` | works | works | Run in both. |
 | Built-in commands in a task (/context, /compact, /model …) | works | works | They run as typed, in a task on another computer too (not tried live). |
 | `/compact` | works | works | Marker in the conversation. |
-| `/context` | works | works | Table in the conversation. |
+| `/context` | works | works | Table in the conversation (tried in a chat). |
 | `/recap` | works | works | Recap in the conversation. |
-| `/model <name>` | works | works | Also a picker by the message box. Also for a task on another computer (not tried live). Typed, the picker’s button follows at once. |
+| `/model <name>` | works | works | Also a picker by the message box. Also for a task on another computer (not tried live). Tried in a chat; typed, the picker’s button follows at once. |
 | `/effort <level>` | works | works | Says what it set. |
 | `/fast on\|off` | works | works | Says what it set (off tried). |
 | `/config key=value` | works | works | Says what it set. |
@@ -146,14 +146,14 @@ before the terminal parts were removed.
 | `/memory` | works | works | Reads and edits the CLAUDE.md files and what is remembered for the folder. On this computer’s own store only. |
 | `/hooks` | partly | partly | Lists the settings files’ hooks, read only. A plugin’s own hooks aren’t listed. |
 | `/skills` | partly | partly | Lists your own and your plugins’ skills, each a click from the box; no turning on or off (tried in a chat). |
-| `/plugin` | partly | partly | Installed plugins, on or off, for sessions that start afterwards. No installing or marketplaces. |
+| `/plugin` | partly | partly | Installed plugins, on or off, and installing one from the marketplaces already added (search, then Install; tried in a chat), for sessions that start afterwards. One that installs by running a command of its own is left to the terminal. No adding a marketplace, removing or configuring. |
 | `/diff` | works | works | Opens the Changes view (not tried). |
 | `/export` | works | works | Saves the whole conversation as a Markdown file (tried in a chat). |
 | `/copy` | works | works | Copies the latest reply, /copy 2 the one before (tried in a chat). |
 | `/rename` | works | works | Renames the channel or the task: with a name at once, bare in its dialog (the chat’s dialog tried; not in a task). |
 | `/add-dir` | partly | partly | Adds the folder to the settings, in the permissions view. Whether a running session takes it at once was not tried. |
-| `/plan` | works | works | Switches to plan mode, then sends any words after it (not tried live). |
-| `/tasks, /bashes` | partly | partly | A view of the conversation’s background work, running and ended, with Stop on the running ones; no output there (tried empty in a chat). |
+| `/plan` | works | works | In the menu. Switches to plan mode, then sends any words after it (bare tried in a chat). |
+| `/tasks, /bashes` | partly | partly | A view of the conversation’s background work, running and ended, with Stop on the running ones; no output there (tried with a command running in a chat). |
 | `/workflows` | missing | missing | Typed, it says it only works in a terminal. |
 | `/btw` | works | works | A side chat (⌘; or /btw): answered beside the turn, without tools, and nothing is added to the conversation. On a session the host runs; an older host says to restart it. Tried in a chat. In a task, here and on another computer: by test, not in a browser. |
 | `/agents` | missing | missing | Claude Code says it was removed. |
@@ -240,6 +240,13 @@ they run is pull request 140, so it has no row.
 | 39 | Looking at an attachment | A picture or text file opens before and after sending. | Pictures, text, markdown, tables and PDFs open, before and after sending. | closed |
 | 40 | Reading and taking a file of the session | Markdown drawn, tables as tables. | The file view draws markdown and CSV (Source shows the text), downloads any file and opens a PDF, in a task on another computer too (about 3 MB compressed at most from there; over that, or on an older channels there, a line says why instead of a failed download). Not tried on a PDF in a browser. | closed |
 | 41 | Marking up a picture before sending | Annotate image. | Missing. | open |
+| 35 | A suggested next prompt | Offered in grey. | Offered as the box’s grey text; Tab or → takes it. Tried in a chat; not tried in a task. | closed |
+| 36 | Fork from a message | A button on each message. | Start a task from this, in a message’s menu: New task with the message quoted (tried in a chat; a start from it not tried). The conversation itself isn’t copied. | partly |
+| 37 | Files Claude sends you | Pictures and file cards in the conversation, each to preview or download. | The same, in a chat; a click previews (markdown drawn, CSV as a table, PDF in the browser). A task not tried live. | closed |
+| 38 | What a session has produced (Outputs) | A list of the artifacts and files sent. | A button at the top of a chat or task opens the same list. | closed |
+| 39 | Looking at an attachment | A picture or text file opens before and after sending. | Pictures, text, markdown, tables and PDFs open, before and after sending. | closed |
+| 40 | Reading and taking a file of the session | Markdown drawn, tables as tables. | The file view draws markdown and CSV (Source shows the text), downloads any file and opens a PDF. Not tried on a PDF in a browser. | closed |
+| 41 | Marking up a picture before sending | Annotate image. | A picture waiting in the box opens with Mark up: pen, arrow and box in six colours, undo; the marked picture takes its place. Tried in a chat. | closed |
 | 42 | A turn that ended on an error | Retry. | "Try again" sends the message again (not for sign-in, billing or limit errors, or a message with files); "Put my message back" stays. | closed |
 | 43 | The network gone and back, or the computer asleep | Says the connection was lost; tries again on request. | Says so, and opens its stream again by itself when the network is back or after a long sleep. Not tried on another device. | closed |
 | 44 | A reload | The message being written is kept. | Drafts are kept, and the chat and a task open where they were being read (the task not tried). | closed |

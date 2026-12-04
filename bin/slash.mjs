@@ -32,7 +32,7 @@ export const WEB = {
   mcp: { form: 'mcp' },
   usage: { form: 'usage' },
   btw: { form: 'btw' },
-  diff: { form: 'diff' }, status: { form: 'status' }, permissions: { form: 'permissions' }, 'allowed-tools': { form: 'permissions' }, memory: { form: 'memory' }, hooks: { form: 'hooks' }, plugin: { form: 'plugins' }, 'add-dir': { form: 'permissions' },
+  diff: { form: 'diff' }, plan: { form: 'plan' }, status: { form: 'status' }, permissions: { form: 'permissions' }, 'allowed-tools': { form: 'permissions' }, memory: { form: 'memory' }, hooks: { form: 'hooks' }, plugin: { form: 'plugins' }, 'add-dir': { form: 'permissions' },
   copy: { form: 'copy' }, export: { form: 'export' }, help: { form: 'help' }, skills: { form: 'skills' }, rename: { form: 'rename' }, tasks: { form: 'tasks' }, bashes: { form: 'tasks' }, cost: { form: 'usage' }, stats: { form: 'usage' },
   effort: { arg: true }, advisor: { arg: true }, autocompact: { arg: true }, config: { arg: true }, fast: { arg: true },
   focus: { no: TERMINAL }, color: { no: TERMINAL }, heapdump: { no: TERMINAL }, 'skill-doctor': { no: TERMINAL },
@@ -94,6 +94,7 @@ export function commandList(answer) {
 }
 const SCREENS = [
   ['btw', 'btw', 'Ask something aside, without disturbing the turn', '[question]'],
+  ['plan', 'plan', 'Switch to plan mode: it looks and plans, and changes nothing', '[task]'],
   ['copy', 'copy', 'Copy Claude’s latest reply, or /copy 2 for the one before', '[N]'],
   ['export', 'export', 'Save the conversation as a Markdown file', ''],
   ['help', 'help', 'What the message box takes, and this session’s commands', ''],
