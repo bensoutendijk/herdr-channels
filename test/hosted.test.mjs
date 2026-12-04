@@ -48,6 +48,14 @@ function fakeHost({ up = true, sessions = [], busy = false } = {}) {
   };
 }
 
+test('a task given back to its terminal on purpose isn’t moved again', async (t) => {
+  const { dir, deps } = setup(t);
+  updateStore(dir, (s) => { s.channels[0].tasks.push({ machine: LOCAL, session_id: SID, job: 'aaaa0001', name: 'kept', keep: 'job', dismissed_at: null }); });
+  const logs = [];
+  await moveIdle({ dir, deps, client: fakeHost(), tried: new Map(), log: (m) => logs.push(m) });
+  assert.deepEqual(logs.filter((l) => l.includes('kept')), []);
+});
+
 test('a chat moves to the host with what it needs to run, and back', async (t) => {
   const { dir, deps, channel } = setup(t);
   const down = fakeHost({ up: false });

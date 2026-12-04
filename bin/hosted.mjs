@@ -304,7 +304,7 @@ export async function moveIdle({ dir, deps, client, tried, log, now = Date.now()
   if (!(await takesTasks(client))) return;
   for (const c of readStore(dir).channels.filter((x) => !x.archived_at)) {
     for (const t of c.tasks) {
-      if (t.machine !== LOCAL || harnessId(t) !== DEFAULT_HARNESS || !t.session_id || isHostedTask(t) || t.dismissed_at || t.superseded_by) continue;
+      if (t.machine !== LOCAL || harnessId(t) !== DEFAULT_HARNESS || !t.session_id || isHostedTask(t) || t.dismissed_at || t.superseded_by || t.keep) continue;
       // One with no job and no terminal of ours is a session the person filed: theirs to open where they like.
       if (!t.job && !t.terminal) continue;
       if (now - (tried.get(t.session_id)?.at ?? -Infinity) < ATTEND.moveMs) continue;
