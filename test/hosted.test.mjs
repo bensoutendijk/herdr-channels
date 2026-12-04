@@ -409,3 +409,13 @@ test('an archived channel’s terminal chat is ended', async (t) => {
   assert.deepEqual(out, [{ channel: 'storefront', closed: true }]);
   await ended;
 });
+
+test('a message can’t be sent to a channel’s chat as if it were a task', (t) => {
+  const { home, projects, dir } = setup(t);
+  mkdirSync(join(home, '.claude', 'projects', 'p'), { recursive: true });
+  writeFileSync(join(home, '.claude', 'projects', 'p', `${SID}.jsonl`), `${JSON.stringify({ type: 'user', sessionId: SID, cwd: projects, uuid: 'u1', message: { role: 'user', content: 'hello' } })}\n`);
+  updateStore(dir, (s) => { s.channels[0].chat = { machine: LOCAL, session_id: SID, started_at: new Date().toISOString(), runs_on: 'host' }; });
+  const r = spawnSync(process.execPath, [cli, 'send', `${LOCAL}/${SID}`, 'hi'], { encoding: 'utf8', env: { ...process.env, HOME: home, CHANNELS_DIR: dir, CHANNELS_PROJECTS: projects } });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /#storefront’s chat, not a task/);
+});
