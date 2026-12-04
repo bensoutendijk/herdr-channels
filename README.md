@@ -852,7 +852,14 @@ channels web --port 5000
   made by the browser's own speech recognition (in Chrome that is the browser maker's service, so
   the sound leaves the computer), and nothing is sent until you press Enter.
 
+  The arrow beside the microphone button picks which microphone is listened to, and the browser
+  remembers it. A microphone that gives no sound at all (a closed laptop's own, say) is named as you
+  talk and after. Chrome can be handed a microphone this way; Safari only listens to the system's
+  default, and the menu says so.
+
   <img src="docs/web-voice.png" width="720" alt="The message box of the #storefront chat while listening: a chip for a pasted image waiting to be sent, the words does the banner still overlap the cart button as they are heard, and under them moving bars, Listening, and Let go of Space to finish, esc throws it away. The microphone button is lit.">
+
+  <img src="docs/web-mic.png" width="720" alt="The message box of the #storefront chat while listening, spoken words in it, with Listening, the name of the microphone listened to, Fake Default Audio Input, and how to finish. A menu titled Microphone is open above the arrow beside the lit microphone button: System default (Fake Default Audio Input), ticked, then Fake Audio Input 1 and Fake Audio Input 2.">
 - **Getting around.** ⌘K (Ctrl K) opens a box to go to any channel, task or page by typing part
   of its name; the ones that need you come first. ⌘. opens and closes the tasks, Escape in the message
   box stops what is running, and ⌘/ lists every key. When you have scrolled up, a button brings

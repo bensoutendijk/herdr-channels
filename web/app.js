@@ -13,7 +13,7 @@
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
 import { ic, st } from './icons.js';
 import { age, blockHtml, blocksOf, dayLine, esc, gained, linker, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, waitsOf } from './text.js';
-import { joinWords, listen, WHY } from './voice.js';
+import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const EVERYTHING = 'everything';
@@ -53,6 +53,7 @@ const S = {
   menu: null, // the menu open at the pointer
   lightbox: null, // { list: [{ url, name }], i }: a picture shown large
   voice: null, // { box, held, stop, cancel } while listening
+  hearing: null, // the microphone it is listening to, once open: { name, missing, level }
   lastBox: 'say', // the message box last written in
   pt: { x: 0, y: 0 }, // where the pointer last pressed
   live: new Map(), // a session → what its running jobs are doing now, by job id
@@ -1102,7 +1103,15 @@ function render() {
     drawSlash(box);
     const on = S.voice?.box === box;
     $(`#${box}-v`).hidden = !on;
-    if (on) $(`#${box}-v .vhint`).textContent = S.voice.held ? 'Let go of Space to finish · esc throws it away' : 'Click the microphone to finish · esc throws it away';
+    if (on) {
+      const m = S.hearing;
+      const how = S.voice.held ? 'Let go of Space to finish · esc throws it away' : 'Click the microphone to finish · esc throws it away';
+      const which = !m ? '' : m.level === 'silent' ? `No sound from ${m.name} · ` : m.missing ? `${m.missing} isn’t connected, using ${m.name} · ` : `${m.name} · `;
+      const hint = $(`#${box}-v .vhint`);
+      hint.textContent = hint.title = `${which}${how}`;
+      hint.classList.toggle('silent', m?.level === 'silent');
+    }
+    $(`#${box}-pick`).title = micChoice() ? `Microphone: ${micChoice().label}` : 'Choose microphone';
     $(`#${box}-mic`).classList.toggle('rec', on);
     $(`#${box}`).closest('.cmp').classList.toggle('drop', S.dropBox === box);
   }
@@ -1340,7 +1349,7 @@ function openMenu(x, y, items) {
   if (!list.length) return;
   S.menu = { x, y, items: list, at: Date.now() };
   const el = $('#menu');
-  el.innerHTML = `<div class="pop ctx" role="menu" style="left:${x}px;top:${y}px">${list.map((it, i) => (it.sep ? '<div class="sepr"></div>' : it.head ? `<div class="pop-h">${esc(it.head)}</div>` : `<button class="mi" role="menuitem" data-menu="${i}">${it.html ?? ic(it.icon, 15)}<span>${esc(it.label)}</span>${it.key ? `<span class="k">${esc(it.key)}</span>` : ''}</button>`)).join('')}</div>`;
+  el.innerHTML = `<div class="pop ctx" role="menu" style="left:${x}px;top:${y}px">${list.map((it, i) => (it.sep ? '<div class="sepr"></div>' : it.head ? `<div class="pop-h">${esc(it.head)}</div>` : it.text ? `<div class="pop-t">${esc(it.text)}</div>` : `<button class="mi" ${it.checked == null ? 'role="menuitem"' : `role="menuitemradio" aria-checked="${it.checked}"`} data-menu="${i}">${it.html ?? (it.checked == null ? ic(it.icon, 15) : `<span class="tick">${it.checked ? ic('check', 15) : ''}</span>`)}<span>${esc(it.label)}</span>${it.key ? `<span class="k">${esc(it.key)}</span>` : ''}</button>`)).join('')}</div>`;
   const pop = el.firstElementChild;
   const r = pop.getBoundingClientRect();
   pop.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`;
@@ -1465,21 +1474,76 @@ function zoomStep(d) {
 }
 
 // ---------- talking ----------
+// The microphone picked in this browser, { id, label }; null is the system's default.
+const MIC = 'mic';
+function micChoice() { try { const m = JSON.parse(localStorage.getItem(MIC) ?? 'null'); return m?.id ? m : null; } catch { return null; } }
+function pickMic(box, mic) {
+  try { if (mic) localStorage.setItem(MIC, JSON.stringify(mic)); else localStorage.removeItem(MIC); } catch { /* storage is full or off: nothing to remember it in */ }
+  S.voice?.stop(); // the next listening uses the one just picked
+  delete S.notes[box];
+  render();
+  $(`#${box}`).focus();
+}
+
+// The menu beside the microphone button: which microphone to listen to, or why that can't be chosen here.
+async function micMenu(button) {
+  const box = button.dataset.box;
+  const only = (text) => [{ head: 'Microphone' }, { text }];
+  const Recogniser = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
+  let items;
+  try {
+    if (!Recogniser) items = only(WHY.unsupported);
+    else if (!navigator.mediaDevices) items = only('Microphones can only be chosen over https, or on the computer the app runs on.');
+    else if (!takesTrack(Recogniser)) items = only('This browser only listens to the system’s default microphone. Change it in the computer’s sound settings, or use Chrome to pick one here.');
+    else {
+      let list = await listMics();
+      if (!list) {
+        // The browser names no microphone until it has been let use one.
+        for (const t of (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks()) t.stop();
+        list = await listMics();
+      }
+      if (!list) items = only(WHY['audio-capture']);
+      else {
+        const was = micChoice();
+        const now = was ? list.mics.find((m) => m.id === was.id) ?? list.mics.find((m) => m.label === was.label) : null;
+        const row = (mic, label, checked) => ({ label, checked, run: () => pickMic(box, mic) });
+        items = [
+          { head: 'Microphone' },
+          row(null, list.fallback ? `System default (${list.fallback})` : 'System default', !was),
+          ...list.mics.map((m) => row(m, m.label || 'Unnamed microphone', m === now)),
+          was && !now ? row(was, `${was.label} (not connected)`, true) : null,
+        ];
+      }
+    }
+  } catch (e) {
+    items = only(WHY[{ NotFoundError: 'audio-capture', NotReadableError: 'mic-busy' }[e?.name] ?? 'not-allowed']);
+  }
+  if (!button.isConnected) return;
+  const r = button.getBoundingClientRect();
+  openMenu(r.right - 280, r.top, items);
+  const pop = $('#menu').firstElementChild;
+  if (pop) pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 6)}px`; // above the button, not over it
+}
+
 function startVoice(box, held = false) {
   if (S.voice || !boxOpen(box)) return;
   const ta = $(`#${box}`);
   delete S.notes[box];
+  S.hearing = null;
   const base = ta.value;
   const h = listen({
     lang: navigator.language || 'en-US',
+    open: navigator.mediaDevices?.getUserMedia ? () => openMic(micChoice()) : null,
+    onMic: (m) => { S.hearing = m; render(); },
     onWords: (final, interim) => { ta.value = joinWords(base, `${final}${interim}`); grow(ta); ta.scrollTop = ta.scrollHeight; },
-    onEnd: ({ final, error }) => {
+    onEnd: ({ final, error, mic }) => {
       S.voice = null;
+      S.hearing = null;
       if (error === 'cancelled') ta.value = base;
-      else {
+      else if (error !== 'unstarted') {
         ta.value = joinWords(base, final);
-        if (error) S.notes[box] = WHY[error] ?? 'Listening stopped.';
-        else if (!final) S.notes[box] = WHY['no-speech'];
+        if (error && error !== 'no-speech') S.notes[box] = WHY[error] ?? 'Listening stopped.';
+        else if (!final) S.notes[box] = unheard(mic);
       }
       grow(ta);
       saveDraft(box);
@@ -2054,6 +2118,7 @@ const ACTS = {
   'att-remove': (el) => { const key = keyOf(el.dataset.box); const list = (S.atts.get(key) ?? []).filter((a) => a.key !== el.dataset.key); if (list.length) S.atts.set(key, list); else S.atts.delete(key); render(); },
   'reply-cancel': (el) => { S.reply.delete(keyOf(el.dataset.box)); render(); $(`#${el.dataset.box}`).focus(); },
   mic: (el) => { if (S.voice) S.voice.stop(); else startVoice(el.dataset.box); },
+  mics: (el) => micMenu(el),
   'msg-reply': (el) => { const msg = el.closest('.msg'); msgItems(msg, msg).find((i) => i && i.label === 'Reply to this message')?.run(); },
   'msg-copy': (el) => { const msg = el.closest('.msg'); copy((msg.querySelector('.bub')?.innerText ?? '').trim()); },
   'msg-more': (el) => { const msg = el.closest('.msg'); const r = el.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, msgItems(msg, msg)); },
@@ -2140,7 +2205,7 @@ const ACTS = {
 };
 
 // A message box: what goes with the message above its words, and under them the buttons to attach, talk and send.
-const boxHtml = (box, label, model, stop, stopAct) => `<form class="cmp" data-form="${box}" data-box="${box}"><div id="${box}-pop"></div><div id="${box}-top"></div><div id="${box}-arg"></div><textarea id="${box}" rows="1" aria-label="${label}" enterkeyhint="send"></textarea><div class="cmp-ft"><button type="button" class="ib" data-act="attach" data-box="${box}" aria-label="Attach files or images" title="Attach files or images (or paste, or drop them)">${ic('plus', 17)}</button><button type="button" class="ib" id="${box}-sl" data-act="slash" data-box="${box}" aria-label="Skills and commands" title="Skills and commands (or type / at the start)">${ic('slash', 16)}</button><input type="file" id="${box}-file" data-box="${box}" multiple hidden><span class="vstat" id="${box}-v" hidden><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Listening</span><span class="vhint"></span></span><span class="sp"></span><button type="button" class="mdl" id="${model}" data-act="models" data-box="${box}" aria-haspopup="listbox" aria-label="Model" hidden></button><button type="button" class="stopb" id="${stop}" data-act="${stopAct}" hidden><span class="sq"></span>Stop</button><button type="button" class="ib" id="${box}-mic" data-act="mic" data-box="${box}" aria-label="Talk" title="Talk (or hold Space in an empty box)">${ic('mic', 16)}</button><button class="send" aria-label="Send" title="Send">${ic('up', 16)}</button></div></form>`;
+const boxHtml = (box, label, model, stop, stopAct) => `<form class="cmp" data-form="${box}" data-box="${box}"><div id="${box}-pop"></div><div id="${box}-top"></div><div id="${box}-arg"></div><textarea id="${box}" rows="1" aria-label="${label}" enterkeyhint="send"></textarea><div class="cmp-ft"><button type="button" class="ib" data-act="attach" data-box="${box}" aria-label="Attach files or images" title="Attach files or images (or paste, or drop them)">${ic('plus', 17)}</button><button type="button" class="ib" id="${box}-sl" data-act="slash" data-box="${box}" aria-label="Skills and commands" title="Skills and commands (or type / at the start)">${ic('slash', 16)}</button><input type="file" id="${box}-file" data-box="${box}" multiple hidden><span class="vstat" id="${box}-v" hidden><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Listening</span><span class="vhint"></span></span><span class="sp"></span><button type="button" class="mdl" id="${model}" data-act="models" data-box="${box}" aria-haspopup="listbox" aria-label="Model" hidden></button><button type="button" class="stopb" id="${stop}" data-act="${stopAct}" hidden><span class="sq"></span>Stop</button><button type="button" class="ib" id="${box}-mic" data-act="mic" data-box="${box}" aria-label="Talk" title="Talk (or hold Space in an empty box)">${ic('mic', 16)}</button><button type="button" class="ib micpick" id="${box}-pick" data-act="mics" data-box="${box}" aria-label="Choose microphone" aria-haspopup="menu">${ic('down', 12)}</button><button class="send" aria-label="Send" title="Send">${ic('up', 16)}</button></div></form>`;
 
 function start() {
   $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
@@ -2358,7 +2423,7 @@ function start() {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || S.overlay || S.menu || S.lightbox || S.voice) return false;
     const t = e.target;
     const inBox = t.matches?.('#say, #tsay');
-    if (inBox ? t.value !== '' : t !== document.body && Boolean(t.closest?.('input, textarea, select, button, a, [contenteditable], [role="menuitem"]'))) return false;
+    if (inBox ? t.value !== '' : t !== document.body && Boolean(t.closest?.('input, textarea, select, button, a, [contenteditable], [role="menuitem"], [role="menuitemradio"]'))) return false;
     const box = inBox ? t.id : boxFor(null);
     if (!boxOpen(box)) return false;
     e.preventDefault();
