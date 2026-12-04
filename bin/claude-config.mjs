@@ -152,6 +152,20 @@ export function hooks(cwd, home) {
   return { hooks: out, problems };
 }
 
+// What could be installed (`claude plugin list --available --json`) that has every word of `q`: those named for it
+// first, then the most installed. Only plugins of marketplaces already added are there.
+export function availablePlugins(json, q, max = 20) {
+  const words = `${q ?? ''}`.toLowerCase().split(/\s+/).filter(Boolean);
+  const there = new Set((json?.installed ?? []).map((p) => p?.id));
+  if (!words.length) return [];
+  const named = (p) => (p.name.toLowerCase().includes(words[0]) ? 0 : 1);
+  return (json?.available ?? []).filter((p) => p && typeof p.pluginId === 'string' && /^[\w.-]+@[\w.-]+$/.test(p.pluginId) && !there.has(p.pluginId))
+    .map((p) => ({ id: p.pluginId, name: `${p.name ?? p.pluginId.split('@')[0]}`, from: `${p.marketplaceName ?? p.pluginId.split('@')[1]}`, about: `${p.description ?? ''}`.replace(/\s+/g, ' ').slice(0, 200), installs: Number(p.installCount) || 0 }))
+    .filter((p) => words.every((w) => `${p.name} ${p.from} ${p.about}`.toLowerCase().includes(w)))
+    .sort((a, b) => named(a) - named(b) || b.installs - a.installs || a.name.localeCompare(b.name))
+    .slice(0, max);
+}
+
 // `claude plugin list --json` as the page lists it.
 export function pluginList(json) {
   return (Array.isArray(json) ? json : []).filter((p) => p && typeof p.id === 'string').map((p) => {

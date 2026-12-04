@@ -1997,11 +1997,11 @@ async function startNewTask({ stay = false } = {}) {
 const channelOrder = () => [everything(), ...pinnedFirst(openChannels(), (c) => markOf(S.data, channelKey(c)).pinned)].filter(Boolean).map((c) => c.name);
 const taskOrder = () => { const seen = [...document.querySelectorAll('#pan-top a.task[data-ref]')].map((el) => el.dataset.ref); return seen.length ? seen : tasksFor(current()).filter((t) => !t.dismissed && !t.superseded_by).sort((a, b) => Number(needs(b)) - Number(needs(a))).map(refOf); };
 function moveKey(e) {
-  const mod = e.metaKey || e.ctrlKey;
+  const mod = cmdKey(e);
   const t = e.target;
   const typed = Boolean(t.matches?.('input, textarea, select')) && Boolean(t.value);
   if (mod && e.shiftKey && !e.altKey && e.code === 'KeyO') { openNewTask(); return true; }
-  if (mod && !e.shiftKey && !e.altKey && e.code === 'KeyB' && !typed) { $('#app').classList.toggle('noside'); return true; }
+  if (mod && !e.shiftKey && !e.altKey && e.code === 'KeyB') { $('#app').classList.toggle('noside'); return true; }
   if (e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !typed) {
     const step = e.key === 'ArrowUp' ? -1 : 1;
     if (e.shiftKey) {
@@ -2704,6 +2704,9 @@ function openSide(box, question = '') {
 // ---------- going anywhere: the switcher, and the keys ----------
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = MAC ? '⌘' : 'Ctrl ';
+// The key the page's shortcuts take. On a Mac only ⌘: Control there edits text (Ctrl+K cuts to the end of the line,
+// Ctrl+F and Ctrl+B move along it).
+const cmdKey = (e) => (MAC ? e.metaKey : e.ctrlKey || e.metaKey);
 const KEYS = [
   ['Go to a channel, task or page', `${MOD}K`],
   ['Find in the conversation', `${MOD}F`],
@@ -2745,12 +2748,12 @@ function places(q) {
   const hit = (p) => { const hay = `${p.name} ${p.t ? `#${p.t.channel}` : p.a ? `#${p.a.from?.channel ?? ''} page` : ''}`.toLowerCase(); return words.every((w) => hay.includes(w)); };
   const starts = (p) => (words.length && p.name.toLowerCase().startsWith(words[0]) ? 0 : 1);
   const out = all.filter(hit).sort((a, b) => starts(a) - starts(b) || a.rank - b.rank).slice(0, 40);
-  // What is typed can be a new task's brief.
-  if (words.length && openChannels().length + (everything() ? 1 : 0)) out.push({ kind: 'new', name: q.trim() });
   return out;
 }
-// The switcher's rows: places by name, then what was said inside conversations.
-const switchRows = (q) => [...places(q), ...(S.found?.q === q.trim() ? S.found.hits ?? [] : []).map((h) => ({ kind: 'hit', h }))];
+// What is typed can be a new task's brief. It comes last, so Enter on a search opens what was found.
+const asTask = (q) => (q.trim() && openChannels().length + (everything() ? 1 : 0) ? [{ kind: 'new', name: q.trim() }] : []);
+// The switcher's rows: places by name, what was said inside conversations, then a new task.
+const switchRows = (q) => [...places(q), ...(S.found?.q === q.trim() ? S.found.hits ?? [] : []).map((h) => ({ kind: 'hit', h })), ...asTask(q)];
 function lookInside(q) {
   const words = q.trim();
   clearTimeout(lookInside.timer);
@@ -2781,7 +2784,8 @@ function drawLayer() {
     el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg goto" role="dialog" aria-modal="true" aria-label="Go to a channel, task or page"><input id="sw-q" placeholder="Go to a channel, task or page, or search what was said…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="sw-list"><div class="sw-list" id="sw-list" role="listbox"></div><div class="kbd"><span>↑↓ to move</span><span>Enter to open</span><span>Esc to close</span></div></div></div>`;
     el.querySelector('#sw-q').focus();
   }
-  el.querySelector('#sw-list').innerHTML = `${list.length ? list.map(row).join('') : `<div class="sw-none">Nothing called “${esc(L.q.trim())}”.</div>`}${hitRows(found, { from: list.length, on: L.i, title: hitTitle })}`;
+  const last = list.length + (found?.hits?.length ?? 0);
+  el.querySelector('#sw-list').innerHTML = `${list.length ? list.map(row).join('') : `<div class="sw-none">Nothing called “${esc(L.q.trim())}”.</div>`}${hitRows(found, { from: list.length, on: L.i, title: hitTitle })}${asTask(L.q).map((p) => row(p, last)).join('')}`;
   el.querySelector('.sw-row.on')?.scrollIntoView({ block: 'nearest' });
 }
 function openLayer(kind) {
@@ -2900,7 +2904,12 @@ function claudeBody(o) {
   if (o.view === 'hooks') {
     return `${d.problems.map((p) => `<span class="warn-tx">${esc(p)}</span>`).join('')}${d.hooks.length ? d.hooks.map((h) => `<div class="cc-box"><b>${esc(h.event)}${h.matcher ? ` · ${esc(h.matcher)}` : ''}</b><span class="mono">${esc(h.run)}</span><span class="help">${SCOPES[h.scope]}</span></div>`).join('') : '<span class="help">No hooks in the settings files here.</span>'}<span class="help">Hooks are changed in the settings files: ask the chat to change one. A plugin’s own hooks aren’t listed.</span>`;
   }
-  return `${d.plugins.length ? d.plugins.map((p) => `<div class="cc-rule"><button type="button" class="sw${p.enabled ? ' on' : ''}" role="switch" aria-checked="${p.enabled}" aria-label="${esc(p.name)}" data-act="cc-plugin" data-id="${esc(p.id)}" ${o.busy ? 'disabled' : ''}></button><span class="cc-name"><b>${esc(p.name)}</b><span class="help">${esc([p.from, p.version].filter(Boolean).join(' · '))}</span></span></div>`).join('') : '<span class="help">No plugins are installed.</span>'}<span class="help">A change reaches a session when it next starts. Install more by asking the chat.</span>`;
+  return `${d.plugins.length ? d.plugins.map((p) => `<div class="cc-rule"><button type="button" class="sw${p.enabled ? ' on' : ''}" role="switch" aria-checked="${p.enabled}" aria-label="${esc(p.name)}" data-act="cc-plugin" data-id="${esc(p.id)}" ${o.busy ? 'disabled' : ''}></button><span class="cc-name"><b>${esc(p.name)}</b><span class="help">${esc([p.from, p.version].filter(Boolean).join(' · '))}</span></span></div>`).join('') : '<span class="help">No plugins are installed.</span>'}<span class="help">A change reaches a session when it next starts.</span>${pluginFind(o)}`;
+}
+// Installing one, from the marketplaces already added.
+function pluginFind(o) {
+  const found = o.finding ? '<span class="help" role="status">Looking…</span>' : o.found && !o.found.length ? `<span class="help" role="status">Nothing to install matches “${esc(o.q)}”. A marketplace is added in a terminal: claude plugin marketplace add.</span>` : (o.found ?? []).map((p) => `<div class="cc-rule"><span class="cc-name"><b>${esc(p.name)}</b><span class="help">${esc([p.from, p.installs ? `${p.installs.toLocaleString('en-US')} installs` : ''].filter(Boolean).join(' · '))}</span><span class="help">${esc(p.about)}</span></span><button type="button" class="btn" data-act="cc-install" data-id="${esc(p.id)}" ${o.busy ? 'disabled' : ''}>${o.installing === p.id ? 'Installing…' : 'Install'}</button></div>`).join('');
+  return `<form data-form="cc-find" class="fld"><label for="cc-find">Add a plugin</label><div class="btns"><input id="cc-find" name="q" class="in" style="flex:1;width:auto" value="${esc(o.q ?? '')}" placeholder="Search what can be installed" autocomplete="off"><button class="btn">Search</button></div></form>${o.installed ? `<span class="help" role="status">Installed ${esc(o.installed)}. A session has it when it next starts.</span>` : ''}${found}`;
 }
 function claudeHtml(o) {
   const what = o.who.ref ? 'task' : 'chat';
@@ -2999,6 +3008,16 @@ const ACTS = {
   ...pushActs,
   'cc-tab': (el) => openClaude(S.overlay.who, el.dataset.view),
   'cc-remove': async (el) => { if (await claudeDo('claude-permission', { scope: el.dataset.scope, list: el.dataset.list, value: el.dataset.value, remove: true })) loadClaude(); },
+  'cc-install': async (el) => {
+    S.overlay = { ...S.overlay, busy: true, installing: el.dataset.id, installed: null, error: null };
+    render();
+    const ok = await claudeDo('claude-plugin', { id: el.dataset.id, install: true });
+    if (S.overlay?.kind !== 'claude') return;
+    S.overlay = { ...S.overlay, busy: false, installing: null };
+    if (!ok) { render(); return; }
+    S.overlay = { ...S.overlay, installed: el.dataset.id.split('@')[0], found: (S.overlay.found ?? []).filter((p) => p.id !== el.dataset.id) };
+    loadClaude();
+  },
   'cc-plugin': async (el) => {
     S.overlay = { ...S.overlay, busy: true, error: null };
     render();
@@ -3317,6 +3336,17 @@ function start() {
       S.overlay = { ...S.overlay, value, as: `${scope} ${list}`, error: null };
       if (await claudeDo('claude-permission', { scope, list, value })) { S.overlay = { ...S.overlay, value: '' }; loadClaude(); }
     }
+    if (form === 'cc-find') {
+      const q = e.target.elements.q.value.trim();
+      S.overlay = { ...S.overlay, q, found: null, finding: Boolean(q), installed: null, error: null };
+      render();
+      if (!q) return;
+      const d = await fetch(`/api/claude?${claudeQuery(S.overlay, { q })}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' }));
+      if (S.overlay?.kind !== 'claude' || S.overlay.view !== 'plugins' || S.overlay.q !== q) return;
+      S.overlay = { ...S.overlay, finding: false, found: d.found ?? null, error: d.error ?? null };
+      render();
+      return;
+    }
     if (form === 'claude-memory') {
       const o = S.overlay;
       const text = e.target.elements.text.value;
@@ -3567,10 +3597,10 @@ function start() {
       if (e.key === 'Tab') { e.preventDefault(); return; }
     }
     if (S.nt && e.key === 'Escape' && !S.overlay && !S.menu && !S.lightbox && !S.voice) { e.preventDefault(); e.stopImmediatePropagation(); closeNewTask(); return; }
-    if (S.nt && (e.metaKey || e.ctrlKey) && ['k', '/', '.'].includes(e.key)) { e.preventDefault(); return; }
+    if (S.nt && cmdKey(e) && ['k', '/', '.'].includes(e.key)) { e.preventDefault(); return; }
     if (!S.overlay && !S.nt && !S.layer && !S.lightbox && !S.menu && moveKey(e)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
     if (askKey(e)) return;
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+    if (cmdKey(e) && !e.altKey && !e.shiftKey) {
       if (e.key === 'k') { e.preventDefault(); if (S.layer?.kind === 'switch') closeLayer(); else if (!S.overlay && !S.lightbox) openLayer('switch'); return; }
       if (e.key === '/') { e.preventDefault(); if (S.layer?.kind === 'keys') closeLayer(); else if (!S.overlay && !S.lightbox) openLayer('keys'); return; }
       if (e.key === ';' && !S.overlay && !S.layer && !S.lightbox) { e.preventDefault(); if (side.isOpen) side.close(); else openSide(boxFor(e.target)); return; }

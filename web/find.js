@@ -130,7 +130,8 @@ export function createFind({ target, loadAll, busy, reveal = null, done = () => 
     show();
   }
   addEventListener('keydown', (e) => {
-    const cmd = (e.metaKey || e.ctrlKey) && !e.altKey;
+    // On a Mac Control+F moves along the text being typed: only ⌘F finds.
+    const cmd = (/Mac|iPhone|iPad/.test(navigator.platform) ? e.metaKey : e.ctrlKey || e.metaKey) && !e.altKey;
     // With a dialog or a picture up, the browser's own find is the one that works.
     if (cmd && !e.shiftKey && e.key === 'f' && !busy()) { if (target()) { e.preventDefault(); e.stopImmediatePropagation(); open(); } return; }
     if (!F) return;

@@ -30,7 +30,7 @@ import { disposition, SEND_TOOL, sendFile, sentOf, sentPath } from './sent-files
 import * as P from './prompts.mjs';
 import { counted, gitChanges } from './changes.mjs';
 import { askDetail, formContent, formFields, PLAN_MODES, ruleWords, sessionRules } from './asks.mjs';
-import { changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
+import { availablePlugins, changePermission, ConfigError, hooks as hooksOf, memoryFiles, permissions, pluginList, readMemory, writeMemory } from './claude-config.mjs';
 import { createLimitWaits, resetOf, WAIT } from './limit-wait.mjs';
 import { commandList, modelList, refusal, serverList, slashOf, usageList, WEB as SLASH } from './slash.mjs';
 import { createThreads, readLines, THREADS } from './threads.mjs';
@@ -711,6 +711,7 @@ const HANDBACK = 'SubagentHandback';
 // handed to the session in the words Claude Code itself uses for one.
 // (A person's own `!` commands run through bin/web-shell.mjs, seen as they go; this is for the app's own questions.)
 export const SHELL = { ms: 120_000, max: 30_000 };
+const PLUGINS_MAX = 24 * 1024 * 1024; // every plugin of every marketplace, as Claude Code lists them
 export function shellRun(command, cwd, { ms = SHELL.ms, max = SHELL.max } = {}) {
   return new Promise((done) => {
     const kid = spawn(process.env.SHELL || '/bin/sh', ['-c', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -2052,6 +2053,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
           return send(res, 200, { cwd: s.cwd, files, ...readMemory(s.cwd, home, path) });
         }
         if (view === 'hooks') return send(res, 200, { cwd: s.cwd, ...hooksOf(s.cwd, home) });
+        if (view === 'plugins' && url.searchParams.get('q')) {
+          const r = await sh('claude plugin list --available --json', s.cwd, { max: PLUGINS_MAX });
+          try { return send(res, 200, { found: availablePlugins(JSON.parse(r.out), url.searchParams.get('q')) }); } catch { return send(res, 200, { error: oneLine(r.err || r.out || 'Claude Code didn’t list what can be installed.', 300) }); }
+        }
         if (view === 'plugins') {
           const r = await sh('claude plugin list --json', s.cwd);
           try { return send(res, 200, { cwd: s.cwd, plugins: pluginList(JSON.parse(r.out)) }); } catch { return send(res, 200, { error: oneLine(r.err || r.out || 'Claude Code didn’t list its plugins.', 300) }); }
@@ -2370,6 +2375,15 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       try {
         if (path === 'claude-permission') changePermission(s.cwd, home, { scope: data.scope, list: data.list, value: data.value, remove: Boolean(data.remove) });
         else if (path === 'claude-memory') writeMemory(s.cwd, home, { path: `${data.file ?? ''}`, text: data.text, was: data.was });
+        else if (data.install) {
+          // Only what a marketplace already added offers, and never with -y: one that installs by running a command
+          // of its own is refused by Claude Code here, and has to be looked at in a terminal.
+          const listed = await sh('claude plugin list --available --json', s.cwd, { max: PLUGINS_MAX });
+          const plugin = (JSON.parse(listed.out).available ?? []).find((p) => p?.pluginId === data.id);
+          if (!plugin || !/^[\w.-]+@[\w.-]+$/.test(plugin.pluginId)) return send(res, 422, { error: 'No marketplace added here offers that plugin.' });
+          const r = await sh(`claude plugin install '${plugin.pluginId}' --scope user --json`, s.cwd);
+          if (r.code !== 0) return send(res, 422, { error: /shownCommand/.test(r.out) ? 'This one installs by running a command of its own, which has to be read and approved in a terminal: claude plugin install.' : oneLine(r.err || r.out || 'That didn’t install.', 300) });
+        }
         else {
           const known = await sh('claude plugin list --json', s.cwd);
           const plugin = pluginList(JSON.parse(known.out)).find((p) => p.id === data.id);
