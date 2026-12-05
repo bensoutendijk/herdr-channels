@@ -104,10 +104,11 @@ function elicitationHtml(p, { mod }) {
 }
 
 // `who` names the session ("The chat", "This task"); `md` draws markdown; `mod` is the keyboard's command key.
-export function askHtml(p, { who, state = askState(), typed = {}, md = esc, mod = '⌘' }) {
+// `busy`: an answer is on its way, so its buttons wait; `line`: { text, bad } said under them (web/answers.js).
+export function askHtml(p, { who, state = askState(), typed = {}, md = esc, mod = '⌘', busy = false, line = null }) {
   const o = { who, state, typed, md, mod };
-  if (p.kind === 'elicitation') return elicitationHtml(p, o);
-  if (p.plan) return planHtml(p, o);
-  if (p.kind === 'question' && p.questions?.length) return questionHtml(p, o);
-  return permissionHtml(p, o);
+  let html = p.kind === 'elicitation' ? elicitationHtml(p, o) : p.plan ? planHtml(p, o) : p.kind === 'question' && p.questions?.length ? questionHtml(p, o) : permissionHtml(p, o);
+  if (busy) html = html.replace(/<button class="(btn|qopt)/g, '<button disabled class="$1');
+  if (line) html = html.replace(/<\/div>$/, `<div class="ask-line${line.bad ? ' bad' : ''}" role="${line.bad ? 'alert' : 'status'}">${esc(line.text)}</div></div>`);
+  return html;
 }

@@ -36,10 +36,11 @@ import { commandList, modelList, refusal, serverList, slashOf, usageList, WEB as
 import { createThreads, readLines, THREADS } from './threads.mjs';
 import { createCatalog } from './catalog.mjs';
 import { createMarks } from './web-marks.mjs';
+import { aidOf, createAnswered } from './web-answered.mjs';
 import { createSearch } from './web-search.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
-import { hostClient } from './host/client.mjs';
+import { HostGone, hostClient } from './host/client.mjs';
 import { OLD_HOST, workingOf } from './hosted.mjs';
 import { mentionList } from './web-mention.mjs';
 import { QUEUE_ACTIONS, QUEUE_PROTOCOL, queueAction, queuedView } from './web-queue.mjs';
@@ -1315,6 +1316,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
 
   const uploads = dir ? join(dir, 'uploads') : null;
   const marks = createMarks(dir);
+  const answered = createAnswered(dir);
   const search = createSearch({ parse: (text) => parseThread(text) });
   // "Continue when the limit resets" (bin/limit-wait.mjs): kept here, so no page has to stay open.
   const waits = createLimitWaits({ file: dir ? join(dir, 'limit-waits.json') : null, send: (w) => goOn(w), changed: () => lookList({ all: true }), log: (m) => log(m) });
@@ -1713,6 +1715,28 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     try { await give(text); } catch (err) { return done({ error: err.message }, 502); }
     return done({ ok: true, hosted: true, ...note });
   }
+  // Answers a held prompt: a task's on another computer there, one the host holds through it, else the prompt hook's.
+  async function answerChat(res, data) {
+    const asker = typeof data.id === 'string' ? far?.askedBy?.(data.id) : null;
+    if (asker) {
+      // Its question was news for its channel here too: that is taken back.
+      if (await onward(res, { ref: asker }, 'POST', 'chat-answer', {}, data) === 200 && !features) await run(['answered', asker]).catch((err) => log(err.message));
+      return undefined;
+    }
+    const own = await answerHosted(data);
+    if (own) return send(res, own.code, own.body);
+    // With the host not answering, what it holds isn't known: nothing is said gone.
+    if (host && !hostUp) return send(res, 503, { error: 'The session host isn’t answering right now, so nothing was sent.' });
+    if (!promptDir) return send(res, 404, { error: 'Not something this page can do.' });
+    const record = P.pendingPrompts(promptDir).find((p) => p.id === data.id && SESSION.test(p.session_id));
+    if (!record) return send(res, 409, { error: 'That was already answered.', gone: true });
+    if (data.decision === 'always' || data.mode) return send(res, 422, { error: 'This session’s terminal only takes yes or no from here.' });
+    const answer = chatAnswer(record, data);
+    let result;
+    try { result = await P.deliverAnswer(promptDir, record, answer); } catch (err) { return send(res, 422, { error: oneLine(err.message, 300) }); }
+    lookList({ all: true });
+    return result === 'applied' || result === 'answered_elsewhere' ? send(res, 200, { ok: true }) : send(res, 422, { error: 'The chat didn\'t take the answer. Try again.' });
+  }
   // The page's answer to what a hosted chat asks, or null when no such request is the host's.
   async function answerHosted(data) {
     if (!host) return null;
@@ -1746,7 +1770,12 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
           if (updates.length) result = { ...result, updatedPermissions: updates };
         }
       }
-      try { await host.answer(h.id, record.id, result); } catch (err) { return { code: 409, body: { error: err.message } }; }
+      try { await host.answer(h.id, record.id, result); } catch (err) {
+        // The host gone or slow is no answer: the page keeps what it sent and tries again.
+        if (err instanceof HostGone) return { code: 503, body: { error: err.message } };
+        if (/didn’t answer|ECONNRESET|socket hang up/.test(err.message)) return { code: 503, body: { error: err.message, maybe: true } };
+        return { code: 409, body: { error: err.message, gone: /already answered/.test(err.message) } };
+      }
       // A task's question was news for its channel: the store takes that back.
       const machine = listText ? JSON.parse(listText).machine : null;
       if (!features && machine && !hostedChats.has(h.id)) await run(['answered', `${machine}/${h.id}`]).catch((err) => log(err.message));
@@ -2231,11 +2260,16 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const there = await farTask(data.ref);
       if (there) return onward(res, there, 'POST', path, {}, data);
     }
-    const asker = path === 'chat-answer' && typeof data.id === 'string' ? far?.askedBy?.(data.id) : null;
-    if (asker) {
-      // Its question was news for its channel here too: that is taken back.
-      if (await onward(res, { ref: asker }, 'POST', path, {}, data) === 200 && !features) await run(['answered', asker]).catch((err) => log(err.message));
-      return undefined;
+    // An answer to a held prompt goes once (bin/web-answered.mjs): the same answer sent again is told it went.
+    if (path === 'chat-answer') {
+      const r = await answered.once(`${data.id ?? ''}`, aidOf(data), async () => {
+        const cap = { req: null, writeHead(code) { this.code = code; }, end(d) { this.data = d; } };
+        await answerChat(cap, data);
+        let body = {};
+        try { body = JSON.parse(`${cap.data ?? '{}'}`); } catch { /* none */ }
+        return { code: cap.code ?? 500, body };
+      });
+      return send(res, r.code, r.body);
     }
     if (Array.isArray(data.files) && data.files.length) {
       if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
@@ -2356,19 +2390,6 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
     }
     if (path === 'task-stop') return send(res, 422, { error: 'That task can’t be stopped from here: the session host doesn’t run it.' });
-    if (path === 'chat-answer') {
-      const own = await answerHosted(data);
-      if (own) return send(res, own.code, own.body);
-      if (!promptDir) return send(res, 404, { error: 'Not something this page can do.' });
-      const record = P.pendingPrompts(promptDir).find((p) => p.id === data.id && SESSION.test(p.session_id));
-      if (!record) return send(res, 409, { error: 'That was already answered.' });
-      if (data.decision === 'always' || data.mode) return send(res, 422, { error: 'This session’s terminal only takes yes or no from here.' });
-      const answer = chatAnswer(record, data);
-      let result;
-      try { result = await P.deliverAnswer(promptDir, record, answer); } catch (err) { return send(res, 422, { error: oneLine(err.message, 300) }); }
-      lookList({ all: true });
-      return result === 'applied' || result === 'answered_elsewhere' ? send(res, 200, { ok: true }) : send(res, 422, { error: 'The chat didn\'t take the answer. Try again.' });
-    }
     if (path === 'claude-permission' || path === 'claude-memory' || path === 'claude-plugin') {
       const s = await configFor({ channel: data.channel, ref: data.ref });
       if (s.error) return send(res, 422, { error: s.error });

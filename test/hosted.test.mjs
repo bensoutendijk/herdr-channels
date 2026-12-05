@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { LOCAL, readStore, updateStore } from '../bin/channels.mjs';
 import { answerPrompt, attendChat, closeArchived, hostedPrompt, messageId, moveChat, moveIdle, moveTask, permissionModeOf, restResolved, startTask, taskSpec, trusted, NO_HOST } from '../bin/hosted.mjs';
 import { hostedView } from '../bin/harness/claude.mjs';
+import { HostGone } from '../bin/host/client.mjs';
 import { queueMessage, waitingFor } from '../bin/feed.mjs';
 import { readJournal, writeJournal } from '../bin/host/store.mjs';
 import { createApp, parseThread } from '../bin/web.mjs';
@@ -374,6 +375,26 @@ test('the web app sends to, stops and answers a hosted chat through the host', a
   assert.deepEqual(host.calls.at(-1), ['interrupt', SID]);
   assert.equal((await post('chat-answer', { id: 'toolu_1', decision: 'allow' })).status, 200);
   assert.deepEqual(host.calls.at(-1), ['answer', SID, 'toolu_1', { behavior: 'allow', updatedInput: { command: 'touch x' } }]);
+});
+
+test('an answer sent again with its id is told it went and isn’t given twice; one from elsewhere is told the prompt is gone', async (t) => {
+  const request = { id: 'toolu_1', kind: 'permission', tool: 'Bash', input: { command: 'touch x' }, asked_at: '2026-01-05T10:00:00.000Z' };
+  const sessions = [session({ state: 'waiting', requests: [request] })];
+  const host = fakeHost({ sessions });
+  const answer = host.answer;
+  // The host takes it once: after that the request is no longer held.
+  host.answer = async (...args) => { sessions[0].requests = []; return answer(...args); };
+  const { post } = await web(t, { host });
+  assert.equal((await post('chat-answer', { id: 'toolu_1', decision: 'allow', aid: 'aid-first-1' })).status, 200);
+  const again = await post('chat-answer', { id: 'toolu_1', decision: 'allow', aid: 'aid-first-1' });
+  assert.deepEqual([again.status, again.already], [200, true]);
+  assert.equal(host.calls.filter((c) => c[0] === 'answer').length, 1);
+  const other = await post('chat-answer', { id: 'toolu_1', decision: 'deny', aid: 'aid-other-2' });
+  assert.deepEqual([other.status, other.gone], [409, true]);
+  // With the host not answering, nothing is said gone: the page keeps the answer and tries again.
+  host.answer = async () => { throw new HostGone('The session host isn’t running on this computer.'); };
+  sessions[0].requests = [{ ...request, id: 'toolu_2' }];
+  assert.equal((await post('chat-answer', { id: 'toolu_2', decision: 'allow', aid: 'aid-third-3' })).status, 503);
 });
 
 test('a message to a chat not on the host yet moves it first, or says why it can’t', async (t) => {

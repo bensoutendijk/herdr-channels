@@ -32,6 +32,7 @@ import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
 import { jobsOf, workHtml as stripHtml } from './work.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
 import { answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
+import { createAnswers } from './answers.js';
 import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -100,6 +101,14 @@ const S = {
   panKey: null,
   html: {},
 };
+// What is half done in a held prompt's form, kept through a reload, and its answers sent once (web/answers.js).
+const A = createAnswers({
+  S,
+  render: () => render(),
+  sidOf: (id) => Object.entries(S.data?.chat_prompts ?? {}).find(([, p]) => p.id === id)?.[0] ?? null,
+  far: (sid) => { const t = everyTask().find((x) => x.session_id === sid); return Boolean(t && S.data?.machine && t.machine !== S.data.machine); },
+  boxOf: (sid) => (current()?.chat?.session_id === sid ? 'say' : 'tsay'),
+});
 
 // ---------- the store ----------
 const allChannels = () => S.data?.channels ?? [];
@@ -250,6 +259,7 @@ function connect() {
     connect();
     look();
     settlePending();
+    A.settle(S.data);
     // The address is acted on once what it names is known: after a reload that is now, not at the first draw.
     if (routeKey() !== S.routedKey) routed(); else render();
   });
@@ -371,11 +381,12 @@ const PAGE = document.querySelector('meta[name="channels-page"]')?.content ?? nu
 const RESUME = 'channels:resume';
 const stale = () => Boolean(PAGE && S.ver?.page && S.ver.page !== PAGE);
 function quiet() {
-  if (S.overlay || S.layer || S.lightbox || S.menu || S.voice || S.picks.size) return false;
-  if (Object.values(S.data?.chat_prompts ?? {}).some((p) => S.asks.has(p.id) || Object.entries(S.typed).some(([k, v]) => v && k.startsWith(`${p.id}:`)))) return false;
+  if (S.overlay || S.layer || S.lightbox || S.menu || S.voice) return false;
+  // A form half filled in is kept through the load (web/answers.js), unless this browser keeps nothing.
+  if (!A.quiet() && (S.picks.size || Object.values(S.data?.chat_prompts ?? {}).some((p) => S.asks.has(p.id) || Object.entries(S.typed).some(([k, v]) => v && k.startsWith(`${p.id}:`))))) return false;
   if ([...S.atts.values()].some((l) => l.length) || S.reply.size || [...S.pending.values()].some((l) => l.length)) return false;
   const el = document.activeElement;
-  if (el?.matches?.('input, textarea, [contenteditable]') && !el.matches('#say, #tsay') && el.value) return false;
+  if (el?.matches?.('input, textarea, [contenteditable]') && !el.matches('#say, #tsay') && !(el.dataset.typed != null && A.quiet()) && el.value) return false;
   return document.hidden || Date.now() - S.typedAt > 3000;
 }
 function freshen() {
@@ -405,7 +416,8 @@ async function look() {
     const key = `${t.said?.at ?? ''}:${t.state}`;
     if (S.reads.get(ref)?.key === key) continue;
     S.reads.set(ref, { key, summary: null });
-    S.picks.delete(ref);
+    // Picks kept from before a reload stay while they were made for this same question.
+    if (S.picks.get(ref)?.key !== key) S.picks.delete(ref);
     fetch(`/api/task?ref=${encodeURIComponent(ref)}`).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d?.summary) { S.reads.set(ref, { key, summary: d.summary }); render(); } }).catch(() => {});
   }
 }
@@ -1164,16 +1176,13 @@ function hostLinesHtml(sid, what, said = null) {
 }
 
 // A request the page holds whole (web/ask.js): the chat's, or a task's that the session host runs.
-const heldAsk = (p, who) => askHtml(p, { who, state: S.asks.get(p.id), typed: S.typed, md: (text) => bubbles(text, (s) => s).map((b) => b.html).join(''), mod: MAC ? '⌘' : 'Ctrl ' });
+const heldAsk = (p, who) => askHtml(p, { who, state: S.asks.get(p.id), typed: S.typed, md: (text) => bubbles(text, (s) => s).map((b) => b.html).join(''), mod: MAC ? '⌘' : 'Ctrl ', busy: A.busy(p.id), line: A.line(p.id) });
 const askOf = (id) => Object.values(S.data?.chat_prompts ?? {}).find((p) => p.id === id) ?? null;
 const taskAsk = (t) => (t?.session_id && !t.dismissed ? S.data?.chat_prompts?.[t.session_id] ?? null : null);
 const askStateOf = (id) => { if (!S.asks.has(id)) S.asks.set(id, askState()); return S.asks.get(id); };
-// An answer to a held request. What was picked and typed goes once it is taken.
-async function reply(id, answer) {
-  if (!(await post('chat-answer', { id, ...answer }))) return;
-  S.asks.delete(id);
-  for (const k of Object.keys(S.typed)) if (k.startsWith(`${id}:`)) delete S.typed[k];
-}
+// An answer to a held request. What was picked and typed goes once it is taken; until then it is kept, and an answer
+// that got no reply goes again by itself (web/answers.js).
+const reply = (id, answer) => A.send(id, { id, ...answer });
 const noteOf = (id) => `${S.typed[`${id}:note`] ?? ''}`.trim();
 // On a question's last step the answers go; before it, the next one shows.
 async function stepOn(p, state) {
@@ -1184,8 +1193,8 @@ async function stepOn(p, state) {
 
 function chatDockHtml(c) {
   const p = chatPrompt(c);
-  if (!p) return stuckHtml(c.chat?.session_id, 'The chat', '<span class="help">Stop ends the turn it is in.</span>');
-  return heldAsk(p, 'The chat');
+  if (!p) return A.goneHtml(c.chat?.session_id) + stuckHtml(c.chat?.session_id, 'The chat', '<span class="help">Stop ends the turn it is in.</span>');
+  return A.goneHtml(c.chat?.session_id) + heldAsk(p, 'The chat');
 }
 
 function taskHtml() {
@@ -1362,7 +1371,7 @@ function render() {
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
     shellCards($('#tshells'), inTask && t ? `task:${refOf(t)}` : null, t?.session_id);
-    put('pan-dock', inTask && t ? `${S.trouble && S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
+    put('pan-dock', inTask && t ? `${S.trouble && S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${A.goneHtml(t.session_id)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     // After a reload, a task that was being read further back opens where it was.
@@ -1412,6 +1421,8 @@ function render() {
   const total = allChannels().filter((x) => !x.archived_at).reduce((n, x) => n + needCount(x), 0);
   badge(total);
   document.title = `${total ? `(${total}) ` : ''}${P ? 'Pages' : c ? (c.everything ? 'Everything' : `#${c.name}`) : 'Channels'}`;
+  A.touch(); // what a form holds now is kept
+  A.drawn(); // and the cursor goes back in its box after a load
 }
 
 // What follows a change of address: the right conversations, the draft of the channel now shown, the task seen.
@@ -1519,7 +1530,7 @@ async function say(text, files = [], { later = false } = {}) {
   const held = chatPrompt(c);
   // A tool server's request is answered by its own buttons: words typed meanwhile are a message like any other.
   // One held for the turn's end (⌘↵) is no answer to what is being asked.
-  if (!later && answersAsk(held, words)) { if (!(await post('chat-answer', saidAnswer(held, words)))) back(); return; }
+  if (!later && answersAsk(held, words)) { if (await post('chat-answer', { ...saidAnswer(held, words), aid: A.aidFor(held.id) })) A.answered(held.id); else back(); return; }
   const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
   // One left for the turn's end is shown in the queue above the box, not in the conversation.
   if (!later) S.pending.set(c.id, [...(S.pending.get(c.id) ?? []), mine]);
@@ -1537,11 +1548,12 @@ async function say(text, files = [], { later = false } = {}) {
 async function tell(ref, text, files = [], { later = false } = {}) {
   const words = text.trim();
   if (!ref || (!words && !files.length)) return;
-  S.picks.delete(ref);
   // What a task asks on this page is answered by the words, as the chat's own question is.
   const asking = later || files.length ? null : taskAsk(taskByRef(ref));
   if (answersAsk(asking, words)) {
-    if (!(await post('chat-answer', saidAnswer(asking, words)))) { const ta = $('#tsay'); if (S.route.task === ref && !ta.value) { ta.value = words; grow(ta); } }
+    if (await post('chat-answer', { ...saidAnswer(asking, words), aid: A.aidFor(asking.id) })) { A.answered(asking.id); A.picked(ref); return; }
+    const ta = $('#tsay');
+    if (S.route.task === ref && !ta.value) { ta.value = words; grow(ta); }
     return;
   }
   // It shows at once, as sent, and settles when the task's conversation has it.
@@ -1551,6 +1563,7 @@ async function tell(ref, text, files = [], { later = false } = {}) {
   const f = $('#tfeed');
   if (f) f.scrollTop = f.scrollHeight;
   const r = await post('task-send', { ref, text: words, files: files.map((f) => f.id), ...(later ? { later } : {}) });
+  if (r) A.picked(ref); // a question's picks go once the answer is taken
   if (r?.shell) { S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p !== mine)); render(); }
   if (!r) {
     if (files.length) S.atts.set(`t:${ref}`, [...files.map((f) => ({ ...f, key: f.id, sub: 'Not sent yet' })), ...(S.atts.get(`t:${ref}`) ?? [])]);
@@ -3117,6 +3130,9 @@ const ACTS = {
   'cmds-pick': (el) => { const { box, name } = el.dataset; S.overlay = null; render(); editAgain(box, `/${name} `); },
   'code-copy': (el) => copy(el.closest('.code').querySelector('pre').textContent),
   'pre-copy': (el) => copy(el.parentElement.querySelector('pre').textContent),
+  'gone-put': (el) => A.goneAct(el, 'put'),
+  'gone-copy': (el) => A.goneAct(el, 'copy'),
+  'gone-x': (el) => A.goneAct(el, 'x'),
   files: (el) => openFiles(el.dataset.in === 'task'),
   'open-file': (el) => openFiles(Boolean(el.closest('#pan')), el.dataset.path, Number(el.dataset.line) || null),
   // A message that ended on an error goes back in its box, to be sent again.
@@ -3559,7 +3575,10 @@ function start() {
     return true;
   };
   // A box in such a form: kept as it is typed, and Enter in a one-line one goes on.
-  for (const ev of ['input', 'change']) app.addEventListener(ev, (e) => { const key = e.target.dataset?.typed; if (key == null) return; S.typed[key] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; render(); });
+  for (const ev of ['input', 'change']) app.addEventListener(ev, (e) => { const key = e.target.dataset?.typed; if (key == null) return; S.typed[key] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; A.typing(e.target); render(); });
+  app.addEventListener('focusin', (e) => A.typing(e.target));
+  app.addEventListener('focusout', (e) => A.left(e.target, e.relatedTarget));
+  addEventListener('pagehide', () => A.save());
   app.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.shiftKey || e.metaKey || e.ctrlKey || e.isComposing || e.keyCode === 229 || !e.target.matches?.('input[data-enter]')) return;
     e.preventDefault();
@@ -3715,6 +3734,7 @@ function start() {
   setInterval(pollWork, 1000);
   setInterval(() => { for (const el of document.querySelectorAll('[data-since]')) el.textContent = elapsed(el.dataset.since); }, 1000);
   setInterval(() => { settlePending(); render(); }, 5000); // ages move on, and a message that never landed stops waiting
+  setInterval(() => A.settle(S.data), 2000); // a prompt gone from the list is said gone; an answer not taken goes again
 }
 
 start();

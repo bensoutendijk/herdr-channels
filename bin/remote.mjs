@@ -284,7 +284,7 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
       const only = (o) => ({ ...(o ?? {}), ...(o?.ref === undefined ? {} : { ref: ref(a) }), ...(o?.session === undefined ? {} : { session: a.id }) });
       if (path === 'chat-answer') {
         const held = (await client.status()).sessions?.find((h) => h.id === a.id)?.requests ?? [];
-        if (!held.some((r) => r.id === a.data?.id)) return reply(409, 'application/json', Buffer.from(JSON.stringify({ error: 'That was already answered.' })));
+        if (!held.some((r) => r.id === a.data?.id)) return reply(409, 'application/json', Buffer.from(JSON.stringify({ error: 'That was already answered.', gone: true })));
       }
       const r = await (await appHere()).answer({ method, path, query: only(a.query), data: method === 'POST' ? only(a.data) : null });
       return reply(r.code, r.type, r.body);
