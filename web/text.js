@@ -338,7 +338,7 @@ export function promptOptions(lines = []) {
 export function running(iso, now = Date.now()) {
   const t = Date.parse(iso ?? '');
   if (!Number.isFinite(t)) return '';
-  const s = Math.max(0, Math.round((now - t) / 1000));
+  const s = Math.max(0, Math.floor((now - t) / 1000));
   const two = (n) => String(n).padStart(2, '0');
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m ${two(s % 60)}s`;
@@ -373,11 +373,12 @@ export const routineSlug = (text) => `${text ?? ''}`.trim().toLowerCase().replac
 export function age(iso, now = Date.now()) {
   const t = Date.parse(iso ?? '');
   if (!Number.isFinite(t)) return '';
-  const min = Math.max(0, Math.round((now - t) / 60_000));
+  // Whole units gone by: "now" for the first minute, "1m" from 60 s, never rounded up to what hasn't been yet.
+  const min = Math.max(0, Math.floor((now - t) / 60_000));
   if (min < 1) return 'now';
   if (min < 60) return `${min}m`;
-  if (min < 48 * 60) return `${Math.round(min / 60)}h`;
-  return `${Math.round(min / 1440)}d`;
+  if (min < 48 * 60) return `${Math.floor(min / 60)}h`;
+  return `${Math.floor(min / 1440)}d`;
 }
 
 // "Today 9:12 AM", "Yesterday 4:05 PM", "Nov 3, 2:10 PM".
@@ -390,6 +391,12 @@ export function dayLine(iso, now = new Date()) {
   if (days === 1) return `Yesterday ${time}`;
   return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
+
+// Words that only say again what is beside them ("Working · Working").
+export const sameWords = (a, b) => `${a ?? ''}`.trim().replace(/[.…]+$/, '').toLowerCase() === `${b ?? ''}`.trim().replace(/[.…]+$/, '').toLowerCase();
+// Where a task stands isn't known yet (a list read before its session has said anything): one added in the last two
+// minutes is 'starting', an older one 'unknown' (said so, not guessed at); null when it is known.
+export const standingUnknown = (t, now = Date.now()) => (t.dismissed || t.standing || t.state === 'failed' ? null : now - Date.parse(t.added_at ?? 0) < 120_000 ? 'starting' : 'unknown');
 
 // A conversation the page holds (`had`: a run of its items to its end, as of `v`), with what the server says it
 // gained since (`d`: items changed in place, items added at the end, the ids of items taken out, and the facts

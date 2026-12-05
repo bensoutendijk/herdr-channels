@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createProgress } from '../bin/host/progress.mjs';
-import { parseThread, threadReader } from '../bin/web.mjs';
+import { parseThread, threadReader, turnOf } from '../bin/web.mjs';
 import { advance, createPacer, tidyPartial, turnLine } from '../web/stream.js';
 import { headline, jobsOf, workHtml } from '../web/work.js';
 
@@ -97,6 +97,30 @@ test('a session with no recorded turn ends counts each turn from its own message
   assert.equal(r.result().replied, true);
   r.line(user('two', '2026-12-04T11:00:00Z'));
   assert.deepEqual([r.result().replied, r.result().turnAt], [false, '2026-12-04T11:00:00Z']);
+});
+
+test('a turn that ended is timed no more, and a command on its own is no turn for the next message to inherit', () => {
+  const r = threadReader();
+  const q = (content, at) => line({ type: 'queue-operation', operation: 'enqueue', timestamp: at, content });
+  r.line(q('/model sonnet', '2026-12-04T10:00:00Z'));
+  r.line(line({ type: 'user', uuid: 'c', timestamp: '2026-12-04T10:00:00Z', message: { role: 'user', content: '<command-name>/model</command-name>' } }));
+  r.line(line({ type: 'system', subtype: 'local_command', uuid: 'o', timestamp: '2026-12-04T10:00:00Z', content: '<local-command-stdout>Set model to Sonnet</local-command-stdout>' }));
+  assert.deepEqual([r.result().working, r.result().turnAt], [false, null]);
+  r.line(q('hi', '2026-12-04T10:00:40Z'));
+  r.line(user('hi', '2026-12-04T10:00:40Z'));
+  assert.equal(r.result().turnAt, '2026-12-04T10:00:40Z', 'from its own message, not the command before it');
+  r.line(said([{ type: 'text', text: 'Hello.' }], 'end_turn', '2026-12-04T10:00:41Z'));
+  assert.equal(r.result().turnAt, null, 'the reply ended: the next turn has no line yet');
+  r.line(q('bye', '2026-12-04T10:01:30Z'));
+  assert.equal(r.result().turnAt, '2026-12-04T10:01:30Z');
+});
+
+test('the host’s word on when a turn began stands in until the transcript has the turn', () => {
+  assert.equal(turnOf(false, '2026-12-04T10:00:00Z', '2026-12-04T10:00:00Z'), null);
+  assert.equal(turnOf(true, null, '2026-12-04T10:05:00Z'), '2026-12-04T10:05:00Z');
+  assert.equal(turnOf(true, '2026-12-04T10:00:00Z', '2026-12-04T10:05:00Z'), '2026-12-04T10:05:00Z', 'the transcript’s is of a turn before');
+  assert.equal(turnOf(true, '2026-12-04T10:05:00.300Z', '2026-12-04T10:05:00Z'), '2026-12-04T10:05:00.300Z');
+  assert.equal(turnOf(true, '2026-12-04T10:00:00Z', null), '2026-12-04T10:00:00Z');
 });
 
 test('thinking that has words is a folded step, and a compaction says from how much', () => {

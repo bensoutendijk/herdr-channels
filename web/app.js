@@ -30,7 +30,7 @@ import { highlight } from './highlight.js';
 import { ic, st } from './icons.js';
 import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
 import { jobsOf, workHtml as stripHtml } from './work.js';
-import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
+import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, sameWords, scheduleParts, scheduleSpec, standingUnknown, took, waitsOf } from './text.js';
 import { answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
 import { joinWords, listen, listMics, openMic, unheard, WHY } from './voice.js';
 
@@ -130,9 +130,10 @@ const everyTask = () => allChannels().flatMap((c) => (c.tasks ?? []).map((t) => 
 const taskByRef = (ref) => everyTask().find((t) => refOf(t) === ref) ?? null;
 // The tasks a channel's chat can speak of: its own, and every channel's for Everything.
 const tasksFor = (c) => (c?.everything ? everyTask() : (c?.tasks ?? []).map((t) => ({ ...t, channel: c.name })));
-const ringOf = (t) => (t.dismissed ? st.d : needs(t) ? st.n : t.standing === 'working' ? st.w : t.state === 'failed' ? st.f : st.r);
-const stateWords = (t) => (t.dismissed ? 'Resolved' : needs(t) ? 'Needs you' : t.standing === 'working' ? 'Working' : t.state === 'failed' ? 'Stopped' : t.unread ? 'New replies' : t.standing === 'ready' ? 'Ready for review' : 'Idle');
-const stateClass = (t) => (t.dismissed ? '' : needs(t) ? 'need-tx' : t.standing === 'working' ? 'acc-tx' : t.state === 'failed' ? 'warn-tx' : t.unread ? 'acc-tx' : t.standing === 'ready' ? 'ok-tx' : '');
+const unknownOf = (t) => standingUnknown(t);
+const ringOf = (t) => (t.dismissed ? st.d : needs(t) ? st.n : t.standing === 'working' || unknownOf(t) === 'starting' ? st.w : t.state === 'failed' ? st.f : unknownOf(t) ? st.u : st.r);
+const stateWords = (t) => (t.dismissed ? 'Resolved' : needs(t) ? 'Needs you' : t.standing === 'working' ? 'Working' : t.state === 'failed' ? 'Stopped' : unknownOf(t) === 'starting' ? 'Starting…' : unknownOf(t) ? 'State unknown' : t.unread ? 'New replies' : t.standing === 'ready' ? 'Ready for review' : 'Idle');
+const stateClass = (t) => (t.dismissed ? '' : needs(t) ? 'need-tx' : t.standing === 'working' || unknownOf(t) === 'starting' ? 'acc-tx' : t.state === 'failed' ? 'warn-tx' : unknownOf(t) ? '' : t.unread ? 'acc-tx' : t.standing === 'ready' ? 'ok-tx' : '');
 const machineIcon = (m) => (m === 'cloud' ? 'cloud' : (m === S.data?.machine) === !S.data?.web ? 'laptop' : 'server');
 
 // ---------- addresses ----------
@@ -424,6 +425,8 @@ function settlePending() {
     S.pending.set(ref, list.filter((p) => waits(p, th, 60_000)));
   }
 }
+// Whether a turn is under way, or about to be, as a message is sent: one sent then waits behind it.
+const turning = (sid, pending = []) => Boolean(sid && S.threads.get(sid)?.working) || pending.some((p) => !p.read);
 // Whether a message sent from here still waits to show in its conversation. It stops waiting when the conversation
 // has it, when a turn that began after it has ended (it was taken some other way: a command, an answer in place),
 // or after a while.
@@ -927,16 +930,23 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const info = th?.session ? S.data?.hosted?.[th.session] ?? null : null;
   const box = chat ? 'say' : 'tsay';
   const unread = unreadOf(info, pending, items);
+  // A message the host had and has handed to the session is read, though the transcript may not have it yet: it
+  // shows as sent, and keeps nothing working.
+  for (const p of pending) { const q = unread.of.get(p); if (q) p.uuid = q.uuid; else if (p.uuid && canQueue(info) && !info.queued.some((x) => x.uuid === p.uuid)) p.read = true; }
   const cap = (q) => (q && th?.working ? unreadCap({ sid: th.session, box, q }) : `<span class="cap">${th?.working ? 'Waiting its turn' : 'Sending'}</span>`);
-  for (const p of pending) out.push(mineHtml(p, { attrs: 'style="opacity:.6"', bar: false, cap: cap(unread.of.get(p)) }));
+  // Only a message sent while a turn was under way waits behind it; the one that starts a turn is sending until read.
+  const capOf = (p) => (p.read ? '' : p.behind ? cap(unread.of.get(p)) : '<span class="cap">Sending</span>');
+  for (const p of pending) out.push(mineHtml(p, { attrs: p.read ? '' : 'style="opacity:.6"', bar: false, cap: capOf(p) }));
   for (const q of unread.more) out.push(mineHtml({ text: q.text, files: q.files }, { attrs: 'style="opacity:.6"', bar: false, cap: cap(q) }));
+  const unsent = pending.filter((p) => !p.read);
   const last = items[items.length - 1];
   // A task that waits on you isn't working, though its turn hasn't ended: its question is what shows.
   const asks = chat ? chatPrompt(chat) : null;
   const waits = Boolean(asks || (task && th?.working && !task.dismissed && (taskAsk(task) || needs(task))));
-  const working = !asks && ((Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || pending.length > 0);
+  const working = !asks && ((Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || unsent.length > 0);
   if (waits) out.push(`<div class="live waits">${st.n}<span>Needs your input</span></div>`);
-  if (working) {
+  // A reply to a message read but not yet in the conversation is still drawn as it is written, turn over or not.
+  if (working || pending.some((p) => p.read)) {
     const sid = chat ? chat.chat?.session_id : task?.session_id;
     // What it is writing now, until the conversation has it.
     const whole = sid ? S.partials.get(sid) : null;
@@ -947,7 +957,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     }
     // Its reply is done and only what it left running keeps it going: the strip says that, not "Working".
     const behind = !whole && !pending.length && th?.replied && jobsOf(th, S.live.get(sid) ?? {}).running.length;
-    if (!behind) out.push(...liveHtml(th, sid));
+    if (working && !behind) out.push(...liveHtml(th, sid, unsent[0]));
   } else if (chat && !asks && last?.t === 'ai') {
     // One question at a time: the task the chat just spoke of when it waits on you, else the one waiting longest.
     const waiting = liveTasks(chat.everything ? { tasks: everyTask() } : chat).filter(needs);
@@ -992,10 +1002,12 @@ function progressed({ session, ...at }) {
     if (follow && !S.route.m) feed.scrollTop = feed.scrollHeight;
   }
 }
-function liveHtml(th, sid) {
+// A turn not yet begun as far as the server knows is timed from the message sent to start it.
+function liveHtml(th, sid, sent = null) {
   const calls = th?.working ? (th.running ?? []).slice(-4) : [];
   const open = S.open.has(`think:${sid}`);
-  if (!calls.length) return [turnLine({ sid: sid ?? '', spin: st.w, clock: clock(th?.turnAt), at: S.doing.get(sid), open, chevron: ic(open ? 'down' : 'right', 13) })];
+  const began = (th?.working && th.turnAt) || (sent ? new Date(sent.at).toISOString() : null);
+  if (!calls.length) return [turnLine({ sid: sid ?? '', spin: st.w, clock: clock(began), at: S.doing.get(sid), open, chevron: ic(open ? 'down' : 'right', 13) })];
   return calls.map((c) => {
     // A command or helper the turn waits on can be left running beside it.
     const aside = ['Bash', 'Agent', 'Task'].includes(c.tool) && !c.background && canQueue(S.data?.hosted?.[th.session]) ? `<button type="button" class="lk bgrun" data-act="run-bg" data-sid="${esc(th.session)}" data-use="${esc(c.use)}" title="Leave it running, and let the turn go on">Run in background</button>` : '';
@@ -1095,7 +1107,7 @@ function chatParts() {
 
 function taskRow(t, { showChannel = false } = {}) {
   const ref = refOf(t);
-  const sub = t.dismissed ? '' : `<span class="${stateClass(t)}">${stateWords(t)}</span>${t.said?.text ? ` · ${esc(t.said.text.replace(/^asks: /, ''))}` : t.doing && t.standing === 'working' ? ` · ${esc(t.doing)}` : ''}`;
+  const sub = t.dismissed ? '' : `<span class="${stateClass(t)}">${stateWords(t)}</span>${t.said?.text ? ` · ${esc(t.said.text.replace(/^asks: /, ''))}` : t.doing && t.standing === 'working' && !sameWords(t.doing, stateWords(t)) ? ` · ${esc(t.doing)}` : ''}`;
   const mark = markOf(S.data, taskKey(ref));
   return `<a class="task${t.dismissed ? ' dim' : ''}" href="${esc(href({ pane: 'tasks', task: ref }))}" data-nav data-ref="${esc(ref)}" style="color:inherit;text-decoration:none">${ringOf(t)}
 <div class="bd"><span class="t">${esc(t.name || 'Task')}${(t.unread && !t.dismissed) || mark.unread ? '<span class="dot" aria-label="Not seen yet"></span>' : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned">${ic('pin', 12)}</span>` : ''}</span>${sub ? `<span class="s">${sub}</span>` : ''}<span class="m">${ic(machineIcon(t.machine), 12)}${esc(t.machine)}${showChannel ? ` · #${esc(t.channel)}` : ''}</span></div>
@@ -1113,7 +1125,7 @@ function listHtml() {
   const opts = { showChannel: Boolean(c?.everything) };
   const done = all.filter((t) => t.dismissed);
   const body = open.length || done.length
-    ? `${group('Pinned', pinned, opts)}${group('Needs you', live.filter(needs), opts)}${group('Working', live.filter((t) => t.standing === 'working'), opts)}${group('Ready for review', live.filter((t) => !needs(t) && t.standing !== 'working'), opts)}
+    ? `${group('Pinned', pinned, opts)}${group('Needs you', live.filter(needs), opts)}${group('Working', live.filter((t) => t.standing === 'working' || unknownOf(t) === 'starting'), opts)}${group('Ready for review', live.filter((t) => !needs(t) && t.standing !== 'working' && !unknownOf(t)), opts)}${group('State unknown', live.filter((t) => unknownOf(t) === 'unknown'), opts)}
 ${done.length ? `<button class="grp" data-act="resolved" style="background:none;border:0;cursor:pointer">${ic(S.resolvedOpen ? 'down' : 'right', 12)}Resolved · ${done.length}</button>${S.resolvedOpen ? done.slice(-40).reverse().map((t) => taskRow(t, opts)).join('') : ''}` : ''}`
     : '<div class="empty" style="padding:40px 24px;text-align:center;color:var(--mut)">No tasks yet. Ask the chat for something, or add one below.<br><button type="button" class="btn" data-act="new-task" style="margin-top:12px">New task</button></div>';
   return `<div class="pan-hd"><span class="ttl">Tasks${c && !c.everything ? ` in #${esc(c.name)}` : ''}</span><span class="sp"></span>${c && !c.archived_at ? `<button type="button" class="ib" data-act="new-task" aria-label="New task" title="New task">${ic('plus', 16)}</button>` : ''}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close tasks" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
@@ -1157,7 +1169,9 @@ const hostedHtml = (c) => hostLinesHtml(c.chat?.session_id, 'chat', S.note?.chan
 function hostLinesHtml(sid, what, said = null) {
   const h = S.data?.hosted?.[sid];
   const lines = [];
-  if (h?.down) lines.push(['bad', `The session host isn’t running on ${h.where ?? 'this computer'}, so this ${what} can’t answer. Installing channels again${h.where ? ' there' : ''} (node install.mjs) starts it.`]);
+  // Gone a moment (a host restarting is back within a second or two): nothing is said until it has been a while.
+  if (h?.down && h.restarting) { /* said only if it stays away */ }
+  else if (h?.down) lines.push(['bad', `The session host isn’t running on ${h.where ?? 'this computer'}, so this ${what} can’t answer. Installing channels again${h.where ? ' there' : ''} (node install.mjs) starts it.`]);
   else if (h?.old) lines.push(['', `${h.where} runs an older channels: stopping it, its model and mode, and its full prompts wait until it updates.`]);
   else if (h?.failed) lines.push(['bad', h.failed]);
   else if (h?.blocked) lines.push(['', h.blocked]);
@@ -1527,7 +1541,7 @@ async function say(text, files = [], { later = false } = {}) {
   // A tool server's request is answered by its own buttons: words typed meanwhile are a message like any other.
   // One held for the turn's end (⌘↵) is no answer to what is being asked.
   if (!later && answersAsk(held, words)) { if (!(await post('chat-answer', saidAnswer(held, words)))) back(); return; }
-  const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
+  const mine = { text: words, at: Date.now(), files, behind: turning(c.chat?.session_id, S.pending.get(c.id)), ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
   // One left for the turn's end is shown in the queue above the box, not in the conversation.
   if (!later) S.pending.set(c.id, [...(S.pending.get(c.id) ?? []), mine]);
   if (S.route.m && current()?.id === c.id) go({ pane: S.route.pane, task: S.route.task, art: S.route.art }, { replace: true }); // back to following the chat
@@ -1552,7 +1566,7 @@ async function tell(ref, text, files = [], { later = false } = {}) {
     return;
   }
   // It shows at once, as sent, and settles when the task's conversation has it.
-  const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
+  const mine = { text: words, at: Date.now(), files, behind: turning(taskByRef(ref)?.session_id, S.pending.get(ref)), ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
   if (!later) S.pending.set(ref, [...(S.pending.get(ref) ?? []), mine]);
   render();
   const f = $('#tfeed');
