@@ -21,6 +21,7 @@ import { createFind } from './find.js';
 import { copyReport, sessionHtml, statusHtml, statusSections } from './info.js';
 import { createPins, createReader } from './marks.js';
 import { markedName, openMarkup } from './markup.js';
+import { createPlace } from './place.js';
 import { createSide } from './side.js';
 import { createPreview, fileCard, outputsHtml, previewHtml, sentFor, sentHtml, sentUrl } from './preview.js';
 import { mentionAt, mentionHtml, mentionPut } from './mention.js';
@@ -165,8 +166,11 @@ function go(to, { replace = false } = {}) {
 function settle() {
   const r = S.route;
   if (!S.data || r.pages) return;
+  // The place opened last, opened from a list a little old, may have gone since.
+  const gone = place.recheck(S.data);
+  const first = everything() ?? openChannels()[0];
+  if (gone) return gone === '/' ? first && go({ channel: first.name }, { replace: true }) : go(gone, { replace: true });
   if (!r.channel || !channelNamed(r.channel)) {
-    const first = everything() ?? openChannels()[0];
     if (first && !r.channel) return go({ channel: first.name }, { replace: true });
   }
   if (r.task) {
@@ -347,16 +351,10 @@ function wantOlder() {
     if (sid && feed && !feed.hidden && feed.offsetParent && feed.scrollTop < 1200 && S.threads.get(sid)?.more && !(S.anchor?.sid === sid)) loadOlder(sid, id);
   }
 }
-// Where the chat is being read, kept for a reload to come back to: the first message in view, and how far down
-// the screen it sits. Nothing is kept while the chat is read at its end.
+// Where a conversation is being read, kept for a reload or a reopened tab to come back to (web/place.js). Nothing is
+// kept while it is read at its end.
 function keepPlace(sid = current()?.chat?.session_id, feed = $('#feed')) {
-  if (!sid || (feed.id === 'feed' ? S.anchor : S.tanchor)) return;
-  try {
-    if (nearBottom(feed)) { sessionStorage.removeItem(`at:${sid}`); return; }
-    const top = feed.getBoundingClientRect().top;
-    const el = [...feed.querySelectorAll('[data-mid]')].find((x) => x.getBoundingClientRect().bottom > top + 4);
-    if (el) sessionStorage.setItem(`at:${sid}`, JSON.stringify({ id: el.dataset.mid, off: Math.round(el.getBoundingClientRect().top - top) }));
-  } catch { /* storage is off: a reload opens at the end */ }
+  place.keep(sid, feed, nearBottom(feed));
 }
 const routeKey = () => `${current()?.id ?? ''}|${S.route.task && taskByRef(S.route.task) ? S.route.task : ''}`;
 
@@ -364,38 +362,33 @@ const routeKey = () => `${current()?.id ?? ''}|${S.route.task && taskByRef(S.rou
 // An update installs by itself, and the server starts again on it by itself. The page then holds code older than
 // the server's (the server says which code it serves; this page carries the id of the code it was drawn from), so it
 // loads itself again: at a moment when nothing would be lost. What is typed in a message box is kept as that box's
-// draft and is back, with the cursor where it was, after the load; anything else half done (a dialog, a menu, a file
-// on its way, a question half answered, a message not yet in the conversation) makes it wait, as does typing.
+// draft and is back, with the cursor where it was, after the load, as are the dialogs that come back after a reload
+// (web/place.js); anything else half done (another dialog, a menu, a file on its way, a question half answered, a
+// message not yet in the conversation) makes it wait, as does typing.
 const RESTART_MS = 15_000;
 const PAGE = document.querySelector('meta[name="channels-page"]')?.content ?? null;
-const RESUME = 'channels:resume';
 const stale = () => Boolean(PAGE && S.ver?.page && S.ver.page !== PAGE);
 function quiet() {
-  if (S.overlay || S.layer || S.lightbox || S.menu || S.voice || S.picks.size) return false;
+  if ((S.overlay && !place.keeps(S.overlay)) || S.layer || S.lightbox || S.menu || S.voice || S.picks.size || side.asking) return false;
   if (Object.values(S.data?.chat_prompts ?? {}).some((p) => S.asks.has(p.id) || Object.entries(S.typed).some(([k, v]) => v && k.startsWith(`${p.id}:`)))) return false;
   if ([...S.atts.values()].some((l) => l.length) || S.reply.size || [...S.pending.values()].some((l) => l.length)) return false;
   const el = document.activeElement;
-  if (el?.matches?.('input, textarea, [contenteditable]') && !el.matches('#say, #tsay') && el.value) return false;
+  if (el?.matches?.('input, textarea, [contenteditable]') && !el.matches('#say, #tsay') && !place.typedKept(el) && el.value) return false;
   return document.hidden || Date.now() - S.typedAt > 3000;
 }
 function freshen() {
   if (!stale()) return;
   clearTimeout(freshen.timer);
   if (!quiet()) { freshen.timer = setTimeout(freshen, 1000); return; }
-  const el = document.activeElement;
   for (const box of ['say', 'tsay']) saveDraft(box);
-  try { sessionStorage.setItem(RESUME, JSON.stringify({ at: Date.now(), box: el?.matches?.('#say, #tsay') ? el.id : null, from: el?.selectionStart ?? null, to: el?.selectionEnd ?? null })); } catch { /* the draft is kept all the same */ }
+  place.saveFocus();
   location.reload();
 }
-// After such a load: the cursor back where it was, once the box has its draft again.
+// After such a load, or any other soon after leaving: the side chat as it was, and the cursor back where it was,
+// once the box has its draft again.
 function resume() {
-  let r = null;
-  try { r = JSON.parse(sessionStorage.getItem(RESUME)); sessionStorage.removeItem(RESUME); } catch { /* none */ }
-  if (!r?.box || Date.now() - r.at > 60_000) return;
-  const el = $(`#${r.box}`);
-  if (!el || el.closest('[hidden]')) return;
-  el.focus();
-  if (r.from != null) el.setSelectionRange(Math.min(r.from, el.value.length), Math.min(r.to ?? r.from, el.value.length));
+  place.sideBack();
+  place.takeFocus();
 }
 // What a held question offers comes from `channels read`: asked for once for each thing a task says.
 async function look() {
@@ -1310,7 +1303,7 @@ const nearBottom = (el) => !el || el.scrollHeight - el.scrollTop - el.clientHeig
 
 function render() {
   const feed = $('#feed');
-  const stick = nearBottom(feed);
+  const stick = nearBottom(feed) && !place.holds('feed');
   const held = new Map([...document.querySelectorAll('pre[data-keep]')].map((el) => [el.dataset.keep, el.scrollHeight - el.scrollTop - el.clientHeight < 24 ? null : el.scrollTop]));
   put('side', sideHtml());
   put('hd', headHtml());
@@ -1347,10 +1340,7 @@ function render() {
   if (P) drawPages();
   if (artOn) { put('art-hd', artHead(art)); put('art-bd', artBody(art)); } else { put('art-hd', ''); put('art-bd', ''); }
   if (stick && !S.route.m) feed.scrollTop = feed.scrollHeight; // the chat is narrower or wider now: still at its end
-  if (S.anchor && S.anchor.sid === c?.chat?.session_id) {
-    const el = document.getElementById(`m-${S.anchor.id}`);
-    if (el) { feed.scrollTop += el.getBoundingClientRect().top - feed.getBoundingClientRect().top - S.anchor.off; S.anchor = null; feed.style.visibility = ''; }
-  }
+  place.apply(feed, c?.chat?.session_id); // after a reload, the chat opens where it was being read
   const pan = $('#pan');
   const open = S.route.pane === 'tasks' && Boolean(c);
   pan.hidden = !open;
@@ -1359,7 +1349,7 @@ function render() {
     const inTask = Boolean(S.route.task);
     const t = inTask ? taskByRef(S.route.task) : null;
     const tfeed = $('#tfeed');
-    const tstick = nearBottom(tfeed) || S.panKey !== S.route.task;
+    const tstick = (nearBottom(tfeed) && !place.holds('tfeed')) || S.panKey !== S.route.task;
     const rows = $('#pan-top .pan-body');
     const at = rows?.scrollTop ?? 0;
     $('#pan-top').className = inTask ? '' : 'list';
@@ -1372,11 +1362,7 @@ function render() {
     $('#add-talk').hidden = !canTalk();
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     // After a reload, a task that was being read further back opens where it was.
-    if (inTask && S.tanchor && t?.session_id === S.tanchor.sid && S.threads.has(S.tanchor.sid)) {
-      const el = tfeed.querySelector(`[data-mid="${CSS.escape(S.tanchor.id)}"]`);
-      if (el) tfeed.scrollTop += el.getBoundingClientRect().top - tfeed.getBoundingClientRect().top - S.tanchor.off;
-      S.tanchor = null;
-    }
+    if (inTask) place.apply(tfeed, t?.session_id);
     S.panKey = S.route.task;
     $('#pan-cmp').hidden = !t || !readable(t);
     if (t) drawControls('tsay');
@@ -1419,6 +1405,7 @@ function render() {
   const total = allChannels().filter((x) => !x.archived_at).reduce((n, x) => n + needCount(x), 0);
   badge(total);
   document.title = `${total ? `(${total}) ` : ''}${P ? 'Pages' : c ? (c.everything ? 'Everything' : `#${c.name}`) : 'Channels'}`;
+  place.sync();
 }
 
 // What follows a change of address: the right conversations, the draft of the channel now shown, the task seen.
@@ -1426,6 +1413,7 @@ function routed() {
   settle();
   connect();
   S.routedKey = routeKey();
+  place.route(location.pathname + location.search);
   const c = current();
   // Arriving somewhere reads it: an unread mark put on it comes off.
   const visit = `${c?.id ?? ''}|${S.route.task ?? ''}`;
@@ -2641,11 +2629,11 @@ const files = createFiles({ S, render, copy, instead: (session, path) => {
 } });
 const preview = createPreview({ S, render, copy, picture: (f) => { S.lightbox = { list: [f], i: 0, from: document.activeElement }; drawLightbox(); } });
 // The files of the chat shown, or of the task beside it; where there is no folder to read, the dialog says why.
-function openFiles(inTask, path = null, line = null) {
+function openFiles(inTask, path = null, line = null, top = null) {
   const t = inTask && S.route.task ? taskByRef(S.route.task) : null;
   const session = t ? t.session_id : current()?.chat?.session_id;
   const why = t && !readable(t) ? `This task runs on ${t.machine}, so its files can’t be opened from here.` : !session ? `This ${t ? 'task' : 'chat'} hasn’t started yet, so it has no folder to show.` : null;
-  files.open({ session, why, path, line });
+  files.open({ session, why, path, line, top });
 }
 // The conversation ⌘F searches: the task beside the chat when it was last used (or is all that shows), else the chat.
 function findTarget(sid = null) {
@@ -2733,6 +2721,20 @@ const side = createSide({
 function openSide(box, question = '') {
   if (!side.open(box, question)) trouble('There is no session here to ask beside: send it a message first.');
 }
+const place = createPlace({
+  S,
+  sids: () => ({ feed: current()?.chat?.session_id ?? null, tfeed: S.route.task ? taskByRef(S.route.task)?.session_id ?? null : null }),
+  loadRun,
+  side,
+  render,
+  say: (text) => trouble(text),
+  open: {
+    files: openFiles,
+    diff: (session, v) => { openDiff(session, { runs: v.runs, file: v.file, cwd: S.threads.get(session)?.cwd ?? null }); if (S.overlay?.kind === 'diff' && v.tab) { S.overlay.tab = v.tab; render(); } },
+    outputs: (session) => { S.overlay = { kind: 'outputs', session }; render(); },
+    channel: (name) => (current()?.name === name ? ACTS['edit-channel']() : null),
+  },
+});
 
 // ---------- going anywhere: the switcher, and the keys ----------
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -3682,7 +3684,7 @@ function start() {
   new ResizeObserver(sizePages).observe($('#pg-bd'));
   loadPages();
   setInterval(() => { if (!document.hidden) loadPages(); }, 15_000); // a page some other channel's task published shows up, and marks the sidebar
-  addEventListener('popstate', () => { S.route = readRoute(); S.overlay = null; routed(); });
+  addEventListener('popstate', () => { S.route = readRoute(); S.overlay = null; place.again(history.state); routed(); });
   addEventListener('keydown', () => { S.typedAt = Date.now(); }, true);
   addEventListener('input', () => { S.typedAt = Date.now(); }, true);
   document.addEventListener('visibilitychange', freshen);
@@ -3706,23 +3708,13 @@ function start() {
     S.data = came.state;
     S.hash = came.hash ?? '';
     for (const t of came.threads ?? []) { S.threads.set(t.session, t); sawArts(t, false); }
-    // A chat that was being read further back opens where it was, not at its end.
-    const sid = current()?.chat?.session_id;
-    const th = sid ? S.threads.get(sid) : null;
-    let at = null;
-    try { at = sid && !S.route.m ? JSON.parse(sessionStorage.getItem(`at:${sid}`) ?? 'null') : null; } catch { /* it opens at its end */ }
-    if (at?.id && th && (th.items.some((i) => i.id === at.id) || th.more)) {
-      S.anchor = { sid, id: at.id, off: Number(at.off) || 0 };
-      if (!th.items.some((i) => i.id === at.id)) {
-        $('#feed').style.visibility = 'hidden';
-        const done = () => { if (S.anchor?.sid === sid) { S.anchor = null; $('#feed').style.visibility = ''; const f = $('#feed'); f.scrollTop = f.scrollHeight; } };
-        loadRun(sid, { from: at.id }).then((d) => { if (!d?.items?.some((i) => i.id === at.id)) done(); });
-        setTimeout(done, 2500);
-      }
-    }
+    // An address that names no place (the installed app's) opens the one open last.
+    if (place.openLast(S.data)) S.route = readRoute();
   }
-  const tsid = S.route.task ? taskByRef(S.route.task)?.session_id : null;
-  try { const at = tsid ? JSON.parse(sessionStorage.getItem(`at:${tsid}`) ?? 'null') : null; if (at?.id) S.tanchor = { sid: tsid, id: at.id, off: Number(at.off) || 0 }; } catch { /* it opens at its end */ }
+  // A conversation that was being read further back opens where it was, not at its end; a dialog open in it, again.
+  if (!S.route.m) place.want('feed', current()?.chat?.session_id);
+  place.want('tfeed', S.route.task ? taskByRef(S.route.task)?.session_id : null);
+  place.again(history.state);
   connect();
   routed();
   loadUsage();

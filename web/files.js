@@ -88,7 +88,7 @@ export function createFiles({ S, render, copy, instead = () => false }) {
     fill('fv-main', fileHtml(o));
     if (o.jump) {
       const sc = document.querySelector('#fv-main .fv-scroll');
-      if (sc) { sc.scrollTop = o.line ? Math.max(0, (o.line - 1) * LINE - sc.clientHeight / 3) : 0; o.jump = false; }
+      if (sc) { sc.scrollTop = o.top ?? (o.line ? Math.max(0, (o.line - 1) * LINE - sc.clientHeight / 3) : 0); o.jump = false; o.top = null; }
     }
   }
   async function loadDir(o, dir) {
@@ -108,9 +108,10 @@ export function createFiles({ S, render, copy, instead = () => false }) {
     o.jump = true;
     draw();
   }
-  // `session` is whose folder; `why` says, instead, that there is none to show.
-  function open({ session = null, why = null, path = null, line = null }) {
-    const o = { kind: 'files', session, why, root: '', q: '', found: null, lists: new Map(), openDirs: new Set(), file: null, line: null, jump: false };
+  // `session` is whose folder; `why` says, instead, that there is none to show. `top`: how far down the file it was
+  // being read, when it opens again after a reload.
+  function open({ session = null, why = null, path = null, line = null, top = null }) {
+    const o = { kind: 'files', session, why, root: '', q: '', found: null, lists: new Map(), openDirs: new Set(), file: null, line: null, jump: false, top };
     S.overlay = o;
     render();
     if (why) return;
