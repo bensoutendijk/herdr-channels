@@ -3117,7 +3117,7 @@ export function inProcess({ dir, deps, run }) {
       const { opts, pos } = parseArgs(rest);
       const input = o.input == null ? Buffer.alloc(0) : Buffer.isBuffer(o.input) ? o.input : Buffer.from(`${o.input}`);
       if (sub === 'send') {
-        if (opts.by != null && opts.by !== 'chat' && opts.by !== 'user') fail('--by is chat (the default: the chat sent it, and hears how the turn ends) or user (the user sent it from the panel).');
+        if (opts.by != null && opts.by !== 'chat' && opts.by !== 'user') fail('--by is chat (the default: the chat wrote it, it arrives marked as the chat\'s, and the chat hears how the turn ends) or user (the user sent it from the panel).');
         const r = await send({ dir, deps, ref: pos[0], text: input.toString('utf8'), wake: null, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped), later: Boolean(opts.later) });
         return { code: 0, out: `${r.delivered_as === 'copy_started' ? r.note : `${r.delivered_as === 'queued' ? 'Queued for' : 'Sent to'} ${r.machine}/${r.id}. ${r.note}`}\n`, err: '' };
       }
