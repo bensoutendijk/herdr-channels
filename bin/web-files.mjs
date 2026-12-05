@@ -16,13 +16,13 @@ const imageType = (path) => IMAGES[/\.[^./]*$/.exec(path)?.[0].toLowerCase()] ??
 // `path` (relative to the folder, absolute, or from "~/") as { root, real, rel }, only when it is inside.
 export function inside(cwd, path, home = null) {
   let root;
-  try { root = realpathSync(cwd); } catch { refuse('This session’s folder isn’t there.'); }
+  try { root = realpathSync(cwd); } catch { refuse('This conversation’s folder isn’t there any more.'); }
   let p = `${path ?? ''}`;
   if (p.includes('\0')) refuse('That isn’t a file’s name.');
   if (home && (p === '~' || p.startsWith('~/'))) p = join(home, p.slice(2));
   let real;
   try { real = realpathSync(resolve(root, p)); } catch { return null; }
-  if (real !== root && !real.startsWith(root.endsWith(sep) ? root : root + sep)) refuse('That is outside this session’s folder, so it isn’t shown here.');
+  if (real !== root && !real.startsWith(root.endsWith(sep) ? root : root + sep)) refuse('That is outside this conversation’s folder, so it isn’t shown here.');
   return { root, real, rel: relative(root, real) };
 }
 
@@ -61,7 +61,7 @@ export async function allFiles(root) {
 
 // The files whose path has every word of `q`, those whose name has it first, shortest first.
 export async function findFiles(cwd, q) {
-  const { real: root } = inside(cwd, '') ?? refuse('This session’s folder isn’t there.');
+  const { real: root } = inside(cwd, '') ?? refuse('This conversation’s folder isn’t there any more.');
   const wants = `${q ?? ''}`.toLowerCase().split(/\s+/).filter(Boolean);
   if (!wants.length) return { files: [], cut: false };
   const hits = (await allFiles(root)).filter((p) => wants.every((w) => p.toLowerCase().includes(w)));
@@ -82,7 +82,7 @@ export async function readFileAt(cwd, path, home = null) {
       if (hits.length > 1) return { choose: hits.slice(0, BROWSE.found) };
       if (hits.length === 1) at = inside(cwd, hits[0]);
     }
-    if (!at) refuse(`There’s no ${path} in this session’s folder.`);
+    if (!at) refuse(`There’s no ${path} in this conversation’s folder.`);
   }
   const st = statSync(at.real);
   if (st.isDirectory()) return { path: at.rel, folder: true };

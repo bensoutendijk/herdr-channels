@@ -250,7 +250,7 @@ test('a tick puts the chat of a waiting run on the session host, which is handed
   const nine = nextNine();
   // No host to reach: the run waits, and says why.
   await tickAt(nine);
-  assert.match(store().channels[0].routines[0].last.waiting.why, /session host/);
+  assert.match(store().channels[0].routines[0].last.waiting.why, /background service/);
   assert.match(readFileSync(join(dir, 'tick.log'), 'utf8'), /couldn't reach #general's chat/);
   const { calls } = await hostUp();
   await tickAt(nine + MIN);
@@ -286,7 +286,7 @@ test('run now sends the prompt at once, marked as run now, and leaves the schedu
   // With no host to take it, the command fails and the run waits.
   const none = run(['routine', 'run', 'general', 'morning-plan']);
   assert.equal(none.status, 1);
-  assert.match(none.stderr, /session host/);
+  assert.match(none.stderr, /background service/);
   const c = store().channels[0];
   assert.match(c.queue[0].text, /^\[routine morning-plan · run now · run rt_\w+@manual-[^\]]+\] #general/);
   assert.deepEqual([c.routines[0].last.kind, c.routines[0].last.status, c.routines[0].done], ['manual', 'queued', null]);

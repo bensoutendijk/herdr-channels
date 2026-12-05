@@ -3,10 +3,10 @@
 import { esc } from './text.js';
 
 export const KINDS = [
-  ['replies', 'Finished responses', 'A chat finishes its turn.'],
+  ['replies', 'Replies', 'A chat finishes its turn.'],
   ['asks', 'Questions and permissions', 'A chat or a task waits for your answer.'],
-  ['routines', 'Scheduled tasks', 'A routine runs, or doesn’t go through.'],
-  ['code', 'Code updates', 'A task finishes or fails.'],
+  ['routines', 'Routines', 'A routine runs, or doesn’t go through.'],
+  ['code', 'Tasks', 'A task finishes or fails.'],
 ];
 
 export const push = { state: 'checking', why: '', note: '', categories: Object.fromEntries(KINDS.map(([k]) => [k, true])), busy: false };
@@ -26,7 +26,7 @@ export function whyNot(w = globalThis) {
 const call = async (path, body) => {
   const r = await fetch(`/api/${path}`, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : undefined);
   const d = await r.json().catch(() => ({}));
-  if (!r.ok || d.error) throw new Error(d.error || 'The server didn’t take it.');
+  if (!r.ok || d.error) throw new Error(d.error || 'Channels didn’t take it. Try again.');
   return d;
 };
 const subscription = async () => (await (await navigator.serviceWorker.getRegistration('/'))?.pushManager.getSubscription()) ?? null;
@@ -40,7 +40,7 @@ const set = (more) => { Object.assign(push, more); drawPush(); };
 async function run(what) {
   if (push.busy) return;
   set({ busy: true, note: '' });
-  try { await what(); } catch (err) { set({ note: err.message || 'That didn’t work.' }); }
+  try { await what(); } catch (err) { set({ note: err.message || 'That didn’t work. Try again.' }); }
   set({ busy: false });
 }
 
@@ -93,7 +93,7 @@ const pick = (kind) => run(async () => {
 const test = () => run(async () => {
   const sub = await subscription();
   await call('push-test', { endpoint: sub?.endpoint ?? '' });
-  set({ note: 'Sent. If nothing shows, check this computer’s notification settings for the browser.' });
+  set({ note: 'Sent. If nothing shows, check the notification settings for this browser.' });
 });
 
 export const pushActs = { 'push-toggle': toggle, 'push-kind': (el) => pick(el.dataset.kind), 'push-test': test };
@@ -101,7 +101,7 @@ export const pushActs = { 'push-toggle': toggle, 'push-kind': (el) => pick(el.da
 const row = (act, on, label, help, more = '') => `<div style="display:flex;align-items:center;gap:12px"><span style="flex:1;display:flex;flex-direction:column"><span style="font-size:var(--fs-13)">${label}</span><span class="help">${help}</span></span><button type="button" class="sw${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${label}" data-act="${act}" ${more}></button></div>`;
 
 export function pushHtml() {
-  const head = '<div class="fld" style="gap:10px"><span style="font-size:var(--fs-13);font-weight:500">Notifications on this device</span>';
+  const head = '<div class="fld" style="gap:10px"><span style="font-size:var(--fs-13);font-weight:500">Notifications in this browser</span>';
   if (push.state === 'checking') return `${head}<span class="help">Looking…</span></div>`;
   if (push.state === 'cant') return `${head}<span class="help">${esc(push.why)}</span></div>`;
   const on = push.state === 'on';

@@ -2,10 +2,11 @@
 // session has in context, with nothing added to its conversation. The panel is its own piece of the page, so drawing
 // the conversation never wipes what is being typed here. What was asked is kept until the page reloads.
 import { ic } from './icons.js';
+import { withKeys } from './keys.js';
 import { esc } from './text.js';
 
 export const SIDE = { keep: 12, chars: 60_000 };
-export const SEES = 'Claude sees this session. Nothing here is added to it.';
+export const SEES = 'Claude sees this conversation. Nothing here is added to it.';
 
 // What goes with a question as what was asked before: the latest answered ones, as far as they fit.
 export function historyOf(list) {
@@ -61,7 +62,7 @@ export function createSide({ target, shown, ask, md, host }) {
       el = document.createElement('aside');
       el.className = 'sidechat';
       el.setAttribute('aria-label', 'Side chat');
-      el.innerHTML = `<div class="side-hd"><b>Side chat</b><span class="side-of"></span><button type="button" class="ib sm" data-side="close" aria-label="Close the side chat" title="Close (Esc)">${ic('x', 15)}</button></div><div class="side-bd" aria-live="polite"></div><div class="side-note">${SEES}</div><form class="side-form"><textarea rows="2" aria-label="Ask a quick question" placeholder="Ask a quick question…"></textarea><button class="send" aria-label="Ask" title="Ask">${ic('up', 16)}</button></form>`;
+      el.innerHTML = `<div class="side-hd"><b>Side chat</b><span class="side-of"></span><button type="button" class="ib sm" data-side="close" aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div><div class="side-bd" aria-live="polite"></div><div class="side-note">${SEES}</div><form class="side-form"><textarea rows="2" aria-label="Ask a side question" placeholder="Ask a side question"></textarea><button class="send" aria-label="Ask" title="${withKeys('Ask', 'enter')}">${ic('up', 16)}</button></form>`;
       const input = el.querySelector('textarea');
       el.addEventListener('click', (e) => { e.stopPropagation(); if (e.target.closest('[data-side="close"]')) close(); });
       el.addEventListener('submit', (e) => { e.preventDefault(); e.stopPropagation(); const words = input.value; input.value = ''; send(words); });

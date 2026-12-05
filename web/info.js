@@ -17,15 +17,15 @@ export function serversLine(servers = []) {
 // The sections of /status: [{ title, rows: [[label, value, copyable?]] }]. `mcp` is { loading } | { servers } | { error }.
 export function statusSections(d, mcp = { loading: true }, where = 'this computer') {
   const a = d.account;
-  const signed = !a ? 'Claude Code didn’t say' : !a.signedIn ? 'No: run claude there and sign in' : [a.email ?? 'Yes', a.how].filter(Boolean).join(' · ');
+  const signed = !a ? 'Claude Code didn’t say' : !a.signedIn ? 'No: run claude on that computer and sign in' : [a.email ?? 'Yes', a.how].filter(Boolean).join(' · ');
   const rows = (list) => list.filter(([, v]) => v);
   return [
-    { title: 'Session', rows: rows([
+    { title: 'Conversation', rows: rows([
       ['Claude Code', d.version ?? 'not found'],
       ['Model', [d.model ?? 'not said yet', d.effort ? d.effort[0].toUpperCase() + d.effort.slice(1) : ''].filter(Boolean).join(' · ')],
       ['Permissions', d.mode],
       ['Started', d.started ? new Date(d.started).toLocaleString() : ''],
-      ['Session ID', d.session_id, true],
+      ['Conversation ID', d.session_id, true],
     ]) },
     { title: 'Environment', rows: rows([
       ['Folder', d.cwd],
@@ -38,8 +38,8 @@ export function statusSections(d, mcp = { loading: true }, where = 'this compute
 export const statusText = (sections) => sections.map((s) => `${s.title}\n${s.rows.map(([k, v]) => `${k}: ${v}`).join('\n')}`).join('\n\n');
 
 export function statusHtml(sections) {
-  const row = ([k, v, copy]) => `<span class="help">${esc(k)}</span><span class="inf-v${copy ? ' mono' : ''}">${esc(v)}${copy ? `<button type="button" class="ib sm" data-act="inf-copy" data-text="${esc(v)}" aria-label="Copy the ${esc(k)}" title="Copy">${ic('copy', 13)}</button>` : ''}</span>`;
-  return `<div class="inf-bar"><button type="button" class="lk" data-act="inf-copy" data-text="${esc(statusText(sections))}">Copy session info</button></div>${sections.map((s) => `<div class="inf-sec"><b>${s.title}</b><div class="cc-kv">${s.rows.map(row).join('')}</div></div>`).join('')}`;
+  const row = ([k, v, copy]) => `<span class="help">${esc(k)}</span><span class="inf-v${copy ? ' mono' : ''}">${esc(v)}${copy ? `<button type="button" class="ib sm" data-act="inf-copy" data-text="${esc(v)}" aria-label="Copy ${esc(k.toLowerCase().replace(/\bid$/, 'ID'))}" title="Copy">${ic('copy', 16)}</button>` : ''}</span>`;
+  return `<div class="inf-bar"><button type="button" class="lk" data-act="inf-copy" data-text="${esc(statusText(sections))}">Copy status</button></div>${sections.map((s) => `<div class="inf-sec"><b>${s.title}</b><div class="cc-kv">${s.rows.map(row).join('')}</div></div>`).join('')}`;
 }
 
 // What the session has used, from the host's `usage` answer (the Agent SDK's session block), or null.
@@ -67,7 +67,7 @@ export function usageText({ limits = [], session = null }) {
   const use = sessionUse(session);
   const out = limits.map((l) => `${l.label}: ${l.percent}%${l.resets ? `, resets ${new Date(l.resets).toLocaleString()}` : ''}`);
   if (use) {
-    out.push('', 'This session', `Cost: ${cost(use.cost)}`, `API time: ${lasted(use.api)}`, `Active: ${lasted(use.active)}`, `Lines: +${use.added} -${use.removed}`, ...(use.hit == null ? [] : [`Cache hit: ${use.hit}%`]));
+    out.push('', 'This conversation', `Cost: ${cost(use.cost)}`, `API time: ${lasted(use.api)}`, `Active: ${lasted(use.active)}`, `Lines: +${use.added} −${use.removed}`, ...(use.hit == null ? [] : [`Cache hit: ${use.hit}%`]));
     for (const m of use.models) out.push('', m.name, ...KINDS.map(([label, k]) => `${label}: ${m[k]}`), `Cost: ${cost(m.cost)}`);
   }
   return out.join('\n').trim();
@@ -75,12 +75,12 @@ export function usageText({ limits = [], session = null }) {
 
 // The session's own figures, under the plan's limits.
 export function sessionHtml({ session = null, why = null, loading = false }) {
-  if (loading) return '<div class="inf-sec"><b>This session</b><span class="help">Asking the session…</span></div>';
+  if (loading) return '<div class="inf-sec"><b>This conversation</b><span class="help">Asking Claude Code…</span></div>';
   const use = sessionUse(session);
-  if (!use) return `<div class="inf-sec"><b>This session</b><span class="help">${esc(why ?? 'Nothing used yet.')}</span></div>`;
+  if (!use) return `<div class="inf-sec"><b>This conversation</b><span class="help">${esc(why ?? 'Nothing used yet.')}</span></div>`;
   const cell = (k, v) => `<span><i>${k}</i> ${v}</span>`;
   const figures = [cell('Cost', cost(use.cost)), cell('API', lasted(use.api)), cell('Active', lasted(use.active)), cell('Lines', `<span class="pm"><span class="add">+${use.added}</span> <span class="del">−${use.removed}</span></span>`), ...use.models.filter((m) => m.share != null).slice(0, 3).map((m) => cell(esc(m.name), `${m.share}%`)), ...(use.hit == null ? [] : [cell('Cache hit', `${use.hit}%`)])];
   const table = use.models.length ? `<div class="inf-sec"><b>Breakdown</b><table class="inf-tbl"><thead><tr><th></th>${use.models.map((m) => `<th>${esc(m.name)}</th>`).join('')}</tr></thead><tbody>${KINDS.map(([label, k]) => `<tr><td>${label}</td>${use.models.map((m) => `<td title="${m[k]}">${tokens(m[k])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '';
-  return `<div class="inf-sec"><b>This session</b><div class="inf-grid">${figures.join('')}</div></div>${table}`;
+  return `<div class="inf-sec"><b>This conversation</b><div class="inf-grid">${figures.join('')}</div></div>${table}`;
 }
 export const copyReport = (data) => `<div class="inf-bar"><button type="button" class="lk" data-act="inf-copy" data-text="${esc(usageText(data))}">Copy report</button></div>`;

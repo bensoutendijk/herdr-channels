@@ -2,6 +2,7 @@
 // a preview of one file (markdown as a page, CSV as a table, text with colours; a PDF in the browser's own viewer),
 // with a download. Also for a file still waiting in the message box.
 import { ic } from './icons.js';
+import { withKeys } from './keys.js';
 import { highlight, langOfFile } from './highlight.js';
 import { blockHtml, blocksOf, esc } from './text.js';
 
@@ -57,7 +58,7 @@ export function richHtml(name, text, { source = false } = {}) {
 const badge = (name) => esc((extOf(name) || 'file').slice(0, 4).toUpperCase());
 // One file as a card: it opens, and the arrow beside it downloads.
 export function fileCard({ name, url, size = null }) {
-  return `<span class="fcard"><button type="button" class="fc-open" data-act="preview" data-url="${esc(url)}" data-name="${esc(name)}" data-size="${size ?? ''}" aria-label="Open ${esc(name)}" title="Open ${esc(name)}"><span class="fx">${badge(name)}</span><span class="fn"><b>${esc(name)}</b>${size == null ? '' : `<small>${sizeOf(size)}</small>`}</span></button><a class="ib sm" href="${esc(url)}" download="${esc(name)}" aria-label="Download ${esc(name)}" title="Download">${ic('dl', 14)}</a></span>`;
+  return `<span class="fcard"><button type="button" class="fc-open" data-act="preview" data-url="${esc(url)}" data-name="${esc(name)}" data-size="${size ?? ''}" aria-label="Open ${esc(name)}" title="Open ${esc(name)}"><span class="fx">${badge(name)}</span><span class="fn"><b>${esc(name)}</b>${size == null ? '' : `<small>${sizeOf(size)}</small>`}</span></button><a class="ib sm" href="${esc(url)}" download="${esc(name)}" aria-label="Download ${esc(name)}" title="Download">${ic('dl', 16)}</a></span>`;
 }
 
 // What a session sent you: its words about it, the pictures large enough to read, the rest as cards.
@@ -71,16 +72,16 @@ export function sentHtml(session, it) {
 // Everything the session has handed over, newest first: files it sent and pages it published.
 export function outputsHtml(session, made = []) {
   const row = (o) => {
-    if (o.t === 'page') return `<div class="out-row"><a class="fc-open" href="${esc(o.url)}" target="_blank" rel="noopener noreferrer"><span class="fx">${ic('pages', 15)}</span><span class="fn"><b>${esc(o.title || 'Untitled page')}</b><small>Page</small></span></a></div>`;
+    if (o.t === 'page') return `<div class="out-row"><a class="fc-open" href="${esc(o.url)}" target="_blank" rel="noopener noreferrer"><span class="fx">${ic('pages', 16)}</span><span class="fn"><b>${esc(o.title || 'Untitled page')}</b><small>Page</small></span></a></div>`;
     return `<div class="out-row">${fileCard({ name: o.name, size: o.size, url: sentUrl(session, o.use, o.n) })}</div>`;
   };
-  return `<div class="scrim" data-act="close-overlay"><div class="dlg outs" role="dialog" aria-modal="true" aria-label="Files and pages"><div class="dlg-hd"><span style="flex:1">Files and pages</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="dlg-bd">${[...made].reverse().map(row).join('') || '<span class="help">Nothing has been sent or published in this conversation yet.</span>'}</div></div></div>`;
+  return `<div class="scrim" data-act="close-overlay"><div class="dlg outs" role="dialog" aria-modal="true" aria-label="Files and pages"><div class="dlg-hd"><span style="flex:1">Files and pages</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div><div class="dlg-bd">${[...made].reverse().map(row).join('') || '<span class="help">No files or pages from this conversation yet.</span>'}</div></div></div>`;
 }
 
 export function previewHtml(o) {
   const body = o.loading ? '<div class="fv-none">Opening…</div>' : o.error ? `<div class="fv-none">${esc(o.error)}</div>` : !o.text ? '<div class="fv-none">The file is empty.</div>' : `${o.cut ? '<div class="fv-note">Only the first 1 MB is shown.</div>' : ''}${richHtml(o.name, o.text, o)}`;
   const toggle = o.text && isRich(o.name) ? `<button type="button" class="code-cp" data-act="pv-source">${o.source ? 'Rendered' : 'Source'}</button>` : '';
-  return `<div class="scrim" data-act="close-overlay"><div class="dlg pv" role="dialog" aria-modal="true" aria-label="${esc(o.name)}"><div class="dlg-hd"><span class="pv-name" title="${esc(o.name)}">${esc(o.name)}</span><small class="mut">${sizeOf(o.size)}</small><span class="sp"></span>${toggle}${o.text ? '<button type="button" class="code-cp" data-act="pv-copy">Copy contents</button>' : ''}${o.href ? `<a class="code-cp" href="${esc(o.href)}" download="${esc(o.name)}">Download</a>` : ''}<button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="pv-bd">${body}</div></div></div>`;
+  return `<div class="scrim" data-act="close-overlay"><div class="dlg pv" role="dialog" aria-modal="true" aria-label="${esc(o.name)}"><div class="dlg-hd"><span class="pv-name" title="${esc(o.name)}">${esc(o.name)}</span><small class="mut">${sizeOf(o.size)}</small><span class="sp"></span>${toggle}${o.text ? '<button type="button" class="code-cp" data-act="pv-copy">Copy contents</button>' : ''}${o.href ? `<a class="code-cp" href="${esc(o.href)}" download="${esc(o.name)}">Download</a>` : ''}<button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div><div class="pv-bd">${body}</div></div></div>`;
 }
 
 export function createPreview({ S, render, copy, picture }) {
@@ -107,7 +108,7 @@ export function createPreview({ S, render, copy, picture }) {
       if (text.slice(0, 8000).includes('\u0000')) o.error = 'This file isn’t text, so it isn’t shown here. Download it to open it.';
       else { o.text = text; o.cut = data.size > PREVIEW.text; }
     } catch (err) {
-      o.error = err instanceof TypeError ? 'Channels isn’t answering, so that couldn’t be read.' : err.message;
+      o.error = err instanceof TypeError ? 'Channels didn’t answer, so that couldn’t be read. Try again.' : err.message;
     }
     o.loading = false;
     if (S.overlay === o) render();

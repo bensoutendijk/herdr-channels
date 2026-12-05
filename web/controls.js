@@ -5,7 +5,7 @@ import { esc } from './text.js';
 
 export const MODES = [['default', 'Manual', 'Asks before edits and commands'], ['acceptEdits', 'Accept edits', 'Edits files without asking'], ['plan', 'Plan', 'Looks and plans, changes nothing'], ['auto', 'Auto', 'Safe actions run without asking']];
 const OTHER_MODES = { bypassPermissions: 'Bypass permissions', dontAsk: 'Don’t ask' };
-export const modeName = (mode) => MODES.find((m) => m[0] === mode)?.[1] ?? OTHER_MODES[mode] ?? 'Mode';
+export const modeName = (mode) => MODES.find((m) => m[0] === mode)?.[1] ?? OTHER_MODES[mode] ?? 'Permissions';
 
 export const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 export const effortName = (e) => EFFORTS[e] ?? (e ? `${e}` : '');
@@ -36,12 +36,12 @@ export function controlOf(words) {
   return rest ? null : { menu: m[1] === 'mode' ? 'mode' : 'model' };
 }
 
-const row = ({ act, box, value, on, name, about, off }) => `<button type="button" class="mi" role="option" aria-selected="${on}" data-act="${act}" data-box="${box}" data-value="${esc(value)}" ${off ? 'disabled' : ''}><span class="ck">${on ? ic('check', 14) : ''}</span><span class="mn">${esc(name)}</span><span class="d">${esc(about ?? '')}</span></button>`;
+const row = ({ act, box, value, on, name, about, off }) => `<button type="button" class="mi" role="option" aria-selected="${on}" data-act="${act}" data-box="${box}" data-value="${esc(value)}" ${off ? 'disabled' : ''}><span class="ck">${on ? ic('check', 16) : ''}</span><span class="mn">${esc(name)}</span><span class="d">${esc(about ?? '')}</span></button>`;
 const pop = (label, inner, side = '') => `<div class="pop models${side}" role="listbox" aria-label="${esc(label)}">${inner}</div>`;
 const foot = (error, words) => `<div class="sepr"></div><div class="kbd"><span${error ? ' class="warn-tx"' : ''}>${esc(error ?? words)}</span></div>`;
 
 export function modeMenu({ box, what, mode, busy, error }) {
-  return pop(`Permission mode of this ${what}`, `<div class="pop-h">Permission mode</div>${MODES.map(([value, name, about]) => row({ act: 'mode-pick', box, value, on: value === mode, name, about, off: busy })).join('')}${foot(error, busy ? 'Switching…' : `This ${what} only.`)}`, ' left');
+  return pop(`Permission mode of this ${what}`, `<div class="pop-h">Permission mode</div>${MODES.map(([value, name, about]) => row({ act: 'mode-pick', box, value, on: value === mode, name, about, off: busy })).join('')}${foot(error, busy ? 'Switching…' : `This ${what} only`)}`, ' left');
 }
 
 // The models, and under them the effort levels of the one in use. `canEffort`: effort can be set from here.
@@ -57,7 +57,7 @@ const thousands = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace
 const bar = (percent) => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, percent))}%"></i></div>`;
 
 export function contextMenu({ box, data }) {
-  let inner = '<div class="pop-note">Asking the session…</div>';
+  let inner = '<div class="pop-note">Asking Claude Code…</div>';
   if (data?.error) inner = `<div class="pop-note">${esc(data.error)}</div>`;
   else if (data) {
     inner = `<div class="lim pad"><div class="lim-h"><span>${data.percentage}% full</span><span>${thousands(data.total)} of ${thousands(data.max)} tokens</span></div>${bar(data.percentage)}</div>${data.rows.map((r) => `<div class="ctxrow${r.kind === 'used' ? '' : ' q'}"><span>${esc(r.name)}</span><span>${thousands(r.tokens)}</span></div>`).join('')}<div class="sepr"></div><button type="button" class="mi" data-act="ctl-compact" data-box="${box}"><span class="ck"></span><span class="mn">Compact now</span><span class="d">Summarize the conversation to free room</span></button>`;
@@ -78,6 +78,14 @@ export function usageMenu({ data }) {
 export function asksContext(info, had) {
   return Boolean(info?.live) && !info.context && (!had || (had.stale && info.state === 'idle'));
 }
+
+// The limit's name and the short word by its ring: "Weekly limit", "Weekly".
+export function limitName(label) {
+  const week = /^This week, (.+)$/.exec(label ?? '');
+  if (week) return week[1] === 'all models' ? 'Weekly limit' : `Weekly ${week[1]} limit`;
+  return /5-hour/.test(label ?? '') ? '5-hour limit' : `${label ?? 'Usage'}`;
+}
+export const limitWord = (label) => limitName(label).replace(/ limit$/, '');
 
 // The limit the ring shows: the week's, unless another is closer to full.
 export function headline(limits = []) {

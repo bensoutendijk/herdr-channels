@@ -25,9 +25,9 @@ import { relayOf, taskPrompt } from './relay.mjs';
 export { taskPrompt };
 
 export const ATTEND = { specMs: 60_000, stopMs: 30_000, moveMs: 30_000 };
-export const OLD_HOST = 'The session host is still the old version. It takes the new one once every session is idle: try again then.';
+export const OLD_HOST = 'Channels on this computer is still finishing an update. It takes the new version once nothing is working: try again then.';
 export const isHosted = (c) => c?.chat?.runs_on === 'host';
-export const NO_HOST = 'The session host isn’t running on this computer. Installing channels again (node install.mjs) starts it.';
+export const NO_HOST = 'Channels’ background service isn’t running on this computer. Installing Channels again (node install.mjs) starts it.';
 
 // What a chat needs of this command's environment. A fixed list, so that every process of this install describes the
 // chat the same way.

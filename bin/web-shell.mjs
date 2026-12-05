@@ -40,7 +40,7 @@ export function createShellRuns({ emit, words, log = () => {}, flushMs = SHELLS.
     flush(r);
     const out = r.term.text(r.max);
     // A `cd` on its own changes nothing a person can see: said, so it doesn't look as if it had worked.
-    const cd = !r.code && /^cd(\s+[^;&|\n]*)?$/.test(r.command) ? 'Each ! command starts in the session’s folder, so this cd doesn’t carry over to the next.' : null;
+    const cd = !r.code && /^cd(\s+[^;&|\n]*)?$/.test(r.command) ? 'Each ! command starts in the conversation’s folder, so this cd doesn’t carry over to the next.' : null;
     const err = [r.note, r.stopped ? 'Stopped before it finished.' : r.code ? `Exit code ${r.code}` : null].filter(Boolean).join('\n');
     try {
       await r.give(words(r.command, { out: out || cd ? `${[out, cd].filter(Boolean).join('\n')}\n` : '', err: middle(err, 2000) }));

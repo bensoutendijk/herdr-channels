@@ -113,10 +113,10 @@ test('what the page asks becomes channels words, and anything else is refused', 
   assert.deepEqual(ACTIONS['task-approve']({ ref: REF, decision: 'whatever' }).args, ['approve', REF, 'deny']);
   assert.deepEqual(ACTIONS['task-start']({ channel: 'storefront', brief: 'Fix it' }), { args: ['start', 'storefront', '--json', '-'], input: 'Fix it' });
   assert.deepEqual(ACTIONS['channel-create']({ name: 'ops', description: 'Servers' }).args, ['create', 'ops', '--description', 'Servers']);
-  assert.throws(() => ACTIONS['task-send']({ ref: '--all', text: 'x' }), /isn't a task/);
+  assert.throws(() => ACTIONS['task-send']({ ref: '--all', text: 'x' }), /isn’t a task/);
   assert.throws(() => ACTIONS['task-send']({ ref: REF, text: '   ' }), /Nothing to send/);
-  assert.throws(() => ACTIONS['channel-create']({ name: '--icon' }), /isn't a channel name/);
-  assert.throws(() => ACTIONS['channel-archive']({ channel: 'a b' }), /isn't a channel/);
+  assert.throws(() => ACTIONS['channel-create']({ name: '--icon' }), /isn’t a channel name/);
+  assert.throws(() => ACTIONS['channel-archive']({ channel: 'a b' }), /isn’t a channel/);
 });
 
 // The session host, as one that runs the chat of #storefront.
@@ -296,7 +296,7 @@ test('the page restores a channel and saves its instructions, empty too', () => 
   assert.deepEqual(ACTIONS['channel-restore']({ channel: 'ops' }).args, ['restore', 'ops']);
   assert.deepEqual(ACTIONS['channel-describe']({ channel: 'ops', text: 'Servers.' }), { args: ['describe', 'ops', '--set', '-'], input: 'Servers.' });
   assert.equal(ACTIONS['channel-describe']({ channel: 'ops' }).input, '');
-  assert.throws(() => ACTIONS['channel-restore']({ channel: '--all' }), /isn't a channel/);
+  assert.throws(() => ACTIONS['channel-restore']({ channel: '--all' }), /isn’t a channel/);
 });
 
 test('the page can be installed as an app: a manifest, and every icon it names', () => {

@@ -3,6 +3,7 @@
 // What is typed in a box here is kept by the page under the box's `data-typed` key and put back after a redraw.
 import { esc } from './text.js';
 import { ic } from './icons.js';
+import { keys } from './keys.js';
 
 export const SKIPPED = '(The user skipped this question.)';
 export const askState = () => ({ step: 0, answers: [], skipped: [], note: false });
@@ -53,9 +54,9 @@ function permissionHtml(p, { who, state, mod }) {
     p.input ? `${p.file ? '' : `<div class="help">${esc(p.tool)}</div>`}<pre class="scode ask-code">${esc(p.input)}</pre>` : '',
   ].join('') || `<pre class="scode ask-code">${esc((p.lines ?? []).join('\n'))}</pre>`;
   const asker = p.agent ? `A helper of ${who.toLowerCase()}` : who;
-  const rules = p.always?.length ? `<div class="help">Always allow adds, for this session only: ${p.always.map((r) => `<code class="c">${esc(r)}</code>`).join(' ')}</div>` : '';
+  const rules = p.always?.length ? `<div class="help">Always allow adds, for this conversation only: ${p.always.map((r) => `<code class="c">${esc(r)}</code>`).join(' ')}</div>` : '';
   // A call Claude Code says one stray key must not approve has no button the keyboard goes on with.
-  const allow = button('ask-allow', p, 'Allow once', p.careful ? {} : { go: true, kbd: `${mod}↵` });
+  const allow = button('ask-allow', p, 'Allow once', p.careful ? {} : { go: true, kbd: mod });
   return `<div class="dock" role="group" aria-label="${who} asks to go ahead">${head('shield', p.title ? esc(p.title) : `${asker} asks to go ahead`, more(p))}${body}
 ${rules}${noteBox(p, state, 'Why not, or what to do instead')}
 <div class="btns">${allow}${p.always?.length ? button('ask-always', p, 'Always allow') : ''}${button('ask-deny', p, 'Deny')}${noteButton(p, state)}<span class="help" style="flex:1;text-align:right">Or say what to do instead below.</span></div></div>`;
@@ -64,7 +65,7 @@ ${rules}${noteBox(p, state, 'Why not, or what to do instead')}
 function planHtml(p, { who, state, md, mod }) {
   const modes = p.hosted ? `${button('ask-plan', p, 'Start, accept edits', { extra: ' data-mode="acceptEdits"' })}${button('ask-plan', p, 'Start, ask before edits', { extra: ' data-mode="default"' })}` : '';
   return `<div class="dock" role="group" aria-label="${who} asks to start on a plan">${head('file', `${who} has a plan. Start on it?`, more(p))}<div class="plan-bd dock-plan">${md(p.plan)}</div>${noteBox(p, state, 'What to change in the plan')}
-<div class="btns">${button('ask-allow', p, 'Start on the plan', { go: true, kbd: `${mod}↵` })}${modes}${button('ask-deny', p, 'Keep planning')}${noteButton(p, state)}<span class="help" style="flex:1;text-align:right">Or say what to change below.</span></div></div>`;
+<div class="btns">${button('ask-allow', p, 'Start on the plan', { go: true, kbd: mod })}${modes}${button('ask-deny', p, 'Keep planning')}${noteButton(p, state)}<span class="help" style="flex:1;text-align:right">Or say what to change below.</span></div></div>`;
 }
 
 function questionHtml(p, { state, typed, mod }) {
@@ -80,7 +81,7 @@ function questionHtml(p, { state, typed, mod }) {
 <div>${q.options.map(option).join('')}</div>
 ${shown ? `<div class="help">Preview of ${esc(shown.label)}</div><pre class="scode ask-code">${esc(shown.preview)}</pre>` : ''}
 <input class="ask-in" data-enter autocomplete="off" ${typedBox(`${p.id}:own:${step}`, 'aria-label="Your own answer" placeholder="Something else: type your answer"')}>
-<div class="btns" style="justify-content:flex-end"><span class="help" style="flex:1">${[q.multi ? 'Pick one or more.' : '', more(p)].filter(Boolean).join(' ')}</span>${step ? button('ask-back', p, 'Back') : ''}${button('ask-skip', p, 'Skip')}${button('ask-next', p, step + 1 < n ? 'Next' : 'Send', { go: true, kbd: `${mod}↵`, off: !answerOf(p, state, typed, step) })}</div></div>`;
+<div class="btns" style="justify-content:flex-end"><span class="help" style="flex:1">${[q.multi ? 'Pick one or more.' : '', more(p)].filter(Boolean).join(' ')}</span>${step ? button('ask-back', p, 'Back') : ''}${button('ask-skip', p, 'Skip')}${button('ask-next', p, step + 1 < n ? 'Next' : 'Send', { go: true, kbd: mod, off: !answerOf(p, state, typed, step) })}</div></div>`;
 }
 
 function fieldHtml(p, f) {
@@ -98,13 +99,13 @@ function elicitationHtml(p, { mod }) {
   const form = !p.url && p.fields;
   const how = p.url ? `<div><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Open its page</a>, then say it is done.</div>`
     : form ? p.fields.map((f) => fieldHtml(p, f)).join('') : '<div class="help">It asks with a form this page can’t fill in, so it can only be declined.</div>';
-  const go = { go: true, kbd: `${mod}↵` };
+  const go = { go: true, kbd: mod };
   const yes = p.url ? button('ask-allow', p, 'Done', go) : form ? button('ask-submit', p, 'Send', go) : '';
   return `<div class="dock" role="group" aria-label="A tool server asks for something">${head('shield', `${esc(p.tool)} asks for something`, more(p))}<div>${esc((p.lines ?? []).join('\n'))}</div>${how}<div class="btns">${yes}${button('ask-deny', p, 'Decline')}</div></div>`;
 }
 
-// `who` names the session ("The chat", "This task"); `md` draws markdown; `mod` is the keyboard's command key.
-export function askHtml(p, { who, state = askState(), typed = {}, md = esc, mod = '⌘' }) {
+// `who` names who asks ("The chat", "This task"); `md` draws markdown; `mod` is the shortcut that goes on (⌘↵).
+export function askHtml(p, { who, state = askState(), typed = {}, md = esc, mod = keys('mod+enter') }) {
   const o = { who, state, typed, md, mod };
   if (p.kind === 'elicitation') return elicitationHtml(p, o);
   if (p.plan) return planHtml(p, o);

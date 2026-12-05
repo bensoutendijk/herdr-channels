@@ -11,6 +11,20 @@
 //   /c/<channel>?pane=tasks&task=<task id>    …with one task open beside it
 //   /c/<channel>?art=<artifact id>            …with a page the chat published open beside it
 //   /c/<channel>?pane=tasks&task=…&art=…      a task's page, in the chat's place, with the task beside it
+//
+// The words the page uses, one per thing (keep to them):
+//   channel   a stream of work, "#name"; Everything is all of them        chat     a channel's conversation
+//   task      work a chat (or you) starts, in the tasks panel              computer where Channels runs, never machine/host/device
+//   page      a published artifact; Pages lists them                       message  what you send; reply  what comes back
+//   step      one thing a reply did (ran, read, edited)                    helper   a subagent
+//   conversation  the history of a chat or task (never "session" or "transcript")
+//   "Needs you" is the state of a chat or task that waits on you.
+//   Stop ends something running · Cancel leaves a dialog unsaved · Close shuts a pane or dialog with nothing to lose ·
+//   Dismiss clears a notice · Remove takes an item out of a list · Delete destroys for good · Archive stays Archive.
+// Sentence case; no full stop on a label, button, tooltip or one-line status; a sentence ends with one; "…" only for
+// something under way; curly quotes and apostrophes (’ “ ”). Buttons are verbs, the same label and icon for the same
+// action everywhere. An icon-only button has a title and an aria-label with the same words, its shortcut after it
+// from web/keys.js ("New task (⌘⇧O)"). Icons from web/icons.js only, at 14, 16 or 18.
 import { byFile, countHtml, diffHtml, hunksOf } from './diff.js';
 import { commandRank, commandsDialog, exportName, jobsDialog, pageCommand, replyAt, transcriptMarkdown } from './commands.js';
 import * as C from './controls.js';
@@ -33,6 +47,7 @@ import { jobsOf, workHtml as stripHtml } from './work.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
 import { answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
 import { joinWords, listen, listMics, openMic, unheard, WHY } from './voice.js';
+import { keys, MAC, withKeys } from './keys.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const EVERYTHING = 'everything';
@@ -121,6 +136,8 @@ const hostedHere = (t) => t?.runs_on === 'host' && (!S.data?.machine || t.machin
 // For a task on another computer, its host there says whether it is working, sooner than the list does.
 const taskBusy = (t) => { const h = farHosted(t); return h && !h.old && !h.down ? Boolean(h.working) : t?.standing === 'working'; };
 const where = () => (HERE ? 'this computer' : S.data?.machine || 'the server');
+// Said when the server didn't answer a question the page asked it.
+const NO_ANSWER = 'Channels didn’t answer. Try again.';
 const liveTasks = (c) => (c?.tasks ?? []).filter((t) => !t.dismissed && !t.superseded_by);
 const needs = (t) => t.standing === 'needs';
 // What the channel's chat itself waits on: a question of its own, or a permission prompt (null when nothing).
@@ -183,18 +200,19 @@ async function post(path, data, { quiet = false } = {}) {
   try {
     const r = await fetch(`/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
     const out = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(out.error || 'That didn\'t work.');
+    if (!r.ok) throw Object.assign(new Error(out.error || 'That didn’t work. Try again.'), { detail: out.detail ?? null });
     return out;
   } catch (err) {
     const text = err instanceof TypeError ? `Channels on ${where()} didn’t answer. Nothing was sent.` : err.message;
     if (quiet) return { error: text };
-    trouble(text);
+    trouble(text, { detail: err.detail ?? null });
     return null;
   }
 }
 // A line over the chat's message box, or (`pan`) over the task's.
-function trouble(text, { pan = false } = {}) {
+function trouble(text, { pan = false, detail = null } = {}) {
   S.trouble = text;
+  S.troubleDetail = detail;
   S.troublePan = pan;
   render();
   clearTimeout(trouble.timer);
@@ -266,7 +284,7 @@ function connect() {
   src.addEventListener('shells', (e) => { S.shells = new Map(); for (const d of JSON.parse(e.data)) takeShell(d); render(); });
   src.addEventListener('shell', (e) => { takeShell(JSON.parse(e.data)); drawShells(); });
   src.addEventListener('shell-gone', (e) => { S.shells.delete(JSON.parse(e.data).id); render(); });
-  src.addEventListener('trouble', (e) => trouble(JSON.parse(e.data).text));
+  src.addEventListener('trouble', (e) => { const d = JSON.parse(e.data); trouble(d.text, { detail: d.detail ?? null }); });
   src.addEventListener('hello', (e) => { S.ver = JSON.parse(e.data); freshen(); render(); });
   // The server is starting again on a new version: it answers again in a moment, which isn't "not answering".
   src.addEventListener('restarting', () => {
@@ -549,7 +567,7 @@ function drawPages() {
       el.dataset.nav = '';
       el.removeAttribute('target');
     } else {
-      if (!th.classList.contains('flat')) { th.className = 'pth flat'; th.innerHTML = `${ic('out', 22)}<span>Opens on claude.ai</span>`; }
+      if (!th.classList.contains('flat')) { th.className = 'pth flat'; th.innerHTML = `${ic('out', 18)}<span>Opens on claude.ai</span>`; }
       el.setAttribute('href', a.url);
       el.target = '_blank';
       el.rel = 'noopener noreferrer';
@@ -582,13 +600,13 @@ function drawPages() {
   none.hidden = shown.size > 0 || !S.pg.loaded;
   if (!none.hidden) {
     const q = S.pg.q.trim();
-    put('pg-none', !S.pg.list.length ? (S.pg.off ? `<div class="hero">${ic('pages', 30)}<h1>Pages are off here</h1><p>${esc(S.pg.off.text)}</p><p>Until then a chat or a task can still write a page as a file; it just can’t publish it, so nothing shows here.</p></div>` : `<div class="hero">${ic('pages', 30)}<h1>No pages yet</h1><p>When a chat or a task publishes a page (a report, a dashboard, a small tool), it shows up here. Ask one for a page to try it.</p></div>`) : `<div class="hero"><p>${q ? `No page called “${esc(q)}”${S.route.inn ? ` in #${esc(S.route.inn)}` : ''}.` : `Nothing published in #${esc(S.route.inn ?? '')} yet.`}</p></div>`);
+    put('pg-none', !S.pg.list.length ? (S.pg.off ? `<div class="hero">${ic('pages', 18)}<h1>Pages are off here</h1><p>${esc(S.pg.off.text)}</p><p>Until then a chat or a task can still write a page as a file; it just can’t publish it, so nothing shows here.</p></div>` : `<div class="hero">${ic('pages', 18)}<h1>No pages yet</h1><p>When a chat or a task publishes a page (a report, a dashboard, a small tool), it shows up here. Ask one for a page to try it.</p></div>`) : `<div class="hero"><p>${q ? `No page matches “${esc(q)}”${S.route.inn ? ` in #${esc(S.route.inn)}` : ''}.` : `No pages in #${esc(S.route.inn ?? '')} yet.`}</p></div>`);
   }
   bd.hidden = shown.size === 0;
   // Pages from before artifacts were turned off stay; a line above them says no new one can come.
   const off = $('#pg-off');
   off.hidden = !S.pg.off || !S.pg.list.length;
-  if (!off.hidden) put('pg-off', `${ic('warn', 14)}<span>No new pages can be published: ${esc(S.pg.off.text)}</span>`);
+  if (!off.hidden) put('pg-off', `${ic('warn', 16)}<span>No new pages can be published: ${esc(S.pg.off.text)}</span>`);
   bd.classList.toggle('few', shown.size <= PG_FEW);
   // Which channels have pages, to narrow to one. Not worth a row for a single channel.
   const by = new Map();
@@ -638,7 +656,7 @@ const artSrc = (a) => `/artifact/${encodeURIComponent(a.art)}/?v=${encodeURIComp
 // is a link to claude.ai.
 function artCard(it, task) {
   const on = S.route.art === it.art;
-  const meta = (sub, tail) => `<span class="ameta"><span class="ai">${ic('file', 16)}</span><span class="tt"><b>${esc(it.title || 'Untitled page')}</b><small>${sub}</small></span><span class="go">${ic(tail, 15)}</span></span>`;
+  const meta = (sub, tail) => `<span class="ameta"><span class="ai">${ic('pages', 16)}</span><span class="tt"><b>${esc(it.title || 'Untitled page')}</b><small>${sub}</small></span><span class="go">${ic(tail, 16)}</span></span>`;
   if (!it.page) return `<a class="acard flat" id="m-${esc(it.id)}" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(it.title || 'the page')} on claude.ai">${meta('Opens on claude.ai', 'out')}</a>`;
   const to = on ? href({ pane: task ? 'tasks' : null, task: task ? refOf(task) : null }) : href({ pane: task ? 'tasks' : null, task: task ? refOf(task) : null, art: it.art });
   return `<a class="acard${on ? ' on' : ''}" id="m-${esc(it.id)}" href="${esc(to)}" data-nav aria-label="${on ? 'Close' : 'Open'} ${esc(it.title || 'the page')}"><span class="aprev"><iframe src="${esc(artSrc(it))}" sandbox="allow-scripts" loading="lazy" tabindex="-1" aria-hidden="true" scrolling="no" title=""></iframe></span>${meta(`Page${timesWords(it.n)}`, 'right')}</a>`;
@@ -646,8 +664,8 @@ function artCard(it, task) {
 // The pane a page opens in: its name, a way to claude.ai (where it is shared and commented on), and the page.
 function artHead(a) {
   const back = S.route.pages ? pagesHref() : href({ pane: S.route.pane, task: S.route.task, m: S.route.m });
-  const from = S.route.pages && a?.from ? `<a class="from" href="${esc(pageHome(a))}" data-nav aria-label="Go to ${a.from.kind === 'task' ? 'the task' : 'the chat'} that made it">${ic('chat', 13)}<span>${esc(pageFrom(a))} · #${esc(a.from.channel ?? '')}</span></a>` : '';
-  return `<span class="ai">${ic('file', 16)}</span><span class="ttl">${esc(a?.title || 'Page')}</span>${from}${a?.behind ? '<span class="sub">A newer version is on claude.ai</span>' : ''}<span class="sp"></span>${a ? `<a class="ib" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open on claude.ai, to share or comment">${ic('out', 16)}</a>` : ''}<a class="ib" href="${esc(back)}" data-nav aria-label="Close the page">${ic('x', 16)}</a>`;
+  const from = S.route.pages && a?.from ? `<a class="from" href="${esc(pageHome(a))}" data-nav aria-label="Go to ${a.from.kind === 'task' ? 'the task' : 'the chat'} that made it" title="Go to ${a.from.kind === 'task' ? 'the task' : 'the chat'} that made it">${a.from.kind === 'task' && pageTask(a) ? ringOf(pageTask(a)) : ic('chat', 14)}<span>${esc(pageFrom(a))} · #${esc(a.from.channel ?? '')}</span></a>` : '';
+  return `<span class="ai">${ic('pages', 16)}</span><span class="ttl">${esc(a?.title || 'Page')}</span>${from}${a?.behind ? '<span class="sub">A newer version is on claude.ai</span>' : ''}<span class="sp"></span>${a ? `<a class="ib" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open on claude.ai" title="Open on claude.ai, to share or comment">${ic('out', 18)}</a>` : ''}<a class="ib" href="${esc(back)}" data-nav aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 18)}</a>`;
 }
 function artBody(a) {
   if (!a) return `<div class="hero"><p>${S.route.pages ? (S.pg.loaded ? 'That page isn’t here any more.' : 'Opening…') : S.data && S.arts.channel === current()?.name ? 'That page isn’t in this channel.' : 'Opening…'}</p></div>`;
@@ -659,12 +677,12 @@ function pagesPop() {
   const row = (a) => {
     const who = a.from?.kind === 'task' ? a.from.name : 'The chat';
     const sub = `${esc(who)}${current()?.everything && a.from?.channel ? ` · #${esc(a.from.channel)}` : ''}${a.page ? '' : ' · opens on claude.ai'}`;
-    const inner = `<span class="ai">${ic('file', 15)}</span><span class="tt"><b>${esc(a.title)}</b><small>${sub}</small></span><span class="ag">${a.page ? esc(age(a.at)) : ic('out', 13)}</span>`;
+    const inner = `<span class="ai">${ic('pages', 16)}</span><span class="tt"><b>${esc(a.title)}</b><small>${sub}</small></span><span class="ag">${a.page ? esc(age(a.at)) : ic('out', 14)}</span>`;
     if (!a.page) return `<a class="mi arow" role="menuitem" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
     const task = a.from?.kind === 'task' && taskByRef(a.from.ref) ? a.from.ref : null;
     return `<a class="mi arow${S.route.art === a.art ? ' sel' : ''}" role="menuitem" href="${esc(href({ pane: task ? 'tasks' : null, task, art: a.art }))}" data-nav>${inner}</a>`;
   };
-  return `<div class="pop apop" role="menu"><div class="pop-h">Pages in ${current()?.everything ? 'every channel' : `#${esc(current()?.name ?? '')}`}</div>${S.arts.list.map(row).join('')}<div class="sepr"></div><a class="mi arow" role="menuitem" href="${esc(current()?.everything ? '/pages' : pagesHref({ inn: current()?.name }))}" data-nav><span class="ai">${ic('pages', 15)}</span><span class="tt"><b>All pages</b></span></a></div>`;
+  return `<div class="pop apop" role="menu"><div class="pop-h">Pages in ${current()?.everything ? 'every channel' : `#${esc(current()?.name ?? '')}`}</div>${S.arts.list.map(row).join('')}<div class="sepr"></div><a class="mi arow" role="menuitem" href="${esc(current()?.everything ? '/pages' : pagesHref({ inn: current()?.name }))}" data-nav><span class="ai">${ic('pages', 16)}</span><span class="tt"><b>All pages</b></span></a></div>`;
 }
 
 // ---------- pieces ----------
@@ -674,11 +692,11 @@ function chi(c, s = 22) {
   const col = `hsl(${hue(c.name)} 62% 62%)`;
   return `<span class="chi" style="width:${s}px;height:${s}px;color:${col};background:color-mix(in srgb, ${col} 18%, transparent)">${c.icon ? `<span class="emo">${esc(c.icon)}</span>` : `<b style="font-size:${Math.max(11, Math.round(s * 0.5))}px">${esc(c.name[0].toUpperCase())}</b>`}</span>`;
 }
-const taskLink = (t) => `<a class="tl${t.dismissed ? ' done' : ''}" href="${esc(href({ channel: current()?.everything ? current().name : t.channel, pane: 'tasks', task: refOf(t) }))}" data-nav>${ic(t.dismissed ? 'check' : 'chat', 15)}${esc(t.name || 'Task')}</a>${needs(t) && !t.dismissed ? '<span class="wdot" aria-label="waiting on you"></span>' : ''}`;
+const taskLink = (t) => `<a class="tl${t.dismissed ? ' done' : ''}" href="${esc(href({ channel: current()?.everything ? current().name : t.channel, pane: 'tasks', task: refOf(t) }))}" data-nav>${ringOf(t)}${esc(t.name || 'Task')}</a>${needs(t) && !t.dismissed ? '<span class="wdot" role="img" aria-label="Needs you" title="Needs you"></span>' : ''}`;
 const channelLink = (name) => `<a class="tl" style="font-weight:400" href="${esc(pathOf(name))}" data-nav>#${esc(name)}</a>`;
 function labelFor(t) {
   const words = t.dismissed ? '' : stateWords(t);
-  return `<a class="slabel${t.dismissed ? ' done' : ''}" href="${esc(href({ pane: 'tasks', task: refOf(t) }))}" data-nav><span class="corner">${ic('corner', 13)}</span>${ic(t.dismissed ? 'check' : 'chat', 14)}<span class="nm">${esc(t.name || 'Task')}</span>${words ? `<span class="stt">·</span><span class="stt ${stateClass(t)}">${words}</span>` : ''}</a>`;
+  return `<a class="slabel${t.dismissed ? ' done' : ''}" href="${esc(href({ pane: 'tasks', task: refOf(t) }))}" data-nav><span class="corner">${ic('corner', 14)}</span>${ringOf(t)}<span class="nm">${esc(t.name || 'Task')}</span>${words ? `<span class="stt">·</span><span class="stt ${stateClass(t)}">${words}</span>` : ''}</a>`;
 }
 
 function bubbles(text, links) {
@@ -744,7 +762,7 @@ function openDiff(session, { runs = null, file = null, cwd = null } = {}) {
   S.overlay = o;
   render();
   if (!session) return;
-  fetch(`/api/changes?session=${encodeURIComponent(session)}`).then((r) => r.json()).then((d) => { o.d = d.error ? null : d; o.error = d.error ?? null; }, () => { o.error = 'No answer.'; }).finally(() => { o.loading = false; if (S.overlay === o) render(); });
+  fetch(`/api/changes?session=${encodeURIComponent(session)}`).then((r) => r.json()).then((d) => { o.d = d.error ? null : d; o.error = d.error ?? null; }, () => { o.error = NO_ANSWER; }).finally(() => { o.loading = false; if (S.overlay === o) render(); });
 }
 function diffViewHtml(o) {
   const d = o.d;
@@ -757,7 +775,7 @@ function diffViewHtml(o) {
   const section = (f) => `<details class="dfile"${files.length <= 5 || o.file === f.full ? ' open' : ''}><summary><span class="n">${esc(f.file)}</span>${f.made ? '<span class="tag">new</span>' : f.gone ? '<span class="tag">deleted</span>' : ''}${countHtml(f)}</summary>${f.binary ? '<span class="help">Not text, or too large to show.</span>' : diffHtml(f.hunks, { file: f.full }) ||'<span class="help">No lines changed.</span>'}${f.cut ? `<span class="help">${f.cut} more lines not shown.</span>` : ''}</details>`;
   const note = !d ? '' : tab === 'git' ? `What differs in the folder from ${esc(d.git.base)}.${d.git.more ? ` ${d.git.more} more files not shown.` : ''}` : o.runs ? 'What was edited in this turn.' : `The edits made in this conversation. Changes made by commands aren’t among them.${d.git?.why ? ` ${esc(d.git.why)}` : ''}`;
   const tabs = git ? `<div class="dtabs" role="tablist">${[['git', 'In the folder'], ['edits', 'Edited here']].map(([k, label]) => `<button type="button" class="btn${tab === k ? ' on' : ''}" role="tab" aria-selected="${tab === k}" data-act="diff-tab" data-tab="${k}">${label}</button>`).join('')}</div>` : '';
-  return `<div class="scrim" data-act="close-overlay"><div class="dlg diff-dlg" role="dialog" aria-label="Changes"><div class="dlg-hd"><span style="flex:1">Changes ${files.length ? `<span class="mut">${files.length} file${files.length === 1 ? '' : 's'}</span> ${countHtml(total)}` : ''}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="dlg-bd">${tabs}${o.loading ? '<span class="help">Reading the changes…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : `<span class="help">${note}</span>${files.map(section).join('') || '<span class="help">No changes.</span>'}`}</div></div></div>`;
+  return `<div class="scrim" data-act="close-overlay"><div class="dlg diff-dlg" role="dialog" aria-label="Changes"><div class="dlg-hd"><span style="flex:1">Changes ${files.length ? `<span class="mut">${files.length} file${files.length === 1 ? '' : 's'}</span> ${countHtml(total)}` : ''}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div><div class="dlg-bd">${tabs}${o.loading ? '<span class="help">Reading the changes…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : `<span class="help">${note}</span>${files.map(section).join('') || '<span class="help">No changes.</span>'}`}</div></div></div>`;
 }
 
 // Where a task works and what it has put up: its folder and branch, and the pull requests its conversation names.
@@ -765,7 +783,7 @@ function factsHtml(th) {
   const edited = th?.session && th.items?.some((i) => i.t === 'steps' && i.steps.some((s) => s.add != null));
   if (!th?.cwd && !th?.prs?.length && !edited) return '';
   const folder = th.cwd ? th.cwd.split('/.claude/worktrees/')[0].split('/').filter(Boolean).slice(-1)[0] : '';
-  return `<div class="facts">${folder ? `<span class="fact" title="${esc(th.cwd)}">${ic('repo', 13)}${esc(folder)}</span>` : ''}${th.branch ? `<span class="fact">${ic('branch', 13)}${esc(th.branch)}</span>` : ''}${(th.prs ?? []).map((p) => `<a class="fact pr" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${ic('out', 12)}${esc(p.repo.split('/')[1])} #${p.number}</a>`).join('')}${edited ? `<button type="button" class="fact" data-act="diff-open" data-session="${esc(th.session)}" title="All changes (/diff)">${ic('file', 13)}Changes</button>` : ''}</div>`;
+  return `<div class="facts">${folder ? `<span class="fact" title="${esc(th.cwd)}">${ic('repo', 14)}${esc(folder)}</span>` : ''}${th.branch ? `<span class="fact">${ic('branch', 14)}${esc(th.branch)}</span>` : ''}${(th.prs ?? []).map((p) => `<a class="fact pr" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${ic('out', 14)}${esc(p.repo.split('/')[1])} #${p.number}</a>`).join('')}${edited ? `<button type="button" class="fact" data-act="diff-open" data-session="${esc(th.session)}" title="All changes (/diff)">${ic('file', 14)}Changes</button>` : ''}</div>`;
 }
 
 // The pictures a run of work made or read, shown whether or not the work is opened.
@@ -779,11 +797,11 @@ const reader = createReader(window, () => render());
 // Pin and, on a reply, read aloud: for a message the conversation has a name for.
 function markButtons({ sid, id, ai = false } = {}) {
   if (!sid || !id) return '';
-  const btn = (act, icon, on, label) => `<button class="ib sm${on ? ' on' : ''}" data-act="${act}" data-sid="${esc(sid)}" aria-pressed="${on}" aria-label="${label}" title="${label}">${ic(icon, 14)}</button>`;
+  const btn = (act, icon, on, label) => `<button class="ib sm${on ? ' on' : ''}" data-act="${act}" data-sid="${esc(sid)}" aria-pressed="${on}" aria-label="${label}" title="${label}">${ic(icon, 16)}</button>`;
   const pinned = Boolean(pins.get(sid, id));
   return `${btn('msg-pin', 'pin', pinned, pinned ? 'Unpin' : 'Pin as a chapter')}${ai ? btn('msg-speak', 'speak', reader.now === id, reader.now === id ? 'Stop reading' : 'Read aloud') : ''}`;
 }
-const actbar = (at, mark) => `<div class="acts">${whenHtml(at)}${markButtons(mark)}<button class="ib sm" data-act="msg-reply" aria-label="Reply" title="Reply">${ic('reply', 15)}</button><button class="ib sm" data-act="msg-copy" aria-label="Copy" title="Copy">${ic('copy', 14)}</button><button class="ib sm" data-act="msg-more" aria-label="More" title="More">${ic('more', 15)}</button></div>`;
+const actbar = (at, mark) => `<div class="acts">${whenHtml(at)}${markButtons(mark)}<button class="ib sm" data-act="msg-reply" aria-label="Reply" title="Reply">${ic('reply', 16)}</button><button class="ib sm" data-act="msg-copy" aria-label="Copy" title="Copy">${ic('copy', 16)}</button><button class="ib sm" data-act="msg-more" aria-label="More actions" title="More actions">${ic('more', 16)}</button></div>`;
 // The files that went with a message: pictures as thumbnails that open large, the rest as files to open.
 function filesHtml(files = []) {
   const shown = files.filter((f) => f.kind === 'image' && fileUrl(f));
@@ -796,7 +814,7 @@ function mineHtml(it, { cls = '', attrs = '', cap = '', bar = true, sid = null }
   const { quote, text } = quoted(it.text);
   // A slash command reads as one: its name as it was typed, then its arguments.
   if (it.cmd) return `<div class="msg me${cls}" ${attrs} data-kind="me"><div class="bub"><p><span class="sl">/${esc(it.cmd.name)}</span>${it.cmd.args ? ` ${esc(it.cmd.args)}` : ''}</p></div>${cap}${acts}</div>`;
-  return `<div class="msg me${cls}" ${attrs} data-kind="me">${quote ? `<div class="quote"><span class="bar"></span>${ic('reply', 12)}<span class="qt">${esc(quote)}</span></div>` : ''}${filesHtml(it.files)}${text ? `<div class="bub">${bubbles(text, (s) => s).map((b) => b.html).join('')}</div>` : ''}${cap}${acts}</div>`;
+  return `<div class="msg me${cls}" ${attrs} data-kind="me">${quote ? `<div class="quote"><span class="bar"></span>${ic('reply', 14)}<span class="qt">${esc(quote)}</span></div>` : ''}${filesHtml(it.files)}${text ? `<div class="bub">${bubbles(text, (s) => s).map((b) => b.html).join('')}</div>` : ''}${cap}${acts}</div>`;
 }
 
 // What to do about an error that ends a turn, where there is something to do.
@@ -834,8 +852,8 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const items = th?.items ?? [];
   const first = task && th?.brief ? items.findIndex((i) => i.id === th.brief) : -1;
   const marked = th?.session ? pins.of(th.session).length : 0;
-  if (marked) out.push(`<div class="pins-at"><button type="button" class="btn" data-act="pins" data-sid="${esc(th.session)}" aria-haspopup="menu">${ic('pin', 13)}${marked} pinned</button></div>`);
-  if (th?.more) out.push(`<div class="older">${st.w}<span>Earlier messages</span></div>`);
+  if (marked) out.push(`<div class="pins-at"><button type="button" class="btn" data-act="pins" data-sid="${esc(th.session)}" aria-haspopup="menu">${ic('pin', 14)}${marked} pinned</button></div>`);
+  if (th?.more) out.push(`<div class="older">${st.w}<span>Loading earlier messages…</span></div>`);
   // The edits of the turn being walked: listed under its reply, when the next message begins another.
   let edits = [];
   const changed = () => { const html = changedHtml(th, edits); if (html) out.push(html); edits = []; };
@@ -847,9 +865,9 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     const mark = `id="m-${esc(it.id)}"`;
     const hl = S.route.m === it.id ? ' hl' : '';
     const pinned = th.session ? pins.get(th.session, it.id) : null;
-    if (pinned) out.push(`<div class="chapter">${ic('pin', 13)}<span>${esc(pinned.title)}</span></div>`);
+    if (pinned) out.push(`<div class="chapter">${ic('pin', 14)}<span>${esc(pinned.title)}</span></div>`);
     if (it.t === 'me') {
-      if (idx === first) { out.push(`<div class="brief" ${mark}><span style="display:flex;gap:8px;align-items:center">${ic('file', 14)}<b>Brief</b></span><span>${bubbles(it.text, links).map((b) => b.html).join('')}</span></div>`); return; }
+      if (idx === first) { out.push(`<div class="brief" ${mark}><span style="display:flex;gap:8px;align-items:center">${ic('file', 16)}<b>Brief</b></span><span>${bubbles(it.text, links).map((b) => b.html).join('')}</span></div>`); return; }
       out.push(mineHtml(it, { cls: hl, attrs: `${mark} data-mid="${esc(it.id)}"`, sid: th.session }));
     } else if (it.t === 'peer' || (it.t === 'relay' && it.via === 'chat')) {
       // Another session's words, never yours: the channel's chat writing to its task, or a session that messaged
@@ -858,7 +876,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       out.push(`<div class="msg other${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="other"><span class="cap">${ic('chat', 12)}${who} · not your words</span><div class="bub">${bubbles(it.text, links).map((b) => b.html).join('')}</div>${actbar(it.at, { sid: th.session, id: it.id })}</div>`);
     } else if (it.t === 'relay') {
       // What you typed into the task is your message, plain. What the chat passed on says so.
-      out.push(mineHtml(it, { sid: th.session, cls: `${it.via === 'panel' ? '' : ' relay'}${hl}`,attrs: `${mark} data-mid="${esc(it.id)}"`, cap: it.via === 'panel' ? '' : `<span class="cap">${ic('chat', 12)}You, passed on by ${it.channel ? `the #${esc(it.channel)} chat` : 'the chat'}</span>` }));
+      out.push(mineHtml(it, { sid: th.session, cls: `${it.via === 'panel' ? '' : ' relay'}${hl}`,attrs: `${mark} data-mid="${esc(it.id)}"`, cap: it.via === 'panel' ? '' : `<span class="cap">${ic('chat', 14)}You, passed on by ${it.channel ? `the #${esc(it.channel)} chat` : 'the chat'}</span>` }));
     } else if (it.t === 'ai') {
       seen.clear();
       for (const b of bubbles(it.text, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="ai"><div class="bub">${b.html}</div>${actbar(it.at, { sid: th.session, id: it.id, ai: true })}</div>`);
@@ -870,7 +888,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       const going = th.working ? it.steps.filter((s) => s.running).length : 0;
       edits.push(...it.steps.filter((s) => s.path && s.add != null).map((s) => ({ ...s, run: it.id })));
       const lines = it.steps.filter((s) => s.add != null);
-      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}">${ic(open ? 'down' : 'right', 13)}<span>${esc(it.line || `${it.steps.length} steps`)}${lines.length ? ` ${countHtml(sum(lines))}` : ''}${going ? ` · ${going} still running` : ''}</span></button>`);
+      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}">${ic(open ? 'down' : 'right', 14)}<span>${esc(it.line || `${it.steps.length} steps`)}${lines.length ? ` ${countHtml(sum(lines))}` : ''}${going ? ` · ${going} still running` : ''}</span></button>`);
       if (it.pics?.length && th.session) out.push(`<div class="msg pics">${picsHtml(th.session, it.pics)}</div>`);
       if (open) {
         const sig = stepsSig(it.steps);
@@ -882,7 +900,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'routine') {
       // A routine's run is a line, not a message of yours: what it asked opens under it.
       const open = S.open.has(it.id);
-      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}" id="m-${esc(it.id)}" aria-expanded="${open}">${ic(open ? 'down' : 'right', 13)}<span>Routine <b>${esc(it.name)}</b> · ${esc(it.why)}</span></button>`);
+      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}" id="m-${esc(it.id)}" aria-expanded="${open}">${ic(open ? 'down' : 'right', 14)}<span>Routine <b>${esc(it.name)}</b> · ${esc(it.why)}</span></button>`);
       if (open) out.push(`<div class="steps rt-prompt">${esc(it.text)}</div>`);
     } else if (it.t === 'started' || it.t === 'notice') {
       const t = it.t === 'started' ? taskByRef(it.ref) : it.task ? taskByRef(it.task) : null;
@@ -893,12 +911,12 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       if (th.session) out.push(`<div class="msg sentf" id="m-${esc(it.id)}">${sentHtml(th.session, it)}</div>`);
     } else if (it.t === 'artifact-off') {
       // A page that couldn't be published because artifacts aren't allowed here: said where its card would be.
-      out.push(`<div class="acard flat off" id="m-${esc(it.id)}" role="status"><span class="ameta"><span class="ai">${ic('file', 16)}</span><span class="tt"><b>This page wasn’t published</b><small>${esc(it.text)}</small></span></span></div>`);
+      out.push(`<div class="acard flat off" id="m-${esc(it.id)}" role="status"><span class="ameta"><span class="ai">${ic('pages', 16)}</span><span class="tt"><b>This page wasn’t published</b><small>${esc(it.text)}</small></span></span></div>`);
     } else if (it.t === 'shell') {
       // A command the person ran in the session's shell: the line, then what it printed.
       const running = it.out == null && idx === items.length - 1;
       out.push(`<div class="msg me sh${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="me"><div class="bub"><span class="bang">!</span>${esc(it.command)}</div>${actbar(it.at)}</div>`);
-      out.push(`<div class="msg wide shout"><div class="code"><div class="code-hd"><span>${running ? 'Running' : it.stopped ? 'Shell · stopped' : it.failed ? 'Shell · failed' : 'Shell'}</span>${it.out ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}</div><pre data-end>${it.out ? esc(it.out) : `<span class="mut">${running ? 'Nothing printed yet.' : 'Printed nothing.'}</span>`}</pre></div></div>`);
+      out.push(`<div class="msg wide shout"><div class="code"><div class="code-hd"><span>${running ? 'Running' : it.stopped ? 'Shell · Stopped' : it.failed ? 'Shell · Failed' : 'Shell'}</span>${it.out ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}</div><pre data-end>${it.out ? esc(it.out) : `<span class="mut">${running ? 'Nothing printed yet' : 'Printed nothing'}</span>`}</pre></div></div>`);
     } else if (it.t === 'out') {
       // What a command printed: a line under it when it is one line, else its text (as markdown when it is).
       if (it.md) for (const b of bubbles(it.text, (s) => s)) out.push(`<div class="msg wide" data-kind="ai"><div class="bub">${b.html}</div></div>`);
@@ -911,13 +929,13 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       const hint = ERROR_HINTS[it.kind] ?? '';
       const key = task ? `task:${refOf(task)}` : chat ? `chat:${chat.name}` : null;
       const open = idx === items.length - 1 && !pending.length && !th.working;
-      out.push(`<div class="err" ${mark} role="alert"><b>${ic('shield', 14)}It stopped on an error</b><span>${esc(it.text)}</span>${hint ? `<span class="mut">${esc(hint)}</span>` : ''}${open ? errorActionsHtml(it, last, task ? 'tsay' : 'say', key ? S.data?.limit_waits?.[key] : null) : ''}</div>`);
+      out.push(`<div class="err" ${mark} role="alert"><b>${ic('warn', 16)}It stopped on an error</b><span>${esc(it.text)}</span>${hint ? `<span class="mut">${esc(hint)}</span>` : ''}${open ? errorActionsHtml(it, last, task ? 'tsay' : 'say', key ? S.data?.limit_waits?.[key] : null) : ''}</div>`);
     } else if (it.t === 'plan') {
       const waiting = it.state === 'asked' && (chat ? chatPrompt(chat)?.plan : task && (taskAsk(task)?.plan || S.reads.get(refOf(task))?.summary?.prompt?.plan));
       if (waiting && idx === items.length - 1) return; // it is in the form above the message box
-      out.push(`<div class="plan" ${mark}><div class="plan-hd">${ic('file', 13)}<span>Plan</span><span class="sp"></span><span class="mut">${it.state === 'approved' ? 'Approved' : it.state === 'declined' ? 'Not approved' : 'Not answered yet'}</span></div><div class="plan-bd">${bubbles(it.text, links).map((b) => b.html).join('')}</div></div>`);
+      out.push(`<div class="plan" ${mark}><div class="plan-hd">${ic('file', 14)}<span>Plan</span><span class="sp"></span><span class="mut">${it.state === 'approved' ? 'Approved' : it.state === 'declined' ? 'Not approved' : 'Not answered yet'}</span></div><div class="plan-bd">${bubbles(it.text, links).map((b) => b.html).join('')}</div></div>`);
     } else if (it.t === 'stopped') {
-      out.push(`<div class="notice">${ic('stopc', 13)}<span>You stopped this</span></div>`);
+      out.push(`<div class="notice">${ic('stopc', 14)}<span>You stopped this</span></div>`);
     } else if (it.t === 'asked') {
       if (chat && chatPrompt(chat) && idx === items.length - 1) return; // it is the form above the message box
       for (const q of it.questions) out.push(`<div class="msg" ${mark}><div class="bub"><p>${esc(q.question)}</p>${q.options.length ? `<ul>${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? `: ${esc(o.description)}` : ''}</li>`).join('')}</ul>` : ''}</div></div>`);
@@ -935,7 +953,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const asks = chat ? chatPrompt(chat) : null;
   const waits = Boolean(asks || (task && th?.working && !task.dismissed && (taskAsk(task) || needs(task))));
   const working = !asks && ((Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || pending.length > 0);
-  if (waits) out.push(`<div class="live waits">${st.n}<span>Needs your input</span></div>`);
+  if (waits) out.push(`<div class="live waits">${st.n}<span>Needs you</span></div>`);
   if (working) {
     const sid = chat ? chat.chat?.session_id : task?.session_id;
     // What it is writing now, until the conversation has it.
@@ -954,7 +972,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     const pick = waiting.find((t) => lastSeen.includes(refOf(t))) ?? waiting[0];
     const qs = pick ? questionsOf(S.reads.get(refOf(pick))?.summary) : [];
     const isPermission = pick && S.reads.get(refOf(pick))?.summary?.prompt && S.reads.get(refOf(pick)).summary.prompt.kind !== 'question';
-    const opts = isPermission ? [{ label: 'Allow it' }, { label: 'Deny it' }] : qs.length === 1 ? qs[0].options : [];
+    const opts = isPermission ? [{ label: 'Allow once' }, { label: 'Deny' }] : qs.length === 1 ? qs[0].options : [];
     if (opts.length) out.push(`<div class="chips">${opts.slice(0, 4).map((o) => `<button class="sug" data-act="pill" data-text="${esc(o.label)}">${esc(o.label)}</button>`).join('')}</div>`);
   }
   // A picture a reply names is read from the session's folder.
@@ -995,7 +1013,7 @@ function progressed({ session, ...at }) {
 function liveHtml(th, sid) {
   const calls = th?.working ? (th.running ?? []).slice(-4) : [];
   const open = S.open.has(`think:${sid}`);
-  if (!calls.length) return [turnLine({ sid: sid ?? '', spin: st.w, clock: clock(th?.turnAt), at: S.doing.get(sid), open, chevron: ic(open ? 'down' : 'right', 13) })];
+  if (!calls.length) return [turnLine({ sid: sid ?? '', spin: st.w, clock: clock(th?.turnAt), at: S.doing.get(sid), open, chevron: ic(open ? 'down' : 'right', 14) })];
   return calls.map((c) => {
     // A command or helper the turn waits on can be left running beside it.
     const aside = ['Bash', 'Agent', 'Task'].includes(c.tool) && !c.background && canQueue(S.data?.hosted?.[th.session]) ? `<button type="button" class="lk bgrun" data-act="run-bg" data-sid="${esc(th.session)}" data-use="${esc(c.use)}" title="Leave it running, and let the turn go on">Run in background</button>` : '';
@@ -1005,7 +1023,7 @@ function liveHtml(th, sid) {
     if (!printed && Date.now() - Date.parse(c.at) < 3000) return line;
     const first = `${c.command ?? ''}`.split('\n')[0];
     const unseen = S.unseen.get(th.session);
-    return `${line}<div class="msg wide shout liveout"><div class="code"><div class="code-hd"><span title="${esc(c.command ?? '')}">$ ${esc(first.length > 90 ? `${first.slice(0, 89)}…` : first)}</span>${printed ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}</div><pre data-keep="${esc(c.use)}">${printed ? esc(printed) : `<span class="mut">${unseen ? `What it prints shows when it ends: ${esc(unseen)} doesn’t send it as it goes yet.` : 'Nothing printed yet.'}</span>`}</pre></div></div>`;
+    return `${line}<div class="msg wide shout liveout"><div class="code"><div class="code-hd"><span title="${esc(c.command ?? '')}">$ ${esc(first.length > 90 ? `${first.slice(0, 89)}…` : first)}</span>${printed ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}</div><pre data-keep="${esc(c.use)}">${printed ? esc(printed) : `<span class="mut">${unseen ? `What it prints shows when it ends: ${esc(unseen)} doesn’t send it as it goes yet.` : 'Nothing printed yet'}</span>`}</pre></div></div>`;
   });
 }
 
@@ -1016,7 +1034,7 @@ const questionsOf = (summary) => summary?.prompt?.questions ?? promptOptions(sum
 function boxWords(box, working) {
   const { info } = boxSession(box);
   const next = suggestionOf(info);
-  return queueHint(info, { working, mod: MAC ? '⌘' : 'Ctrl ' }) ?? (next && !working ? `${next}   (Tab to use)` : null);
+  return queueHint(info, { working, mod: keys('mod+enter') }) ?? (next && !working ? `${next}   (${keys('tab')} to use)` : null);
 }
 
 // ---------- regions ----------
@@ -1030,20 +1048,20 @@ function sideHtml() {
     const unseen = !n && (mark.unread || S.fresh.has(c.name) || liveTasks(c).some((t) => t.unread || markOf(S.data, taskKey(refOf(t))).unread));
     const busy = !n && !c.everything && (S.data?.hosted?.[c.chat?.session_id]?.working || liveTasks(c).some((t) => t.standing === 'working'));
     const draft = c.name !== sel && localStorage.getItem(`draft:${c.id}`);
-    return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}" title="${esc(c.everything ? 'Everything' : c.name)}" aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned">${ic('pin', 12)}</span>` : ''}${busy ? `<span class="busy" role="img" aria-label="Working" title="Working">${st.w}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
+    return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}" title="${esc(c.everything ? 'Everything' : c.name)}" aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" role="img" aria-label="Draft" title="Draft">${ic('pencil', 14)}</span>` : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned" title="Pinned">${ic('pin', 14)}</span>` : ''}${busy ? `<span class="busy" role="img" aria-label="Working" title="Working">${st.w}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" role="img" aria-label="Unread" title="Unread"></span>' : ''}</span></a>`;
   };
   // The version the server runs (not the one installed: they differ for a moment while an update lands).
   const v = S.ver?.version ?? (S.ver ? null : S.data?.updates?.build?.version);
   const to = S.data?.updates?.release?.update?.state === 'running' ? S.data.updates.release.update.to ?? S.data.updates.release.latest : null;
   const vs = (x) => `${x}`.split('+')[0];
-  const moving = to && vs(to) !== vs(v ?? '') ? `updating to ${vs(to)}…` : stale() ? 'updating…' : '';
+  const moving = to && vs(to) !== vs(v ?? '') ? `Updating to ${vs(to)}…` : stale() ? 'Updating…' : '';
   const fresh = S.pg.list.filter(isNew).length;
   return `<div class="side-top"><span class="brand">Channels</span></div>
 <div class="nav">${ev ? row(ev) : ''}<a class="row${S.route.pages ? ' sel' : ''}" href="/pages" data-nav title="Pages" aria-label="Pages${fresh ? `, ${fresh} new` : ''}"><span class="chi">${ic('pages', 16)}</span><span class="nm">Pages</span>${fresh ? '<span class="nd"></span>' : ''}</a></div>
 <div class="sect">Channels</div>
 <div class="nav grow">${pinnedFirst(openChannels(), (c) => markOf(S.data, channelKey(c)).pinned).map(row).join('')}
-<button class="row" data-act="new-channel" title="New channel" aria-label="New channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
-<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : HERE ? 'this computer' : 'connected'}</span></div>${v || moving ? `<div class="mach ver" style="margin-top:4px" title="${esc(`Channels ${v ?? ''}${S.ver?.since ? `, running since ${new Date(S.ver.since).toLocaleString()}` : ''}. New versions install by themselves.`)}"><span>${v ? `Channels ${esc(vs(v))}` : 'Channels'}</span><span class="sp"></span>${moving ? `<span>${esc(moving)}</span>` : ''}</div>` : ''}${updateFailedHtml()}${themeHtml()}</div>`;
+<button class="row" data-act="new-channel" title="New channel" aria-label="New channel"><span class="chi">${ic('plus', 16)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
+<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 16)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'Not answering' : HERE ? 'This computer' : 'Connected'}</span></div>${v || moving ? `<div class="mach ver" style="margin-top:4px" title="${esc(`Channels ${v ?? ''}${S.ver?.since ? `, running since ${new Date(S.ver.since).toLocaleString()}` : ''}. New versions install by themselves.`)}"><span>${v ? `Channels ${esc(vs(v))}` : 'Channels'}</span><span class="sp"></span>${moving ? `<span>${esc(moving)}</span>` : ''}</div>` : ''}${updateFailedHtml()}${themeHtml()}</div>`;
 }
 
 // Light, dark or the system's, kept on this device (index.html puts it on the page before it draws).
@@ -1061,13 +1079,13 @@ function archivedHtml() {
   const gone = allChannels().filter((c) => c.archived_at && !c.everything);
   if (!gone.length) return '';
   const open = S.archivedOpen || gone.some((c) => c.name === S.route.channel);
-  return `<button class="row" data-act="archived" title="Archived channels" aria-label="Archived channels" aria-expanded="${open}"><span class="chi">${ic('archive', 15)}</span><span class="nm">Archived</span><span class="tail" style="display:inline-flex;color:var(--mut)">${ic(open ? 'down' : 'right', 13)}</span></button>${open ? gone.map((c) => `<a class="row off${c.name === S.route.channel ? ' sel' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}">${chi(c)}<span class="nm">${esc(c.name)}</span></a>`).join('') : ''}`;
+  return `<button class="row" data-act="archived" title="Archived channels" aria-label="Archived channels" aria-expanded="${open}"><span class="chi">${ic('archive', 16)}</span><span class="nm">Archived</span><span class="tail" style="display:inline-flex;color:var(--mut)">${ic(open ? 'down' : 'right', 14)}</span></button>${open ? gone.map((c) => `<a class="row off${c.name === S.route.channel ? ' sel' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}">${chi(c)}<span class="nm">${esc(c.name)}</span></a>`).join('') : ''}`;
 }
 
 // Files and pages the conversation handed over, once it has any.
 function outputsButton(session) {
   const n = (session && S.threads.get(session)?.made?.length) || 0;
-  return n ? `<button class="ib" data-act="outputs" data-session="${esc(session)}" aria-label="Files and pages from this conversation, ${n}" title="Files and pages from this conversation">${ic('dl', 17)}</button>` : '';
+  return n ? `<button class="ib" data-act="outputs" data-session="${esc(session)}" aria-label="Files and pages from this conversation, ${n}" title="Files and pages from this conversation">${ic('dl', 18)}</button>` : '';
 }
 
 function headHtml() {
@@ -1075,16 +1093,16 @@ function headHtml() {
   if (!c) return '';
   const n = c.everything ? allChannels().reduce((a, x) => a + needCount(x), 0) : needCount(c);
   const on = S.route.pane === 'tasks';
-  return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu" aria-haspopup="menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${ic('down', 14)}</button>${c.archived_at ? `<span class="chip">Archived</span>${can('restore') ? '<button class="btn" data-act="restore" style="margin-left:8px">Restore</button>' : ''}` : ''}
+  return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu" title="Channel menu" aria-haspopup="menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${ic('down', 16)}</button>${c.archived_at ? `<span class="chip">Archived</span>${can('restore') ? '<button class="btn" data-act="restore" style="margin-left:8px">Restore channel</button>' : ''}` : ''}
 <span class="sp"></span>
-${outputsButton(c.chat?.session_id)}<button class="ib" data-act="files" aria-label="Files in this chat’s folder" title="Files in this chat’s folder">${ic('repo', 17)}</button>${S.arts.channel === c.name && S.arts.list.length ? `<button class="ib${S.overlay?.kind === 'pages' ? ' on' : ''}" data-act="pages" aria-haspopup="menu" aria-label="Pages in this channel, ${S.arts.list.length}">${ic('pages', 17)}</button>${S.overlay?.kind === 'pages' ? pagesPop() : ''}` : ''}
-<a class="ib${on ? ' on' : ''}" href="${esc(href({ pane: on ? null : 'tasks' }))}" data-nav aria-label="Tasks${n ? `, ${n} need you` : ''}" style="display:inline-grid;color:inherit">${ic('panel', 17)}${n ? `<span class="badge" style="position:absolute;top:-2px;right:-4px">${n}</span>` : ''}</a>`;
+${outputsButton(c.chat?.session_id)}<button class="ib" data-act="files" aria-label="Files in this chat’s folder" title="Files in this chat’s folder">${ic('repo', 18)}</button>${S.arts.channel === c.name && S.arts.list.length ? `<button class="ib${S.overlay?.kind === 'pages' ? ' on' : ''}" data-act="pages" aria-haspopup="menu" aria-label="Pages in this channel, ${S.arts.list.length}" title="Pages in this channel">${ic('pages', 18)}</button>${S.overlay?.kind === 'pages' ? pagesPop() : ''}` : ''}
+<a class="ib${on ? ' on' : ''}" href="${esc(href({ pane: on ? null : 'tasks' }))}" data-nav aria-label="Tasks${n ? `, ${n} need you` : ''}" title="${withKeys('Tasks', 'mod+.')}" style="display:inline-grid;color:inherit">${ic('panel', 18)}${n ? `<span class="badge" style="position:absolute;top:-2px;right:-4px">${n}</span>` : ''}</a>`;
 }
 
 function chatParts() {
   const c = current();
   if (!S.data) return ['<div class="hero"><p>Opening…</p></div>'];
-  if (!c) return [`<div class="hero"><h1>No channel here</h1><p>${S.route.channel ? `There is no #${esc(S.route.channel)}. It may have been renamed.` : 'Make your first channel: one for each stream of work.'}</p><button class="btn pri" data-act="new-channel">New channel</button></div>`];
+  if (!c) return [`<div class="hero"><h1>No channel here</h1><p>${S.route.channel ? `There is no #${esc(S.route.channel)}. It may have been renamed.` : 'Create your first channel: one for each stream of work.'}</p><button class="btn pri" data-act="new-channel">New channel</button></div>`];
   const th = c.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const pending = S.pending.get(c.id) ?? [];
   if (!th?.items?.length && !pending.length) {
@@ -1092,7 +1110,7 @@ function chatParts() {
     // A conversation not read yet isn't an empty channel.
     if (c.chat?.session_id && !th) return ['<div class="hero"><p role="status">Opening the conversation…</p></div>'];
     const waiting = c.archived_at ? [] : tasksFor(c).filter((t) => !t.dismissed && !t.superseded_by && (needs(t) || t.standing === 'working')).sort((x, y) => Number(needs(y)) - Number(needs(x))).slice(0, 5);
-    return [`<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.archived_at ? 'This channel is archived. Restore it to carry on here.' : c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p>${c.archived_at ? (can('restore') ? '<button class="btn" data-act="restore">Restore</button>' : '') : `<button type="button" class="btn" data-act="new-task">New task</button>${waiting.map((t) => `<a class="hero-task" href="${esc(href({ channel: c.everything ? c.name : t.channel, pane: 'tasks', task: refOf(t) }))}" data-nav>${ringOf(t)}<span class="${stateClass(t)}">${stateWords(t)}</span><span class="n">${esc(t.name || 'Task')}</span></a>`).join('')}`}</div>`];
+    return [`<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.archived_at ? 'This channel is archived. Restore it to carry on here.' : c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p>${c.archived_at ? (can('restore') ? '<button class="btn" data-act="restore">Restore channel</button>' : '') : `<button type="button" class="btn" data-act="new-task">New task</button>${waiting.map((t) => `<a class="hero-task" href="${esc(href({ channel: c.everything ? c.name : t.channel, pane: 'tasks', task: refOf(t) }))}" data-nav>${ringOf(t)}<span class="${stateClass(t)}">${stateWords(t)}</span><span class="n">${esc(t.name || 'Task')}</span></a>`).join('')}`}</div>`];
   }
   return feedHtml(th, { chat: c, pending });
 }
@@ -1102,7 +1120,7 @@ function taskRow(t, { showChannel = false } = {}) {
   const sub = t.dismissed ? '' : `<span class="${stateClass(t)}">${stateWords(t)}</span>${t.said?.text ? ` · ${esc(t.said.text.replace(/^asks: /, ''))}` : t.doing && t.standing === 'working' ? ` · ${esc(t.doing)}` : ''}`;
   const mark = markOf(S.data, taskKey(ref));
   return `<a class="task${t.dismissed ? ' dim' : ''}" href="${esc(href({ pane: 'tasks', task: ref }))}" data-nav data-ref="${esc(ref)}" style="color:inherit;text-decoration:none">${ringOf(t)}
-<div class="bd"><span class="t">${esc(t.name || 'Task')}${(t.unread && !t.dismissed) || mark.unread ? '<span class="dot" aria-label="Not seen yet"></span>' : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned">${ic('pin', 12)}</span>` : ''}</span>${sub ? `<span class="s">${sub}</span>` : ''}<span class="m">${ic(machineIcon(t.machine), 12)}${esc(t.machine)}${showChannel ? ` · #${esc(t.channel)}` : ''}</span></div>
+<div class="bd"><span class="t">${esc(t.name || 'Task')}${(t.unread && !t.dismissed) || mark.unread ? '<span class="dot" role="img" aria-label="Unread" title="Unread"></span>' : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned" title="Pinned">${ic('pin', 14)}</span>` : ''}</span>${sub ? `<span class="s">${sub}</span>` : ''}<span class="m">${ic(machineIcon(t.machine), 14)}${esc(t.machine)}${showChannel ? ` · #${esc(t.channel)}` : ''}</span></div>
 <span class="age">${esc(age(t.said?.at ?? t.added_at))}</span></a>`;
 }
 
@@ -1118,9 +1136,9 @@ function listHtml() {
   const done = all.filter((t) => t.dismissed);
   const body = open.length || done.length
     ? `${group('Pinned', pinned, opts)}${group('Needs you', live.filter(needs), opts)}${group('Working', live.filter((t) => t.standing === 'working'), opts)}${group('Ready for review', live.filter((t) => !needs(t) && t.standing !== 'working'), opts)}
-${done.length ? `<button class="grp" data-act="resolved" style="background:none;border:0;cursor:pointer">${ic(S.resolvedOpen ? 'down' : 'right', 12)}Resolved · ${done.length}</button>${S.resolvedOpen ? done.slice(-40).reverse().map((t) => taskRow(t, opts)).join('') : ''}` : ''}`
-    : '<div class="empty" style="padding:40px 24px;text-align:center;color:var(--mut)">No tasks yet. Ask the chat for something, or add one below.<br><button type="button" class="btn" data-act="new-task" style="margin-top:12px">New task</button></div>';
-  return `<div class="pan-hd"><span class="ttl">Tasks${c && !c.everything ? ` in #${esc(c.name)}` : ''}</span><span class="sp"></span>${c && !c.archived_at ? `<button type="button" class="ib" data-act="new-task" aria-label="New task" title="New task">${ic('plus', 16)}</button>` : ''}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close tasks" style="display:inline-grid;color:inherit">${ic('x', 16)}</a></div>
+${done.length ? `<button class="grp" data-act="resolved" style="background:none;border:0;cursor:pointer">${ic(S.resolvedOpen ? 'down' : 'right', 14)}Resolved · ${done.length}</button>${S.resolvedOpen ? done.slice(-40).reverse().map((t) => taskRow(t, opts)).join('') : ''}` : ''}`
+    : '<div class="empty" style="padding:40px 24px;text-align:center;color:var(--mut)">No tasks yet. Ask the chat for one, or add one below.<br><button type="button" class="btn" data-act="new-task" style="margin-top:12px">New task</button></div>';
+  return `<div class="pan-hd"><span class="ttl">Tasks${c && !c.everything ? ` in #${esc(c.name)}` : ''}</span><span class="sp"></span>${c && !c.archived_at ? `<button type="button" class="ib" data-act="new-task" aria-label="New task" title="${withKeys('New task', 'mod+shift+O')}">${ic('plus', 18)}</button>` : ''}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" title="${withKeys('Close', 'mod+.')}" style="display:inline-grid;color:inherit">${ic('x', 18)}</a></div>
 <div class="pan-body">${body}</div>`;
 }
 
@@ -1138,7 +1156,7 @@ function promptHtml(t, summary) {
   const ref = refOf(t);
   if (p.plan) return planDock(p.plan, 'This task', `data-act="approve" data-ref="${esc(ref)}" data-decision="allow"`, `data-act="approve" data-ref="${esc(ref)}" data-decision="deny"`);
   if (p.kind !== 'question') {
-    return `<div class="dock"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>It asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:var(--r-8);padding:8px 11px;font-size:var(--fs-13);white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-go data-act="approve" data-ref="${esc(ref)}" data-decision="allow">Allow once</button><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Deny</button></div></div>`;
+    return `<div class="dock"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>This task asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:var(--r-8);padding:8px 11px;font-size:var(--fs-13);white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-go data-act="approve" data-ref="${esc(ref)}" data-decision="allow">Allow once</button><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Deny</button></div></div>`;
   }
   const qs = questionsOf(summary);
   if (!qs.length) return '';
@@ -1161,19 +1179,19 @@ const hostedHtml = (c) => hostLinesHtml(c.chat?.session_id, 'chat', S.note?.chan
 function hostLinesHtml(sid, what, said = null) {
   const h = S.data?.hosted?.[sid];
   const lines = [];
-  if (h?.down) lines.push(['bad', `The session host isn’t running on ${h.where ?? 'this computer'}, so this ${what} can’t answer. Installing channels again${h.where ? ' there' : ''} (node install.mjs) starts it.`]);
-  else if (h?.old) lines.push(['', `${h.where} runs an older channels: stopping it, its model and mode, and its full prompts wait until it updates.`]);
+  if (h?.down) lines.push(['bad', `Channels’ background service isn’t running on ${h.where ?? 'this computer'}, so this ${what} can’t answer. Installing Channels again${h.where ? ' there' : ''} (node install.mjs) starts it.`]);
+  else if (h?.old) lines.push(['', `${h.where} runs an older Channels: stopping it, its model and mode, and its full questions wait until it updates.`]);
   else if (h?.failed) lines.push(['bad', h.failed]);
   else if (h?.blocked) lines.push(['', h.blocked]);
-  else if (h?.error && !h.working) lines.push(['', `Its Claude Code ended: ${h.error}`]);
-  if (h?.draining && h.waiting) lines.push(['', 'channels is updating: your message goes in once it has.']);
+  else if (h?.error && !h.working) lines.push(['', `Claude Code stopped here: ${h.error}`]);
+  if (h?.draining && h.waiting) lines.push(['', 'Channels is updating: your message goes in once it’s done.']);
   if (h?.notice) lines.push(['', h.notice]);
   if (said) lines.push(['', said]);
   return lines.map(([kind, text]) => `<div class="hostline${kind ? ` ${kind}` : ''}" role="${kind ? 'alert' : 'status'}">${esc(text)}</div>`).join('');
 }
 
 // A request the page holds whole (web/ask.js): the chat's, or a task's that the session host runs.
-const heldAsk = (p, who) => askHtml(p, { who, state: S.asks.get(p.id), typed: S.typed, md: (text) => bubbles(text, (s) => s).map((b) => b.html).join(''), mod: MAC ? '⌘' : 'Ctrl ' });
+const heldAsk = (p, who) => askHtml(p, { who, state: S.asks.get(p.id), typed: S.typed, md: (text) => bubbles(text, (s) => s).map((b) => b.html).join(''), mod: keys('mod+enter') });
 const askOf = (id) => Object.values(S.data?.chat_prompts ?? {}).find((p) => p.id === id) ?? null;
 const taskAsk = (t) => (t?.session_id && !t.dismissed ? S.data?.chat_prompts?.[t.session_id] ?? null : null);
 const askStateOf = (id) => { if (!S.asks.has(id)) S.asks.set(id, askState()); return S.asks.get(id); };
@@ -1199,18 +1217,18 @@ function chatDockHtml(c) {
 
 function taskHtml() {
   const t = taskByRef(S.route.task);
-  if (!t) return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;color:inherit">${ic('left', 17)}</a><span class="ttl">Task</span></div>`;
+  if (!t) return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to tasks" title="Back to tasks" style="display:inline-grid;color:inherit">${ic('left', 18)}</a><span class="ttl">Task</span></div>`;
   const ref = refOf(t);
   const th = t.session_id ? S.threads.get(t.session_id) : null;
   const local = readable(t);
-  return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;color:inherit">${ic('left', 17)}</a>
-<div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:var(--fs-12);color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
-<span class="sp"></span>${local ? outputsButton(t.session_id) : ''}<button class="ib" data-act="files" data-in="task" aria-label="Files in this task’s folder" title="Files in this task’s folder">${ic('repo', 17)}</button><button class="ib" data-act="task-menu" aria-label="More" aria-haspopup="menu">${ic('more', 17)}</button>${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:var(--h-24);height:var(--h-24);border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;color:inherit">${ic('x', 16)}</a></div>
+  return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to tasks" title="Back to tasks" style="display:inline-grid;color:inherit">${ic('left', 18)}</a>
+<div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:var(--fs-12);color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 14)}${esc(t.machine)}</span></div>
+<span class="sp"></span>${local ? outputsButton(t.session_id) : ''}<button class="ib" data-act="files" data-in="task" aria-label="Files in this task’s folder" title="Files in this task’s folder">${ic('repo', 18)}</button><button class="ib" data-act="task-menu" aria-label="More actions" title="More actions" aria-haspopup="menu">${ic('more', 18)}</button>${t.dismissed ? `<span class="ib" role="img" aria-label="Resolved" title="Resolved" style="display:inline-grid;place-items:center;width:var(--h-24);height:var(--h-24);border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve" title="${withKeys('Resolve', 'mod+alt+A')}">${ic('check', 18)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" title="${withKeys('Close', 'mod+.')}" style="display:inline-grid;color:inherit">${ic('x', 18)}</a></div>
 ${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}${local ? factsHtml(th) : ''}`;
 }
 // A task's conversation, as the pieces its column holds.
 function taskParts(t) {
-  if (!t) return ['<div class="notice">This task is gone. It may have been removed.</div>'];
+  if (!t) return ['<div class="notice">This task isn’t here any more. It may have been removed.</div>'];
   if (!readable(t)) return [`<div class="notice">This task runs on ${esc(t.machine)}. Its conversation shows on that computer.</div>`];
   const th = t.session_id ? S.threads.get(t.session_id) : null;
   // A task on another machine reads through the server: say so when that machine can't be reached.
@@ -1232,7 +1250,7 @@ function overlayHtml() {
   }
   if (o?.kind === 'edit-channel') {
     return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:480px;max-height:90vh" data-form="edit-channel" role="dialog" aria-label="Channel settings"><div class="dlg-hd"><span style="flex:1">Channel settings</span></div>
-<div class="dlg-bd" style="overflow-y:auto"><div style="display:flex;gap:12px"><div class="fld" style="width:84px"><label for="ec-icon">Icon</label><input id="ec-icon" name="icon" value="${esc(o.icon)}" autocomplete="off" maxlength="8" placeholder="🛒"></div><div class="fld" style="flex:1"><label for="ec-name">Name</label><input id="ec-name" name="name" value="${esc(o.name)}" autocomplete="off" required pattern="[a-z0-9][a-z0-9._\\-]*" title="Lower case letters, digits, dots, dashes and underscores" maxlength="48"></div></div>
+<div class="dlg-bd" style="overflow-y:auto"><div style="display:flex;gap:12px"><div class="fld" style="width:84px"><label for="ec-icon">Icon</label><input id="ec-icon" name="icon" value="${esc(o.icon)}" autocomplete="off" maxlength="8" placeholder="🛒"></div><div class="fld" style="flex:1"><label for="ec-name">Name</label><input id="ec-name" name="name" value="${esc(o.name)}" autocomplete="off" required pattern="[a-z0-9][a-z0-9._\\-]*" title="Lower-case letters, digits, dots, dashes and underscores" maxlength="48"></div></div>
 <div class="fld"><label for="ec-desc">Instructions</label><textarea id="ec-desc" name="description" style="min-height:140px" ${o.loading ? 'disabled placeholder="Opening…"' : 'placeholder="What this channel is for, and anything its chat should always know."'}>${esc(o.description ?? '')}</textarea><span class="help">The chat reads this every time it starts. A change reaches a running chat when it next restarts.</span></div>${can('notify') ? `<div class="fld"><label for="ec-notify">When tasks interrupt the chat</label><textarea id="ec-notify" name="notify" maxlength="1500" ${o.loading ? 'disabled' : ''} placeholder="One rule a line, e.g. Only when a task is blocked or fails. Quiet 22:00 to 07:00.">${esc(o.notify ?? '')}</textarea><span class="help">Empty: it is told when a task it started finishes, fails or asks.</span></div>` : ''}<div id="ec-push"></div>${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
 <div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.loading || o.busy ? 'disabled' : ''}>${o.busy ? 'Saving…' : 'Save'}</button></div></form></div>`;
   }
@@ -1246,8 +1264,8 @@ function overlayHtml() {
   if (o?.kind === 'routines') return o.form ? routineFormHtml(o) : routinesHtml(o);
   if (o?.kind !== 'new-channel') return '';
   return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:440px" data-form="new-channel" role="dialog" aria-label="New channel"><div class="dlg-hd"><span style="flex:1">New channel</span></div>
-<div class="dlg-bd"><div class="fld"><label for="nc-name">Name</label><input id="nc-name" name="name" value="${esc(o.name ?? '')}" placeholder="storefront" autocomplete="off" required pattern="[a-z0-9][a-z0-9._\\-]*" title="Lower case letters, digits, dots, dashes and underscores" maxlength="48"><span class="help">Lower case, no spaces. One channel for each stream of work.</span></div>
-<div class="fld"><label for="nc-desc">What it's for</label><textarea id="nc-desc" name="description" placeholder="The online shop: checkout, product pages, orders.">${esc(o.description ?? '')}</textarea><span class="help">The chat reads this every time it starts.</span></div>${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
+<div class="dlg-bd"><div class="fld"><label for="nc-name">Name</label><input id="nc-name" name="name" value="${esc(o.name ?? '')}" placeholder="storefront" autocomplete="off" required pattern="[a-z0-9][a-z0-9._\\-]*" title="Lower-case letters, digits, dots, dashes and underscores" maxlength="48"><span class="help">Lower-case, no spaces. One channel for each stream of work.</span></div>
+<div class="fld"><label for="nc-desc">Instructions</label><textarea id="nc-desc" name="description" placeholder="The online shop: checkout, product pages, orders.">${esc(o.description ?? '')}</textarea><span class="help">The chat reads this every time it starts. You can change it later.</span></div>${o.error ? `<span class="err">${esc(o.error)}</span>` : ''}</div>
 <div class="dlg-ft"><button type="button" class="btn" data-act="close-overlay" data-force>Cancel</button><button class="btn pri" ${o.busy ? 'disabled' : ''}>${o.busy ? 'Creating…' : 'Create channel'}</button></div></form></div>`;
 }
 
@@ -1323,13 +1341,13 @@ function render() {
   const held = new Map([...document.querySelectorAll('pre[data-keep]')].map((el) => [el.dataset.keep, el.scrollHeight - el.scrollTop - el.clientHeight < 24 ? null : el.scrollTop]));
   put('side', sideHtml());
   put('hd', headHtml());
-  put('conn', S.offline ? `<div class="conn" role="status">${st.w}<span>${S.noNet ? 'This device is offline. It reconnects when the network is back.' : `Channels on ${esc(where())} isn’t answering. Trying again…`}</span><span class="sp"></span>${HERE ? '<span class="q">If it was stopped, start it with <code class="c">channels web</code>.</span>' : ''}</div>` : '');
+  put('conn', S.offline ? `<div class="conn" role="status">${st.w}<span>${S.noNet ? 'You’re offline. Channels reconnects when the network is back.' : `Channels on ${esc(where())} isn’t answering. Trying again…`}</span><span class="sp"></span>${HERE ? '<span class="q">If it was stopped, start it with <code class="c">channels web</code>.</span>' : ''}</div>` : '');
   patch($('#col'), chatParts());
   const c = current();
   shellCards($('#shells'), c ? `chat:${c.name}` : null, c?.chat?.session_id);
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
-  put('above', `${S.trouble && !S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${warnHtml('say')}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}${queueHtml({ sid: c.chat?.session_id, box: 'say', info: S.data?.hosted?.[c.chat?.session_id] })}` : ''}`);
+  put('above', `${S.trouble && !S.troublePan ? `<div class="trouble" role="alert"${S.troubleDetail ? ` title="${esc(S.troubleDetail)}"` : ''}>${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${warnHtml('say')}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}${queueHtml({ sid: c.chat?.session_id, box: 'say', info: S.data?.hosted?.[c.chat?.session_id] })}` : ''}`);
   const box = $('#cmp');
   box.hidden = !c || Boolean(c.archived_at);
   if (c) {
@@ -1376,7 +1394,7 @@ function render() {
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
     shellCards($('#tshells'), inTask && t ? `task:${refOf(t)}` : null, t?.session_id);
-    put('pan-dock', inTask && t ? `${S.trouble && S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
+    put('pan-dock', inTask && t ? `${S.trouble && S.troublePan ? `<div class="trouble" role="alert"${S.troubleDetail ? ` title="${esc(S.troubleDetail)}"` : ''}>${esc(S.trouble)}</div>` : ''}${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     $('#add-talk').hidden = !canTalk();
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
@@ -1400,7 +1418,7 @@ function render() {
     $(`#${box}-v`).hidden = !on;
     if (on) {
       const m = S.hearing;
-      const how = S.voice.held ? 'Let go of Space to finish · esc throws it away' : 'Click the microphone to finish · esc throws it away';
+      const how = S.voice.held ? 'Let go of Space to finish · Esc to discard' : 'Click the microphone to finish · Esc to discard';
       const which = !m ? '' : m.level === 'silent' ? `No sound from ${m.name} · ` : m.missing ? `${m.missing} isn’t connected, using ${m.name} · ` : `${m.name} · `;
       const hint = $(`#${box}-v .vhint`);
       hint.textContent = hint.title = `${which}${how}`;
@@ -1591,7 +1609,7 @@ function topHtml(box) {
   const r = key ? S.reply.get(key) : null;
   const list = key ? S.atts.get(key) ?? [] : [];
   const says = S.notes[box];
-  return `${r ? `<div class="rstrip">${ic('reply', 14)}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Replying to <b>${esc(r.who)}</b> · ${esc(r.text)}</span><span class="sp"></span><button type="button" class="ib sm" data-act="reply-cancel" data-box="${box}" aria-label="Cancel reply">${ic('x', 14)}</button></div>` : ''}${list.length ? `<div class="atts">${list.map((a) => `<div class="att${a.error ? ' bad' : ''}"><button type="button" class="att-open" data-act="att-open" data-box="${box}" data-key="${esc(a.key)}" aria-label="Look at ${esc(a.name)}" title="Look at it"><span class="th">${a.kind === 'image' && fileUrl(a) ? `<img src="${esc(fileUrl(a))}" alt="">` : ic('file', 16)}</span><span class="an">${esc(a.name)}<small>${esc(a.error ?? (a.busy ? 'Sending…' : a.sub))}</small></span></button><button type="button" class="ib sm" data-act="att-remove" data-box="${box}" data-key="${esc(a.key)}" aria-label="Remove ${esc(a.name)}">${ic('x', 13)}</button></div>`).join('')}</div>` : ''}${says ? `<div class="cmp-note" role="status">${ic('mic', 15)}<span>${esc(says)}</span></div>` : ''}`;
+  return `${r ? `<div class="rstrip">${ic('reply', 16)}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Replying to <b>${esc(r.who)}</b> · ${esc(r.text)}</span><span class="sp"></span><button type="button" class="ib sm" data-act="reply-cancel" data-box="${box}" aria-label="Cancel reply" title="Cancel reply">${ic('x', 16)}</button></div>` : ''}${list.length ? `<div class="atts">${list.map((a) => `<div class="att${a.error ? ' bad' : ''}"><button type="button" class="att-open" data-act="att-open" data-box="${box}" data-key="${esc(a.key)}" aria-label="Open ${esc(a.name)}" title="Open ${esc(a.name)}"><span class="th">${a.kind === 'image' && fileUrl(a) ? `<img src="${esc(fileUrl(a))}" alt="">` : ic('file', 16)}</span><span class="an">${esc(a.name)}<small>${esc(a.error ?? (a.busy ? 'Uploading…' : a.sub))}</small></span></button><button type="button" class="ib sm" data-act="att-remove" data-box="${box}" data-key="${esc(a.key)}" aria-label="Remove ${esc(a.name)}" title="Remove">${ic('x', 14)}</button></div>`).join('')}</div>` : ''}${says ? `<div class="cmp-note" role="status">${ic('mic', 16)}<span>${esc(says)}</span></div>` : ''}`;
 }
 
 const ATTACH_MAX = 12; // as the server has it
@@ -1614,9 +1632,9 @@ async function addFiles(box, files, { label = null, sub = null } = {}) {
     try {
       const r = await fetch(`/api/upload?name=${encodeURIComponent(label && !f.name ? label : f.name || 'file')}`, { method: 'POST', headers: { 'content-type': f.type || 'application/octet-stream' }, body: f });
       const out = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(out.error || 'That file didn\'t go.');
+      if (!r.ok) throw new Error(out.error || 'That file didn’t upload. Remove it and try again.');
       a.id = out.id;
-    } catch (err) { a.error = err instanceof TypeError ? 'Not sent: no answer' : err.message; }
+    } catch (err) { a.error = err instanceof TypeError ? 'Not uploaded: Channels didn’t answer' : err.message; }
     a.busy = false;
     render();
   }));
@@ -1655,7 +1673,7 @@ function submit(box, { later = false } = {}) {
   if (!key) return;
   const answering = !later && box === 'say' && chatPrompt(current()); // an answer to the chat's own question is words alone
   const list = answering ? [] : S.atts.get(key) ?? [];
-  if (list.some((a) => a.busy)) { note(box, 'A file is still on its way. Send when it has arrived.'); return; }
+  if (list.some((a) => a.busy)) { note(box, 'A file is still uploading. Send once it’s done.'); return; }
   const files = list.filter((a) => a.id).map((a) => ({ id: a.id, name: a.name, kind: a.kind, url: a.url }));
   const r = answering ? null : S.reply.get(key);
   const words = ta.value.trim();
@@ -1771,7 +1789,7 @@ function openMenu(x, y, items) {
   if (!list.length) return;
   S.menu = { x, y, items: list, at: Date.now() };
   const el = $('#menu');
-  el.innerHTML = `<div class="pop ctx" role="menu" style="left:${x}px;top:${y}px">${list.map((it, i) => (it.sep ? '<div class="sepr"></div>' : it.head ? `<div class="pop-h">${esc(it.head)}</div>` : it.text ? `<div class="pop-t">${esc(it.text)}</div>` : `<button class="mi" ${it.checked == null ? 'role="menuitem"' : `role="menuitemradio" aria-checked="${it.checked}"`} data-menu="${i}">${it.html ?? (it.checked == null ? ic(it.icon, 15) : `<span class="tick">${it.checked ? ic('check', 15) : ''}</span>`)}<span>${esc(it.label)}</span>${it.key ? `<span class="k">${esc(it.key)}</span>` : ''}</button>`)).join('')}</div>`;
+  el.innerHTML = `<div class="pop ctx" role="menu" style="left:${x}px;top:${y}px">${list.map((it, i) => (it.sep ? '<div class="sepr"></div>' : it.head ? `<div class="pop-h">${esc(it.head)}</div>` : it.text ? `<div class="pop-t">${esc(it.text)}</div>` : `<button class="mi" ${it.checked == null ? 'role="menuitem"' : `role="menuitemradio" aria-checked="${it.checked}"`} data-menu="${i}">${it.html ?? (it.checked == null ? ic(it.icon, 16) : `<span class="tick">${it.checked ? ic('check', 16) : ''}</span>`)}<span>${esc(it.label)}</span>${it.key ? `<span class="k">${esc(it.key)}</span>` : ''}</button>`)).join('')}</div>`;
   const pop = el.firstElementChild;
   const r = pop.getBoundingClientRect();
   pop.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`;
@@ -1834,19 +1852,19 @@ function msgItems(msg, target) {
   const write = boxOpen(box);
   const own = mine && it?.text ? quoted(it.text).text : '';
   return [
-    sel && write && { icon: 'reply', label: 'Quote the selection', run: () => replyTo(box, who, sel) },
-    sel && { icon: 'copy', label: 'Copy the selection', run: () => copy(sel) },
+    sel && write && { icon: 'reply', label: 'Quote selection', run: () => replyTo(box, who, sel) },
+    sel && { icon: 'copy', label: 'Copy selection', run: () => copy(sel) },
     sel && { sep: true },
-    write && plain && { icon: 'reply', label: 'Reply to this message', run: () => replyTo(box, who, plain) },
-    plain && { icon: 'copy', label: 'Copy message', run: () => copy(plain) },
+    write && plain && { icon: 'reply', label: 'Reply', run: () => replyTo(box, who, plain) },
+    plain && { icon: 'copy', label: 'Copy', run: () => copy(plain) },
     it && th.session && { icon: 'pin', label: pins.get(th.session, id) ? 'Unpin' : 'Pin as a chapter', run: () => pinMessage(th.session, msg) },
-    plain && { icon: 'plus', label: 'Start a task from this', run: () => openNewTask({ ...(inTask && t ? { channel: t.channel } : {}), text: `\n\n${who === 'You' ? 'I said' : `The ${who.toLowerCase()} said`}:\n${quoteOf(plain)}` }) },
+    plain && { icon: 'plus', label: 'New task from this', run: () => openNewTask({ ...(inTask && t ? { channel: t.channel } : {}), text: `\n\n${who === 'You' ? 'I said' : `The ${who.toLowerCase()} said`}:\n${quoteOf(plain)}` }) },
     !mine && it?.text && { icon: 'speak', label: reader.now === id ? 'Stop reading' : 'Read aloud', run: () => readAloud(msg) },
     !mine && it?.text && it.text.trim() !== plain && { icon: 'file', label: 'Copy as Markdown', run: () => copy(it.text) },
-    !inTask && id && { icon: 'link', label: 'Copy link to message', run: () => copy(location.origin + href({ m: id }), 'Link copied') },
-    inTask && { icon: 'link', label: 'Copy link to task', run: () => copy(location.origin + href({ pane: 'tasks', task: S.route.task }), 'Link copied') },
+    !inTask && id && { icon: 'link', label: 'Copy link', run: () => copy(location.origin + href({ m: id }), 'Link copied') },
+    inTask && { icon: 'link', label: 'Copy link', run: () => copy(location.origin + href({ pane: 'tasks', task: S.route.task }), 'Link copied') },
     pre && { sep: true },
-    pre && { icon: 'copy', label: 'Copy the code', run: () => copy(pre.textContent) },
+    pre && { icon: 'copy', label: 'Copy code', run: () => copy(pre.textContent) },
     own && write && { sep: true },
     own && write && { icon: 'pencil', label: 'Edit and send again', key: '↑', run: () => editAgain(box, own) },
   ];
@@ -1873,12 +1891,12 @@ function channelItems(name, { head = false } = {}) {
     ...markItems(channelKey(c)),
     !c.everything && !gone && { icon: 'pencil', label: 'Rename', key: 'R', run: () => { go({ channel: c.name }); ACTS['edit-channel'](); } },
     { icon: 'link', label: 'Copy link', key: 'C', run: () => copy(location.origin + url, 'Link copied') },
-    sid && { icon: 'copy', label: 'Copy session ID', run: () => copy(sid, 'Session ID copied') },
+    sid && { icon: 'copy', label: 'Copy conversation ID', run: () => copy(sid, 'ID copied') },
     can('claude-config') && { icon: 'term', label: 'Status', run: () => { go({ channel: c.name }); openClaude({ channel: c.name }, 'status'); } },
     { sep: true },
     !c.everything && { icon: 'gear', label: 'Channel settings', run: () => { go({ channel: c.name }); ACTS['edit-channel'](); } },
-    can('routines') && !gone && { icon: 'refresh', label: 'Routines', run: () => { go({ channel: c.name }); ACTS.routines(); } },
-    !c.everything && (gone ? can('restore') && { icon: 'refresh', label: 'Restore channel', run: () => post('channel-restore', { channel: c.name }) } : { icon: 'archive', label: 'Archive channel', key: 'A', run: () => { go({ channel: c.name }); ACTS.archive(); } }),
+    can('routines') && !gone && { icon: 'clock', label: 'Routines', run: () => { go({ channel: c.name }); ACTS.routines(); } },
+    !c.everything && (gone ? can('restore') && { icon: 'refresh', label: `Restore #${c.name}`, run: () => post('channel-restore', { channel: c.name }) } : { icon: 'archive', label: `Archive #${c.name}`, key: 'A', run: () => { go({ channel: c.name }); ACTS.archive(); } }),
   ];
 }
 function taskItems(ref, { head = false } = {}) {
@@ -1892,7 +1910,7 @@ function taskItems(ref, { head = false } = {}) {
     ...markItems(taskKey(ref)),
     { icon: 'pencil', label: 'Rename', key: 'R', run: () => ACTS['task-rename']({ dataset: { ref } }) },
     { icon: 'link', label: 'Copy link', key: 'C', run: () => copy(location.origin + url, 'Link copied') },
-    t.session_id && { icon: 'copy', label: 'Copy session ID', run: () => copy(t.session_id, 'Session ID copied') },
+    t.session_id && { icon: 'copy', label: 'Copy conversation ID', run: () => copy(t.session_id, 'ID copied') },
     can('claude-config') && readable(t) && { icon: 'term', label: 'Status', run: () => openClaude({ ref }, 'status') },
     others.length && { sep: true },
     others.length && { head: 'Move to' },
@@ -1909,7 +1927,7 @@ function menuUnder(el, items) {
 function openNewTask({ channel = null, text = null, talk = false } = {}) {
   const here = current();
   const name = channel ?? (here && !here.archived_at ? here.name : (everything() ?? openChannels()[0])?.name);
-  if (!name) { trouble('Make a channel first: a task belongs to one.'); return; }
+  if (!name) { trouble('Create a channel first: every task belongs to one.'); return; }
   closeMenu();
   closeLayer({ back: false });
   S.overlay = null;
@@ -1947,7 +1965,7 @@ function drawNewTask() {
   const channels = [everything(), ...openChannels()].filter(Boolean);
   $('#nt-title').textContent = `New task in ${nt.channel === EVERYTHING ? 'Everything' : `#${nt.channel}`}`;
   put('nt-opts', NT.optionsHtml(nt, channels));
-  put('nt-note', NT.noteHtml({ ...nt, files: (S.atts.get('new') ?? []).length }, MOD));
+  put('nt-note', NT.noteHtml({ ...nt, files: (S.atts.get('new') ?? []).length }));
   put('nsay-top', topHtml('nsay'));
 }
 async function loadStartOptions() {
@@ -1980,7 +1998,7 @@ async function startNewTask({ stay = false } = {}) {
   const brief = ta.value.trim();
   const list = S.atts.get('new') ?? [];
   const say = (error) => { if (S.nt) { S.nt = { ...S.nt, busy: false, error }; render(); } };
-  if (list.some((a) => a.busy)) { say('A file is still on its way. Start when it has arrived.'); return; }
+  if (list.some((a) => a.busy)) { say('A file is still uploading. Start once it’s done.'); return; }
   if (!brief) { say('Say what the task should do: it is all the session gets.'); ta.focus(); return; }
   const files = list.filter((a) => a.id).map((a) => a.id);
   S.nt = { ...nt, busy: true, error: null, started: null };
@@ -2042,7 +2060,7 @@ function moveKey(e) {
   if (e.code === 'KeyA' && !task) { tip('Open a task to resolve it'); return true; }
   const key = { KeyR: 'R', KeyA: 'A', KeyU: 'U', KeyL: 'C' }[e.code];
   const item = (task ? taskItems(S.route.task, { head: true }) : channelItems(c.name, { head: true })).find((i) => i && i.key === key);
-  if (item) item.run(); else tip('Nothing to do that to here');
+  if (item) item.run(); else tip('Nothing here to do that to');
   return true;
 }
 
@@ -2067,7 +2085,7 @@ function drawLightbox() {
   const f = L.list[L.i];
   const many = L.list.length > 1;
   const open = el.querySelector(SHOWN);
-  el.innerHTML = `<div class="lbx" role="dialog" aria-modal="true" aria-label="${esc(f.name)}${many ? `, ${L.i + 1} of ${L.list.length}` : ''}" data-act="zoom-close"><div class="lbx-hd"><span>${esc(f.name)}</span>${many ? `<span class="n">${L.i + 1} of ${L.list.length}</span>` : ''}<span class="sp"></span>${f.mark ? '<button class="mk-b" data-act="zoom-mark">Mark up</button>' : ''}${many ? `<button class="ib" data-act="zoom-step" data-d="-1" aria-label="Previous" title="Previous (←)">${ic('left', 17)}</button><button class="ib" data-act="zoom-step" data-d="1" aria-label="Next" title="Next (→)">${ic('right', 17)}</button>` : ''}<a class="ib" href="${esc(f.url)}" download="${esc(f.name)}" aria-label="Download" title="Download">${ic('dl', 16)}</a><button class="ib" data-act="zoom-close" data-force aria-label="Close" title="Close (esc)">${ic('x', 17)}</button></div><div class="lbx-bd" data-ground><img src="${esc(f.url)}" alt="${esc(f.name)}"></div></div>`;
+  el.innerHTML = `<div class="lbx" role="dialog" aria-modal="true" aria-label="${esc(f.name)}${many ? `, ${L.i + 1} of ${L.list.length}` : ''}" data-act="zoom-close"><div class="lbx-hd"><span>${esc(f.name)}</span>${many ? `<span class="n">${L.i + 1} of ${L.list.length}</span>` : ''}<span class="sp"></span>${f.mark ? '<button class="mk-b" data-act="zoom-mark">Mark up</button>' : ''}${many ? `<button class="ib" data-act="zoom-step" data-d="-1" aria-label="Previous" title="${withKeys('Previous', 'left')}">${ic('left', 18)}</button><button class="ib" data-act="zoom-step" data-d="1" aria-label="Next" title="${withKeys('Next', 'right')}">${ic('right', 18)}</button>` : ''}<a class="ib" href="${esc(f.url)}" download="${esc(f.name)}" aria-label="Download" title="Download">${ic('dl', 18)}</a><button class="ib" data-act="zoom-close" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 18)}</button></div><div class="lbx-bd" data-ground><img src="${esc(f.url)}" alt="${esc(f.name)}"></div></div>`;
   keepShown(el, open);
   el.querySelector('[data-force]').focus();
 }
@@ -2185,20 +2203,20 @@ function takeShell(d) {
 const shellsOf = (key, th) => [...S.shells.values()].filter((r) => r.key === key && !(r.state === 'sent' && th?.items?.some((i) => i.t === 'shell' && i.command === r.command.trim() && Date.parse(i.at) >= Date.parse(r.at) - 5000)));
 const shellStatus = (r) => {
   if (r.state === 'running') return r.stopping ? 'Stopping…' : `<span>Running</span> <span class="mut" data-since="${esc(r.at)}">${elapsed(r.at)}</span>`;
-  const how = r.code ? (r.code === 130 || r.code === 137 || r.code === 143 ? 'Stopped' : `Failed (exit ${Number(r.code)})`) : 'Done';
-  if (r.state === 'sending') return `${how} · giving it to the session`;
-  if (r.state === 'sent') return `${how} · the session takes it when it is free`;
-  return `${how} · the session didn’t get it: ${esc(r.why ?? '')}`;
+  const how = r.code ? (r.code === 130 || r.code === 137 || r.code === 143 ? 'Stopped' : `<span title="Exit code ${Number(r.code)}">Failed</span>`) : 'Done';
+  if (r.state === 'sending') return `${how} · passing it to Claude`;
+  if (r.state === 'sent') return `${how} · Claude reads it when its turn is free`;
+  return `${how} · Claude didn’t get it: ${esc(r.why ?? '')}`;
 };
 // What the person needs to know about typing to it, if anything.
 const shellAsks = (r) => {
   if (r.state !== 'running') return '';
-  if (r.full) return 'It opened a full-screen view, which this page can’t draw. Stop it, and run it in a terminal.';
+  if (r.full) return 'It opened a full-screen view, which this page can’t show. Stop it, and run it in a terminal.';
   if (r.live === false) return 'That computer only sends what the command printed once it ends. Until then nothing shows here, and it can’t be given input.';
   if (!r.pty) return 'It can’t be given input here. If it is asking for something, stop it and run it in a terminal.';
   if (!r.waiting) return '';
   if (r.raw) return 'Waiting for a key: use the keys below, or type and press Send.';
-  if (!r.echo) return 'Waiting for something hidden, such as a password. What you type isn’t shown, or given to the session.';
+  if (!r.echo) return 'Waiting for something hidden, such as a password. What you type isn’t shown, or given to Claude.';
   return 'Waiting for your answer.';
 };
 // A card for each, made once and then changed in place, so what is being typed and where its output is scrolled to
@@ -2213,7 +2231,7 @@ function shellCards(box, key, sid) {
       el = document.createElement('div');
       el.className = 'shrun';
       el.dataset.run = r.id;
-      el.innerHTML = `<div class="msg me sh"><div class="bub"><span class="bang">!</span>${esc(r.command)}</div></div><div class="msg wide shout"><div class="code"><div class="code-hd"><span class="shst" role="status"></span><span class="shbtns"></span></div><pre tabindex="0" aria-label="What it printed"></pre><div class="shwait" role="status" hidden></div><form class="shin" data-form="shell-in" data-id="${esc(r.id)}" hidden><input name="text" aria-label="Type to the command" placeholder="Type to the command" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button class="btn">Send</button><span class="shkeys" hidden>${[['up', '↑', 'Up'], ['down', '↓', 'Down'], ['space', 'Space', 'Space'], ['enter', '⏎', 'Enter']].map(([k, label, name]) => `<button type="button" class="btn" data-act="shell-key" data-id="${esc(r.id)}" data-key="${k}" aria-label="${name}">${label}</button>`).join('')}</span></form></div></div>`;
+      el.innerHTML = `<div class="msg me sh"><div class="bub"><span class="bang">!</span>${esc(r.command)}</div></div><div class="msg wide shout"><div class="code"><div class="code-hd"><span class="shst" role="status"></span><span class="shbtns"></span></div><pre tabindex="0" aria-label="What it printed"></pre><div class="shwait" role="status" hidden></div><form class="shin" data-form="shell-in" data-id="${esc(r.id)}" hidden><input name="text" aria-label="Type to the command" placeholder="Type to the command" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button class="btn">Send</button><span class="shkeys" hidden>${[['up', '↑', 'Up'], ['down', '↓', 'Down'], ['space', 'Space', 'Space'], ['enter', 'Enter', 'Enter']].map(([k, label, name]) => `<button type="button" class="btn" data-act="shell-key" data-id="${esc(r.id)}" data-key="${k}" aria-label="${name}">${label}</button>`).join('')}</span></form></div></div>`;
       box.append(el);
     }
     const status = shellStatus(r);
@@ -2316,7 +2334,7 @@ function shellMode(ta) {
   const on = /^!/.test(ta.value);
   ta.form.classList.toggle('shell', on);
   let tag = ta.form.querySelector('.sh-tag');
-  if (on && !tag) { tag = document.createElement('div'); tag.className = 'sh-tag'; tag.textContent = ta.id === 'tsay' ? 'Shell command: runs in this task\'s folder, and the task sees what it prints' : 'Shell command: runs in this chat\'s folder, and the chat sees what it prints'; ta.before(tag); }
+  if (on && !tag) { tag = document.createElement('div'); tag.className = 'sh-tag'; tag.textContent = ta.id === 'tsay' ? 'Shell command: runs in this task’s folder, and the task sees what it prints' : 'Shell command: runs in this chat’s folder, and the chat sees what it prints'; ta.before(tag); }
   if (!on && tag) tag.remove();
 }
 
@@ -2372,13 +2390,13 @@ function slashHtml(box) {
   if (S.mpick?.box === box) return ctlHtml(box);
   const m = slashMatches(box);
   if (!m) return '';
-  const pop = (inner) => `<div class="pop slash" role="listbox" aria-label="Skills and commands">${inner}</div>`;
+  const pop = (inner) => `<div class="pop slash" role="listbox" aria-label="Commands and skills">${inner}</div>`;
   const d = m.data;
   const what = box === 'say' ? 'chat' : 'task';
   if (!d || (d.loading && !d.commands.length && d.how == null)) return pop(`<div class="pop-note">Asking Claude Code what this ${what} has…</div>`);
   if (d.how === 'none') return pop(`<div class="pop-note">${esc(d.why ?? `Commands can’t reach this ${what} from here.`)}</div>`);
-  if (!d.commands.length) return pop(box === 'nsay' ? '<div class="pop-note">No skills were found for that folder. Type /name to call one.</div>' : `<div class="pop-note">Claude Code didn’t say what this ${what} has. Type the command, and Enter runs it.</div>`);
-  if (!m.list.length) return pop(`<div class="pop-note">Nothing called <span class="mono">/${esc(m.q)}</span> ${box === 'nsay' ? 'in that folder' : `in this ${what}`}.</div>`);
+  if (!d.commands.length) return pop(box === 'nsay' ? '<div class="pop-note">No skills in that folder. Type /name to call one.</div>' : `<div class="pop-note">Claude Code didn’t say what this ${what} has. Type the command, and Enter runs it.</div>`);
+  if (!m.list.length) return pop(`<div class="pop-note">Nothing matches <span class="mono">/${esc(m.q)}</span> ${box === 'nsay' ? 'in that folder' : `in this ${what}`}.</div>`);
   const i = Math.min(S.slash.i, m.list.length - 1);
   let own = null;
   const rows = m.list.map((c, n) => {
@@ -2387,7 +2405,7 @@ function slashHtml(box) {
     const starts = m.q && c.name.toLowerCase().startsWith(m.q);
     return `${head}<button type="button" class="mi${n === i ? ' hi' : ''}" role="option" aria-selected="${n === i}" data-act="slash-pick" data-box="${box}" data-name="${esc(c.name)}"><span class="cmd">${starts ? `<b>/${esc(c.name.slice(0, m.q.length))}</b>${esc(c.name.slice(m.q.length))}` : `/${esc(c.name)}`}</span><span class="d">${esc(c.about)}</span>${c.from ? `<span class="tag">${esc(c.from)}</span>` : ''}</button>`;
   }).join('');
-  return pop(`<div class="rows">${rows}</div><div class="kbd"><span>↑↓ move</span><span>↵ or tab pick</span><span>esc close</span></div>`);
+  return pop(`<div class="rows">${rows}</div><div class="kbd"><span>↑↓ to move</span><span>${keys('enter')} or ${keys('tab')} to pick</span><span>${keys('esc')} to close</span></div>`);
 }
 // Under a picked command, while its arguments are typed: what it takes, or what it is for.
 function argHtml(box) {
@@ -2433,7 +2451,7 @@ function openForm(box, form, arg = '') {
   if (form === 'mcp') {
     S.overlay = { kind: 'mcp', box, loading: true, servers: [] };
     render();
-    fetch(`/api/mcp?${q}`).then((r) => r.json()).then((d) => { if (S.overlay?.kind === 'mcp') { S.overlay = { kind: 'mcp', box, loading: false, servers: d.servers ?? [], how: d.how, error: d.error ?? null }; render(); } }).catch(() => { if (S.overlay?.kind === 'mcp') { S.overlay = { kind: 'mcp', box, loading: false, servers: [], error: 'No answer.' }; render(); } });
+    fetch(`/api/mcp?${q}`).then((r) => r.json()).then((d) => { if (S.overlay?.kind === 'mcp') { S.overlay = { kind: 'mcp', box, loading: false, servers: d.servers ?? [], how: d.how, error: d.error ?? null }; render(); } }).catch(() => { if (S.overlay?.kind === 'mcp') { S.overlay = { kind: 'mcp', box, loading: false, servers: [], error: NO_ANSWER }; render(); } });
     return true;
   }
   if (form === 'usage') {
@@ -2442,8 +2460,8 @@ function openForm(box, form, arg = '') {
     render();
     // The plan's limits and the session's own figures, each shown as it arrives.
     const got = (patch) => { Object.assign(o, patch); if (S.overlay === o) render(); };
-    fetch('/api/usage').then((r) => r.json()).then((d) => got({ loading: false, limits: d.limits ?? [], error: d.error ?? null }), () => got({ loading: false, error: 'No answer.' }));
-    fetch(`/api/session-usage?${q}`).then((r) => r.json()).then((d) => got({ use: { session: d.session ?? null, why: d.error ?? null } }), () => got({ use: { why: 'No answer.' } }));
+    fetch('/api/usage').then((r) => r.json()).then((d) => got({ loading: false, limits: d.limits ?? [], error: d.error ?? null }), () => got({ loading: false, error: NO_ANSWER }));
+    fetch(`/api/session-usage?${q}`).then((r) => r.json()).then((d) => got({ use: { session: d.session ?? null, why: d.error ?? null } }), () => got({ use: { why: NO_ANSWER } }));
     return true;
   }
   return false;
@@ -2465,12 +2483,12 @@ async function pageDo(box, { what, args }) {
   if (what === 'btw') { openSide(box, args); return; }
   if (what === 'copy') {
     const text = replyAt(S.threads.get(sid)?.items, args ? Number(args) : 1);
-    if (text == null) trouble(args ? `There is no reply number ${args}, counting back from the latest.` : 'There is no reply to copy yet.');
+    if (text == null) trouble(args ? `There’s no reply number ${args}, counting back from the latest.` : 'There’s no reply to copy yet.');
     else { await copy(text); boxTip(box, 'Reply copied'); }
     return;
   }
   if (what === 'export') {
-    if (!sid || !S.threads.get(sid)?.items?.length) { trouble('There is nothing to export yet.'); return; }
+    if (!sid || !S.threads.get(sid)?.items?.length) { trouble('There’s nothing to export yet.'); return; }
     if (!(await loadAll(sid))) { trouble('The whole conversation couldn’t be read, so nothing was saved.'); return; }
     const url = URL.createObjectURL(new Blob([transcriptMarkdown(S.threads.get(sid).items, title)], { type: 'text/markdown' }));
     Object.assign(document.createElement('a'), { href: url, download: exportName(title) }).click();
@@ -2504,7 +2522,7 @@ function pageCommandHtml(o) {
     return jobsDialog({ sid: o.sid, jobs: th?.jobs ?? [], running: new Set(jobsOf(th, S.live.get(o.sid) ?? {}).running.map((j) => j.id)), stoppable: Boolean(h && !h.down && !h.old), age });
   }
   const d = S.cmds.get(keyOf(o.box));
-  return commandsDialog({ box: o.box, only: o.what, commands: d?.commands ?? [], loading: !d || d.loading, keys: keysNow().filter(([what]) => /Send|new line|commands|shell|Talk|last message|Stop/.test(what)) });
+  return commandsDialog({ box: o.box, only: o.what, commands: d?.commands ?? [], loading: !d || d.loading, keys: keysNow().filter(([what]) => /Send|new line|Commands|shell|Dictate|last message|Stop/.test(what)) });
 }
 
 // ---------- the controls by a message box: mode, model and effort, context, usage limits (web/controls.js) ----------
@@ -2545,7 +2563,7 @@ function openCtl(box, menu) {
   if (menu === 'model') loadCommands(box);
   if (menu === 'usage') loadUsage(true);
   if (menu === 'context') {
-    fetch(`/api/context?${contextQuery(box)}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' })).then((d) => {
+    fetch(`/api/context?${contextQuery(box)}`).then((r) => r.json()).catch(() => ({ error: NO_ANSWER })).then((d) => {
       const sid = boxSession(box).sid;
       if (sid && !d.error && d.max && keyOf(box) === key) askedContext.set(sid, { percentage: d.percentage, stale: false });
       if (S.mpick === P) P.data = d;
@@ -2586,7 +2604,7 @@ function loadUsage(now = false) {
     S.usage = { limits: d.limits ?? [], error: d.error ?? null };
     if (S.mpick?.menu === 'usage') S.mpick.data = S.usage;
     render();
-  }).catch(() => { if (S.mpick?.menu === 'usage' && !S.mpick.data) { S.mpick.data = { limits: [], error: 'No answer.' }; render(); } });
+  }).catch(() => { if (S.mpick?.menu === 'usage' && !S.mpick.data) { S.mpick.data = { limits: [], error: NO_ANSWER }; render(); } });
 }
 // The lines above a message box when a limit or the context is close to running out.
 function warnHtml(box) {
@@ -2617,19 +2635,23 @@ function drawControls(box) {
   const { sid, hosted } = boxSession(box);
   const { models, current: model, effort, info, th } = modelsNow(box);
   const can = canControl(box);
-  set(`${box}-mode`, `<span>${esc(C.modeName(info?.mode))}</span>${ic('down', 13)}`, !can, 'mode').classList.toggle('plan', info?.mode === 'plan');
+  set(`${box}-mode`, `<span>${esc(C.modeName(info?.mode))}</span>${ic('down', 14)}`, !can, 'mode').classList.toggle('plan', info?.mode === 'plan');
   const context = info?.context ?? (sid && info ? contextAsked(box, sid, info) : null);
-  set(`${box}-ctx`, context ? `${C.ring(context.percentage)}<span>${context.percentage}%</span>` : '<span>Context</span>', !(hosted && sid && info), 'context').title = context ? `Context ${context.percentage}% full` : 'How full the context is';
+  const ctx = set(`${box}-ctx`, context ? `${C.ring(context.percentage)}<span class="opt">Context</span><span>${context.percentage}%</span>` : '<span>Context</span>', !(hosted && sid && info), 'context');
+  ctx.title = context ? `Context: ${context.percentage}% used` : 'Context';
+  ctx.setAttribute('aria-label', ctx.title);
   const top = C.headline(S.usage?.limits);
-  set(`${box}-use`, top ? `${C.ring(top.percent)}<span class="opt">${top.percent}%</span>` : '', !top, 'usage').title = top ? `${top.label}: ${top.percent}% used` : 'Usage limits';
+  const use = set(`${box}-use`, top ? `${C.ring(top.percent)}<span class="opt">${esc(C.limitWord(top.label))}</span><span>${top.percent}%</span>` : '', !top, 'usage');
+  use.title = top ? `${C.limitName(top.label)}: ${top.percent}% used` : 'Usage limits';
+  use.setAttribute('aria-label', use.title);
   const pick = canPick(box);
   const label = C.modelLabel(models, { picked: info?.picked, name: model?.name ?? th?.model, effort }) || (can && pick ? 'Model' : '');
-  set(box === 'say' ? 'model' : 'tmodel', label ? `<span>${esc(label)}</span>${pick ? ic('down', 13) : ''}` : '', !label, 'model').disabled = !pick;
+  set(box === 'say' ? 'model' : 'tmodel', label ? `<span>${esc(label)}</span>${pick ? ic('down', 14) : ''}` : '', !label, 'model').disabled = !pick;
 }
-const SERVER_WORDS = { connected: (s) => `${s.tools} tool${s.tools === 1 ? '' : 's'}`, pending: () => 'Connecting…', off: () => 'Off', 'sign-in': (s) => (s.where === 'claude.ai' ? 'Needs sign-in on claude.ai' : 'Needs sign-in, from a terminal'), failed: (s) => s.error || 'Didn’t connect' };
+const SERVER_WORDS = { connected: (s) => `${s.tools} tool${s.tools === 1 ? '' : 's'}`, pending: () => 'Connecting…', off: () => 'Off', 'sign-in': (s) => (s.where === 'claude.ai' ? 'Needs sign-in on claude.ai' : 'Needs sign-in in a terminal'), failed: () => 'Didn’t connect' };
 function formsHtml(o) {
   if (o.kind === 'usage') {
-    return `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:480px;max-height:86vh" role="dialog" aria-label="Usage"><div class="dlg-hd"><span style="flex:1">Usage</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="dlg-bd inf-bd">${o.loading || o.use.loading ? '' : copyReport({ limits: o.limits, session: o.use.session })}${o.loading ? '<span class="help">Asking Claude Code…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : o.limits.length ? C.limitsHtml(o.limits) : '<span class="help">Claude Code gave no limits for this account.</span>'}${sessionHtml(o.use)}</div></div></div>`;
+    return `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:480px;max-height:86vh" role="dialog" aria-label="Usage"><div class="dlg-hd"><span style="flex:1">Usage</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div><div class="dlg-bd inf-bd">${o.loading || o.use.loading ? '' : copyReport({ limits: o.limits, session: o.use.session })}${o.loading ? '<span class="help">Asking Claude Code…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : o.limits.length ? C.limitsHtml(o.limits) : '<span class="help">Claude Code gave no limits for this account.</span>'}${sessionHtml(o.use)}</div></div></div>`;
   }
   const act = o.how === 'full';
   const what = o.box === 'say' ? 'chat' : 'task';
@@ -2638,7 +2660,7 @@ function formsHtml(o) {
     const link = s.state === 'sign-in' && s.where === 'claude.ai' ? '<a class="lk" href="https://claude.ai/settings/connectors" target="_blank" rel="noopener">Open claude.ai</a>' : '';
     return `<div class="srv"><span class="dotc${s.state === 'connected' ? '' : s.state === 'off' || s.state === 'pending' ? ' off' : ' bad'}"></span><span class="n">${esc(s.name.replace(/^claude\.ai /, ''))}${s.where === 'claude.ai' ? '<span class="tag">claude.ai</span>' : ''}</span><span class="w">${esc(SERVER_WORDS[s.state](s))}</span>${doing}${link}</div>`;
   };
-  return `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:560px;max-height:80vh" role="dialog" aria-label="Connectors and MCP servers"><div class="dlg-hd"><span style="flex:1">Connectors and MCP servers</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="srvs"><div class="srv-note">${o.loading ? 'Asking Claude Code, and waiting for each to connect…' : o.error ? esc(o.error) : !o.servers.length ? `This ${what} has no MCP servers.` : `What a session in this ${what}’s folder reaches right now.${act ? ` A change is typed into the ${what} as /mcp, and shows there.` : ''}`}</div>${o.servers.map(row).join('')}</div></div></div>`;
+  return `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:560px;max-height:80vh" role="dialog" aria-label="Connectors and MCP servers"><div class="dlg-hd"><span style="flex:1">Connectors and MCP servers</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div><div class="srvs"><div class="srv-note">${o.loading ? 'Asking Claude Code, and waiting for each to connect…' : o.error ? esc(o.error) : !o.servers.length ? 'No connectors or MCP servers yet.' : `What this ${what} reaches right now.${act ? ` A change is typed into the ${what} as /mcp, and shows there.` : ''}`}</div>${o.servers.map(row).join('')}</div></div></div>`;
 }
 
 // ---------- a session's files, and finding in a conversation ----------
@@ -2742,45 +2764,43 @@ const side = createSide({
   host: () => $('#app'),
 });
 function openSide(box, question = '') {
-  if (!side.open(box, question)) trouble('There is no session here to ask beside: send it a message first.');
+  if (!side.open(box, question)) trouble('There’s nothing to ask about yet: send a message first.');
 }
 
 // ---------- going anywhere: the switcher, and the keys ----------
-const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-const MOD = MAC ? '⌘' : 'Ctrl ';
 // The key the page's shortcuts take. On a Mac only ⌘: Control there edits text (Ctrl+K cuts to the end of the line,
 // Ctrl+F and Ctrl+B move along it).
 const cmdKey = (e) => (MAC ? e.metaKey : e.ctrlKey || e.metaKey);
 // The keys as they are now: with no dictation, the line for it says why.
-const keysNow = () => KEYS.map(([what, key]) => (what === 'Talk' && !canTalk() ? [`Talk: ${talkOff()}`, 'off'] : [what, key]));
+const keysNow = () => KEYS.map(([what, key]) => (what === 'Dictate' && !canTalk() ? [`Dictate: ${talkOff()}`, 'off'] : [what, key]));
 const KEYS = [
-  ['Go to a channel, task or page', `${MOD}K`],
-  ['Find in the conversation', `${MOD}F`],
-  ['Ask something aside (also /btw)', `${MOD};`],
-  ['In Pages: move, open, find', 'arrows, Enter, type'],
-  ['Send; while it works, into the turn', 'Enter'],
-  ['While it works: queue for after the turn', `${MOD}↵`],
-  ['In an empty box: send the queued message now', `${MOD}↵`],
-  ['Take the suggested next message', 'Tab'],
+  ['Go to a channel, task or page', keys('mod+K')],
+  ['Find in the conversation', keys('mod+F')],
+  ['Ask a side question (also /btw)', keys('mod+;')],
+  ['In Pages: move, open, find', 'Arrows, Enter, type'],
+  ['Send; while it works, into the turn', keys('enter')],
+  ['While it works: queue for after the turn', keys('mod+enter')],
+  ['In an empty box: send the queued message now', keys('mod+enter')],
+  ['Take the suggested next message', keys('tab')],
   ['Files, folders and agents', '@'],
-  ['A new line', 'Shift Enter'],
-  ['Skills and commands', '/ at the start of a message'],
+  ['A new line', keys('shift+enter')],
+  ['Commands and skills', '/ at the start of a message'],
   ['Run a shell command', '! at the start of a message'],
-  ['Talk', 'hold Space'],
+  ['Dictate', 'Hold Space in an empty box'],
   ['Bring back your last message', '↑ in an empty box'],
-  ['Allow, start or send what it asks', `${MOD}Enter, outside a box or in an empty one`],
+  ['Allow, start or send what it asks', `${keys('mod+enter')} outside a box, or in an empty one`],
   ['Pick a question’s option', '1 to 9, outside a box'],
   ['Stop what is running', 'Esc in the message box'],
-  ['Open or close the tasks', `${MOD}.`],
-  ['New task', `${MOD}Shift O`],
-  ['In New task: start and stay there', `${MOD}↵`],
-  ['The channel above or below', `${MAC ? '⌥' : 'Alt '}↑↓`],
-  ['The task above or below', `${MAC ? '⌥' : 'Alt '}Shift ↑↓`],
-  ['Show or hide the channel list', `${MOD}B`],
-  ['Rename, resolve, mark unread, copy the link', `${MOD}${MAC ? '⌥' : 'Alt '}R, A, U, L`],
-  ['The menu for a message, channel or task', 'right-click, or press and hold'],
-  ['Close a menu, dialog, picture or page', 'Esc'],
-  ['These keys', `${MOD}/`],
+  ['Open or close the tasks', keys('mod+.')],
+  ['New task', keys('mod+shift+O')],
+  ['In New task: start and stay there', keys('mod+enter')],
+  ['The channel above or below', `${keys('alt+up')} ${keys('alt+down')}`],
+  ['The task above or below', `${keys('alt+shift+up')} ${keys('alt+shift+down')}`],
+  ['Show or hide the channel list', keys('mod+B')],
+  ['Rename, resolve, mark unread, copy the link', `${keys('mod+alt+R')}, A, U, L`],
+  ['The menu for a message, channel or task', 'Right-click, or press and hold'],
+  ['Close a menu, dialog, picture or page', keys('esc')],
+  ['These keys', keys('mod+/')],
 ];
 // Everywhere there is to go, best match first: channels, then tasks that need you, then the rest.
 function places(q) {
@@ -2817,21 +2837,21 @@ function drawLayer() {
   const el = $('#layer');
   if (!L) { el.innerHTML = ''; return; }
   if (L.kind === 'keys') {
-    el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg" style="width:460px" role="dialog" aria-modal="true" aria-label="Keys"><div class="dlg-hd"><span style="flex:1">Keys</span><button class="ib sm" data-act="layer-close" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="keys">${keysNow().map(([what, key]) => `<div><span>${esc(what)}</span><kbd>${esc(key)}</kbd></div>`).join('')}</div></div></div>`;
+    el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg" style="width:460px" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts"><div class="dlg-hd"><span style="flex:1">Keyboard shortcuts</span><button class="ib sm" data-act="layer-close" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div><div class="keys">${keysNow().map(([what, key]) => `<div><span>${esc(what)}</span><kbd>${esc(key)}</kbd></div>`).join('')}</div></div></div>`;
     el.querySelector('[data-force]').focus();
     return;
   }
   const list = places(L.q);
   const found = S.found?.q === L.q.trim() ? S.found : null;
   L.i = Math.max(0, Math.min(L.i, switchRows(L.q).length - 1));
-  const row = (p, i) => p.kind === 'new' ? `<button class="sw-row${i === L.i ? ' on' : ''}" role="option" aria-selected="${i === L.i}" data-act="layer-pick" data-i="${i}"><span class="st">${ic('plus', 15)}</span><span class="n">New task: ${esc(p.name)}</span></button>` : `<button class="sw-row${i === L.i ? ' on' : ''}" role="option" aria-selected="${i === L.i}" data-act="layer-pick" data-i="${i}">${p.kind === 'channel' ? chi(p.c, 20) : p.kind === 'page' ? `<span class="st" style="display:inline-flex;color:var(--acc-ink)">${ic('file', 16)}</span>` : ringOf(p.t)}<span class="n">${p.kind === 'channel' && !p.c.everything ? '#' : ''}${esc(p.name)}</span>${p.kind === 'task' ? `<span class="w"><span class="${stateClass(p.t)}">${stateWords(p.t)}</span> · #${esc(p.t.channel)}</span>` : p.kind === 'page' ? `<span class="w">Page · #${esc(p.a.from?.channel ?? '')}</span>` : needCount(p.c) ? `<span class="w need">${needCount(p.c)} need${needCount(p.c) === 1 ? 's' : ''} you</span>` : ''}</button>`;
+  const row = (p, i) => p.kind === 'new' ? `<button class="sw-row${i === L.i ? ' on' : ''}" role="option" aria-selected="${i === L.i}" data-act="layer-pick" data-i="${i}"><span class="st">${ic('plus', 16)}</span><span class="n">New task: ${esc(p.name)}</span></button>` : `<button class="sw-row${i === L.i ? ' on' : ''}" role="option" aria-selected="${i === L.i}" data-act="layer-pick" data-i="${i}">${p.kind === 'channel' ? chi(p.c, 20) : p.kind === 'page' ? `<span class="st" style="display:inline-flex;color:var(--acc-ink)">${ic('pages', 16)}</span>` : ringOf(p.t)}<span class="n">${p.kind === 'channel' && !p.c.everything ? '#' : ''}${esc(p.name)}</span>${p.kind === 'task' ? `<span class="w"><span class="${stateClass(p.t)}">${stateWords(p.t)}</span> · #${esc(p.t.channel)}</span>` : p.kind === 'page' ? `<span class="w">Page · #${esc(p.a.from?.channel ?? '')}</span>` : needCount(p.c) ? `<span class="w need">${needCount(p.c)} need${needCount(p.c) === 1 ? 's' : ''} you</span>` : ''}</button>`;
   const had = el.querySelector('#sw-q');
   if (!had) {
-    el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg goto" role="dialog" aria-modal="true" aria-label="Go to a channel, task or page"><input id="sw-q" placeholder="Go to a channel, task or page, or search what was said…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="sw-list"><div class="sw-list" id="sw-list" role="listbox"></div><div class="kbd"><span>↑↓ to move</span><span>Enter to open</span><span>Esc to close</span></div></div></div>`;
+    el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg goto" role="dialog" aria-modal="true" aria-label="Go to a channel, task or page"><input id="sw-q" placeholder="Go to a channel, task or page, or search what was said" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="sw-list"><div class="sw-list" id="sw-list" role="listbox"></div><div class="kbd"><span>↑↓ to move</span><span>${keys('enter')} to open</span><span>${keys('esc')} to close</span></div></div></div>`;
     el.querySelector('#sw-q').focus();
   }
   const last = list.length + (found?.hits?.length ?? 0);
-  el.querySelector('#sw-list').innerHTML = `${list.length ? list.map(row).join('') : `<div class="sw-none">Nothing called “${esc(L.q.trim())}”.</div>`}${hitRows(found, { from: list.length, on: L.i, title: hitTitle })}${asTask(L.q).map((p) => row(p, last)).join('')}`;
+  el.querySelector('#sw-list').innerHTML = `${list.length ? list.map(row).join('') : `<div class="sw-none">Nothing matches “${esc(L.q.trim())}”.</div>`}${hitRows(found, { from: list.length, on: L.i, title: hitTitle })}${asTask(L.q).map((p) => row(p, last)).join('')}`;
   el.querySelector('.sw-row.on')?.scrollIntoView({ block: 'nearest' });
 }
 function openLayer(kind) {
@@ -2882,7 +2902,7 @@ function drawJump(feedId, colId, key) {
   const more = Math.max(0, n - J.read);
   btn.hidden = !away;
   btn.classList.toggle('new', more > 0);
-  btn.innerHTML = `${ic('down', 14)}<span>${more > 0 ? 'New messages' : 'Latest'}</span>`;
+  btn.innerHTML = `${ic('down', 16)}<span>${more > 0 ? 'New messages' : 'Latest'}</span>`;
 }
 
 // ---------- what only the terminal drew: /status, /permissions, /memory, /hooks, /plugin, /add-dir ----------
@@ -2905,7 +2925,7 @@ function openClaude(who, view, arg = '') {
 }
 async function loadClaude(extra = {}) {
   const o = S.overlay;
-  const d = await fetch(`/api/claude?${claudeQuery(o, extra)}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' }));
+  const d = await fetch(`/api/claude?${claudeQuery(o, extra)}`).then((r) => r.json()).catch(() => ({ error: NO_ANSWER }));
   const now = S.overlay;
   if (now?.kind !== 'claude' || now.view !== o.view) return;
   S.overlay = { ...now, loading: false, d: d.error ? null : d, error: d.error ?? null, saved: now.saved };
@@ -2913,7 +2933,7 @@ async function loadClaude(extra = {}) {
   // The MCP servers take a while to say: the rest of /status doesn't wait for them.
   if (o.view === 'status' && !d.error) {
     const who = new URLSearchParams(o.who.ref ? { ref: o.who.ref } : { channel: o.who.channel });
-    fetch(`/api/mcp?${who}`).then((r) => r.json()).then((m) => (m.error ? { error: m.error } : { servers: m.servers ?? [] }), () => ({ error: 'No answer.' }))
+    fetch(`/api/mcp?${who}`).then((r) => r.json()).then((m) => (m.error ? { error: m.error } : { servers: m.servers ?? [] }), () => ({ error: NO_ANSWER }))
       .then((mcp) => { if (S.overlay?.kind === 'claude' && S.overlay.view === 'status') { S.overlay = { ...S.overlay, mcp }; render(); } });
   }
   if (now.addDir) $('#cc-value')?.focus();
@@ -2930,13 +2950,13 @@ function claudeBody(o) {
   const d = o.d;
   if (o.view === 'status') {
     const t = o.who.ref ? taskByRef(o.who.ref) : null;
-    return `${statusHtml(statusSections(d, o.mcp, t && t.machine !== S.data?.machine ? t.machine : where()))}<span class="help">Plan limits and what this session has used are under /usage.</span>`;
+    return `${statusHtml(statusSections(d, o.mcp, t && t.machine !== S.data?.machine ? t.machine : where()))}<span class="help">Plan limits, and what this conversation has used, are under /usage.</span>`;
   }
   if (o.view === 'permissions') {
     const LIST = { allow: 'allow', ask: 'ask', deny: 'deny', additionalDirectories: 'folder' };
     const boxes = d.files.map((f) => {
-      const rows = Object.keys(LIST).flatMap((list) => f[list].map((value) => `<div class="cc-rule"><span class="mono">${esc(value)}</span><span class="help">${LIST[list]}</span>${f.scope === 'managed' ? '' : `<button type="button" class="ib sm" data-act="cc-remove" data-scope="${f.scope}" data-list="${list}" data-value="${esc(value)}" aria-label="Remove ${esc(value)}">${ic('x', 14)}</button>`}</div>`));
-      return !rows.length && !f.error && !f.mode ? '' : `<div class="cc-box"><b>${SCOPES[f.scope]}</b>${f.mode ? `<span class="help">Starts in ${esc(f.mode)} mode</span>` : ''}${f.error ? `<span class="warn-tx">${esc(f.path)}: ${esc(f.error)}</span>` : ''}${rows.join('')}</div>`;
+      const rows = Object.keys(LIST).flatMap((list) => f[list].map((value) => `<div class="cc-rule"><span class="mono">${esc(value)}</span><span class="help">${LIST[list]}</span>${f.scope === 'managed' ? '' : `<button type="button" class="ib sm" data-act="cc-remove" data-scope="${f.scope}" data-list="${list}" data-value="${esc(value)}" aria-label="Remove ${esc(value)}" title="Remove">${ic('x', 16)}</button>`}</div>`));
+      return !rows.length && !f.error && !f.mode ? '' : `<div class="cc-box"><b>${SCOPES[f.scope]}</b>${f.mode ? `<span class="help">Starts in ${esc(f.mode)} mode</span>` : ''}${f.error ? `<span class="warn-tx" title="${esc(f.path)}">This file couldn’t be read: ${esc(f.error)}</span>` : ''}${rows.join('')}</div>`;
     }).join('');
     const opt = (v, label) => `<option value="${v}"${o.as === v ? ' selected' : ''}>${label}</option>`;
     return `${boxes || '<span class="help">No rules yet: Claude Code asks before anything its permission mode doesn’t allow.</span>'}
@@ -2945,21 +2965,21 @@ function claudeBody(o) {
   }
   if (o.view === 'memory') {
     return `<div class="fld"><label for="cc-file">File</label><select id="cc-file">${d.files.map((f) => `<option value="${esc(f.path)}"${f.path === d.path ? ' selected' : ''}>${esc(f.label)}${f.there ? '' : ' (not there yet)'}</option>`).join('')}</select><span class="help">${esc(d.path)}</span></div>
-<form data-form="claude-memory" class="fld"><label for="cc-text">What it says</label><textarea id="cc-text" name="text" class="mono" spellcheck="false">${esc(d.text)}</textarea><div class="btns"><button class="btn pri">Save</button><span class="help" role="status">${o.saved ? 'Saved. A session reads it when it starts.' : ''}</span></div></form>`;
+<form data-form="claude-memory" class="fld"><label for="cc-text">What it says</label><textarea id="cc-text" name="text" class="mono" spellcheck="false">${esc(d.text)}</textarea><div class="btns"><button class="btn pri">Save</button><span class="help" role="status">${o.saved ? 'Saved. Chats and tasks read it when they start.' : ''}</span></div></form>`;
   }
   if (o.view === 'hooks') {
-    return `${d.problems.map((p) => `<span class="warn-tx">${esc(p)}</span>`).join('')}${d.hooks.length ? d.hooks.map((h) => `<div class="cc-box"><b>${esc(h.event)}${h.matcher ? ` · ${esc(h.matcher)}` : ''}</b><span class="mono">${esc(h.run)}</span><span class="help">${SCOPES[h.scope]}</span></div>`).join('') : '<span class="help">No hooks in the settings files here.</span>'}<span class="help">Hooks are changed in the settings files: ask the chat to change one. A plugin’s own hooks aren’t listed.</span>`;
+    return `${d.problems.map((p) => `<span class="warn-tx">${esc(p)}</span>`).join('')}${d.hooks.length ? d.hooks.map((h) => `<div class="cc-box"><b>${esc(h.event)}${h.matcher ? ` · ${esc(h.matcher)}` : ''}</b><span class="mono">${esc(h.run)}</span><span class="help">${SCOPES[h.scope]}</span></div>`).join('') : '<span class="help">No hooks yet.</span>'}<span class="help">Hooks are changed in the settings files: ask the chat to change one. A plugin’s own hooks aren’t listed.</span>`;
   }
-  return `${d.plugins.length ? d.plugins.map((p) => `<div class="cc-rule"><button type="button" class="sw${p.enabled ? ' on' : ''}" role="switch" aria-checked="${p.enabled}" aria-label="${esc(p.name)}" data-act="cc-plugin" data-id="${esc(p.id)}" ${o.busy ? 'disabled' : ''}></button><span class="cc-name"><b>${esc(p.name)}</b><span class="help">${esc([p.from, p.version].filter(Boolean).join(' · '))}</span></span></div>`).join('') : '<span class="help">No plugins are installed.</span>'}<span class="help">A change reaches a session when it next starts.</span>${pluginFind(o)}`;
+  return `${d.plugins.length ? d.plugins.map((p) => `<div class="cc-rule"><button type="button" class="sw${p.enabled ? ' on' : ''}" role="switch" aria-checked="${p.enabled}" aria-label="${esc(p.name)}" data-act="cc-plugin" data-id="${esc(p.id)}" ${o.busy ? 'disabled' : ''}></button><span class="cc-name"><b>${esc(p.name)}</b><span class="help">${esc([p.from, p.version].filter(Boolean).join(' · '))}</span></span></div>`).join('') : '<span class="help">No plugins yet.</span>'}<span class="help">A change reaches a chat or task when it next starts.</span>${pluginFind(o)}`;
 }
 // Installing one, from the marketplaces already added.
 function pluginFind(o) {
   const found = o.finding ? '<span class="help" role="status">Looking…</span>' : o.found && !o.found.length ? `<span class="help" role="status">Nothing to install matches “${esc(o.q)}”. A marketplace is added in a terminal: claude plugin marketplace add.</span>` : (o.found ?? []).map((p) => `<div class="cc-rule"><span class="cc-name"><b>${esc(p.name)}</b><span class="help">${esc([p.from, p.installs ? `${p.installs.toLocaleString('en-US')} installs` : ''].filter(Boolean).join(' · '))}</span><span class="help">${esc(p.about)}</span></span><button type="button" class="btn" data-act="cc-install" data-id="${esc(p.id)}" ${o.busy ? 'disabled' : ''}>${o.installing === p.id ? 'Installing…' : 'Install'}</button></div>`).join('');
-  return `<form data-form="cc-find" class="fld"><label for="cc-find">Add a plugin</label><div class="btns"><input id="cc-find" name="q" class="in" style="flex:1;width:auto" value="${esc(o.q ?? '')}" placeholder="Search what can be installed" autocomplete="off"><button class="btn">Search</button></div></form>${o.installed ? `<span class="help" role="status">Installed ${esc(o.installed)}. A session has it when it next starts.</span>` : ''}${found}`;
+  return `<form data-form="cc-find" class="fld"><label for="cc-find">Add a plugin</label><div class="btns"><input id="cc-find" name="q" class="in" style="flex:1;width:auto" value="${esc(o.q ?? '')}" placeholder="Search what can be installed" autocomplete="off"><button class="btn">Search</button></div></form>${o.installed ? `<span class="help" role="status">Installed ${esc(o.installed)}. A chat or task has it when it next starts.</span>` : ''}${found}`;
 }
 function claudeHtml(o) {
   const what = o.who.ref ? 'task' : 'chat';
-  return `<div class="scrim" data-act="close-overlay"><div class="dlg cc-dlg" role="dialog" aria-label="Claude Code in this ${what}"><div class="dlg-hd"><span style="flex:1">Claude Code in this ${what}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div>
+  return `<div class="scrim" data-act="close-overlay"><div class="dlg cc-dlg" role="dialog" aria-label="Claude Code in this ${what}"><div class="dlg-hd"><span style="flex:1">Claude Code in this ${what}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div>
 <div class="seg cc-tabs" role="tablist">${VIEWS.map(([v, label]) => `<button type="button" role="tab" aria-selected="${v === o.view}" class="${v === o.view ? 'on' : ''}" data-act="cc-tab" data-view="${v}">${label}</button>`).join('')}</div>
 <div class="dlg-bd cc-bd">${o.error ? `<span class="warn-tx" role="alert">${esc(o.error)}</span>` : ''}${o.loading ? '<span class="help">Looking…</span>' : o.d ? claudeBody(o) : ''}</div></div></div>`;
 }
@@ -2967,8 +2987,8 @@ function claudeHtml(o) {
 // ---------- routines ----------
 const ROUTINE_TONE = { broken: 'warn-tx', failed: 'warn-tx', failing: 'warn-tx', unreported: 'warn-tx', undelivered: 'warn-tx', waiting: 'need-tx', missed: 'need-tx', late: 'need-tx', overdue: 'need-tx' };
 const stamp = (iso) => { const t = Date.parse(iso ?? ''); return Number.isFinite(t) ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''; };
-const RUN_WORDS = { queued: 'waiting', delivered: 'running', ok: 'ok', failed: 'failed', unreported: 'no report', undelivered: 'undelivered', missed: 'missed', cancelled: 'cancelled' };
-const runLine = (x) => `<span class="mut">${esc(stamp(x.due_at ?? x.queued_at ?? x.ended_at))}</span><span class="${x.state === 'ok' ? 'ok-tx' : x.state === 'queued' || x.state === 'delivered' || x.state === 'missed' ? 'need-tx' : x.state === 'cancelled' ? 'mut' : 'warn-tx'}">${esc(RUN_WORDS[x.state] ?? x.state)}${x.duration_min != null ? ` · ${x.duration_min} min` : ''}</span><span>${esc(x.note ?? x.error ?? (x.state === 'queued' ? x.waiting?.why ?? 'for the chat' : x.state === 'delivered' ? 'waiting for the chat’s report' : ''))}${x.trigger?.kind === 'manual' ? ' <span class="mut">(run now)</span>' : ''}</span>`;
+const RUN_WORDS = { queued: 'Waiting', delivered: 'Running', ok: 'Done', failed: 'Failed', unreported: 'No report', undelivered: 'Not delivered', missed: 'Missed', cancelled: 'Cancelled' };
+const runLine = (x) => `<span class="mut">${esc(stamp(x.due_at ?? x.queued_at ?? x.ended_at))}</span><span class="${x.state === 'ok' ? 'ok-tx' : x.state === 'queued' || x.state === 'delivered' || x.state === 'missed' ? 'need-tx' : x.state === 'cancelled' ? 'mut' : 'warn-tx'}">${esc(RUN_WORDS[x.state] ?? x.state)}${x.duration_min != null ? ` · ${x.duration_min} min` : ''}</span><span>${esc(x.note ?? x.error ?? (x.state === 'queued' ? x.waiting?.why ?? 'for the chat' : x.state === 'delivered' ? 'waiting for the chat’s report' : ''))}${x.trigger?.kind === 'manual' ? ' <span class="mut">· run by hand</span>' : ''}</span>`;
 function routineHistoryHtml(o, r) {
   const h = o.runs;
   if (!h || h.name !== r.name) return '<div class="rt-runs"><span class="mut">Looking…</span></div>';
@@ -2984,8 +3004,8 @@ function routinesHtml(o) {
 <button type="button" class="btn" data-act="routine-run" data-name="${esc(r.name)}">${o.ran === r.name ? 'Queued' : 'Run now'}</button></div>
 <div class="rt-more"><button type="button" class="lk" data-act="routine-history" data-name="${esc(r.name)}" aria-expanded="${o.history === r.name}">History</button><button type="button" class="lk" data-act="routine-edit" data-name="${esc(r.name)}">Edit</button></div>${o.history === r.name ? routineHistoryHtml(o, r) : ''}</div>`;
   const stale = S.data?.timer?.stale && list.some((r) => r.enabled && r.schedule !== 'manual');
-  return `<div class="scrim" data-act="close-overlay"><div class="dlg rt-dlg" role="dialog" aria-label="Routines"><div class="dlg-hd"><span style="flex:1">Routines in ${c?.everything ? 'Everything' : esc(o.channel)}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">${ic('x', 15)}</button></div>
-<div class="dlg-bd rt-list">${stale ? `<div class="rt-warn" role="alert">Routines aren’t running on ${esc(where())}: the timer hasn’t checked in since ${esc(stamp(S.data.timer.last_tick_at))}. Install channels again to put it back.</div>` : ''}${o.error ? `<span class="warn-tx" role="alert">${esc(o.error)}</span>` : ''}${list.length ? list.map(row).join('') : '<span class="help">No routines yet. A routine asks this chat something on a schedule.</span>'}</div>
+  return `<div class="scrim" data-act="close-overlay"><div class="dlg rt-dlg" role="dialog" aria-label="Routines"><div class="dlg-hd"><span style="flex:1">Routines in ${c?.everything ? 'Everything' : `#${esc(o.channel)}`}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div>
+<div class="dlg-bd rt-list">${stale ? `<div class="rt-warn" role="alert">Routines aren’t running on ${esc(where())}: the timer hasn’t checked in since ${esc(stamp(S.data.timer.last_tick_at))}. Install Channels again to start it.</div>` : ''}${o.error ? `<span class="warn-tx" role="alert">${esc(o.error)}</span>` : ''}${list.length ? list.map(row).join('') : '<span class="help">No routines yet. A routine asks this chat something on a schedule.</span>'}</div>
 <div class="dlg-ft"><span class="help" style="flex:1">Runs arrive in this chat while ${esc(where())} is on.</span><button type="button" class="btn pri" data-act="routine-new">New routine</button></div></div></div>`;
 }
 function routineFormHtml(o) {
@@ -2994,14 +3014,14 @@ function routineFormHtml(o) {
   const opt = (v, label, now) => `<option value="${v}"${v === now ? ' selected' : ''}>${label}</option>`;
   return `<div class="scrim" data-act="close-overlay"><form class="dlg" style="width:520px" data-form="routine" role="dialog" aria-label="${f.was ? 'Edit routine' : 'New routine'}"><div class="dlg-hd"><span style="flex:1">${f.was ? 'Edit routine' : 'New routine'}</span></div>
 <div class="dlg-bd"><div class="fld"><label for="rt-n">Name</label><input id="rt-n" name="name" value="${esc(f.name)}" autocomplete="off" required maxlength="80" placeholder="morning-orders"></div>
-<div class="two"><div class="fld"><label for="rt-kind">When</label><select id="rt-kind" name="kind">${[['weekdays', 'Weekdays'], ['daily', 'Every day'], ['weekly', 'Weekly'], ['hourly', 'Every hour'], ['cron', 'Cron line'], ['manual', 'Only when I run it']].map(([v, l]) => opt(v, l, p.kind)).join('')}</select></div>
+<div class="two"><div class="fld"><label for="rt-kind">When</label><select id="rt-kind" name="kind">${[['weekdays', 'Weekdays'], ['daily', 'Every day'], ['weekly', 'Weekly'], ['hourly', 'Every hour'], ['cron', 'Custom (cron)'], ['manual', 'Only when I run it']].map(([v, l]) => opt(v, l, p.kind)).join('')}</select></div>
 <div class="fld" data-for="weekdays daily weekly"><label for="rt-time">At</label><input id="rt-time" name="time" type="time" value="${esc(p.time)}"></div>
 <div class="fld" data-for="hourly"><label for="rt-min">At minute</label><input id="rt-min" name="minute" type="number" min="0" max="59" value="${p.minute}"></div>
 <div class="fld" data-for="weekly"><label for="rt-day">On</label><select id="rt-day" name="day">${[['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'], ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday']].map(([v, l]) => opt(v, l, p.day)).join('')}</select></div>
 <div class="fld" data-for="cron"><label for="rt-cron">Cron line</label><input id="rt-cron" name="cron" value="${esc(p.cron)}" placeholder="0 9 1 * *" autocomplete="off" spellcheck="false"></div></div>
 <span class="help" id="rt-next"></span>
 <div class="fld"><label for="rt-prompt">What should the chat do?</label><textarea id="rt-prompt" name="prompt" required style="min-height:120px">${esc(f.prompt)}</textarea></div>${o.error ? `<span class="warn-tx" role="alert">${esc(o.error)}</span>` : ''}</div>
-<div class="dlg-ft">${f.was ? `<button type="button" class="btn ghost warn-tx" data-act="routine-delete" style="margin-right:auto">${f.sure ? 'Delete for good' : 'Delete'}</button>` : ''}<button type="button" class="btn" data-act="routine-back">Cancel</button><button class="btn pri" ${f.busy ? 'disabled' : ''}>${f.busy ? 'Saving…' : 'Save'}</button></div></form></div>`;
+<div class="dlg-ft">${f.was ? `<button type="button" class="btn ghost warn-tx" data-act="routine-delete" style="margin-right:auto">${f.sure ? 'Delete for good' : 'Delete routine'}</button>` : ''}<button type="button" class="btn" data-act="routine-back">Cancel</button><button class="btn pri" ${f.busy ? 'disabled' : ''}>${f.busy ? 'Saving…' : f.was ? 'Save' : 'Create routine'}</button></div></form></div>`;
 }
 const routineForm = () => $('#over form[data-form="routine"]');
 // What the form says now, kept before anything redraws it.
@@ -3044,7 +3064,7 @@ async function routineDo(path, data) {
 }
 async function loadRuns(name, all = false) {
   const channel = S.overlay.channel;
-  const d = await fetch(`/api/routine-runs?${new URLSearchParams({ channel, name, ...(all ? { all: '1' } : {}) })}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' }));
+  const d = await fetch(`/api/routine-runs?${new URLSearchParams({ channel, name, ...(all ? { all: '1' } : {}) })}`).then((r) => r.json()).catch(() => ({ error: NO_ANSWER }));
   if (S.overlay?.kind !== 'routines' || S.overlay.history !== name) return;
   S.overlay = { ...S.overlay, runs: { name, all, list: d.runs ?? [], error: d.error ?? null } };
   render();
@@ -3298,15 +3318,15 @@ const ACTS = {
 };
 
 // A message box: what goes with the message above its words, and under them the buttons to attach, talk and send.
-const boxHtml = (box, label, model, stop, stopAct) => `<form class="cmp" data-form="${box}" data-box="${box}"><div id="${box}-pop"></div><div id="${box}-top"></div><div id="${box}-arg"></div><textarea id="${box}" rows="1" aria-label="${label}" enterkeyhint="send"></textarea><div class="cmp-ft"><button type="button" class="ib" data-act="attach" data-box="${box}" aria-label="Attach files or images" title="Attach files or images (or paste, or drop them)">${ic('plus', 17)}</button><button type="button" class="ib" id="${box}-sl" data-act="slash" data-box="${box}" aria-label="Skills and commands" title="Skills and commands (or type / at the start)">${ic('slash', 16)}</button><button type="button" class="mdl ctl" id="${box}-mode" data-act="ctl" data-open="mode" data-box="${box}" aria-haspopup="listbox" title="Permission mode" hidden></button><input type="file" id="${box}-file" data-box="${box}" multiple hidden><span class="vstat" id="${box}-v" hidden><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Listening</span><span class="vhint"></span></span><span class="sp"></span><button type="button" class="mdl ctl" id="${box}-ctx" data-act="ctl" data-open="context" data-box="${box}" aria-haspopup="listbox" aria-label="Context" hidden></button><button type="button" class="mdl ctl" id="${box}-use" data-act="ctl" data-open="usage" data-box="${box}" aria-haspopup="listbox" aria-label="Usage limits" hidden></button><button type="button" class="mdl" id="${model}" data-act="ctl" data-open="model" data-box="${box}" aria-haspopup="listbox" aria-label="Model and effort" hidden></button><button type="button" class="stopb" id="${stop}" data-act="${stopAct}" hidden><span class="sq"></span>Stop</button><button type="button" class="ib" id="${box}-mic" data-act="mic" data-box="${box}" aria-label="Talk" title="Talk (or hold Space in an empty box)">${ic('mic', 16)}</button><button type="button" class="ib micpick" id="${box}-pick" data-act="mics" data-box="${box}" aria-label="Choose microphone" aria-haspopup="menu">${ic('down', 12)}</button><button class="send" aria-label="Send" title="Send">${ic('up', 16)}</button></div></form>`;
+const boxHtml = (box, label, model, stop, stopAct) => `<form class="cmp" data-form="${box}" data-box="${box}"><div id="${box}-pop"></div><div id="${box}-top"></div><div id="${box}-arg"></div><textarea id="${box}" rows="1" aria-label="${label}" enterkeyhint="send"></textarea><div class="cmp-ft"><button type="button" class="ib" data-act="attach" data-box="${box}" aria-label="Attach files" title="Attach files">${ic('plus', 18)}</button><button type="button" class="ib" id="${box}-sl" data-act="slash" data-box="${box}" aria-label="Commands" title="Commands (/)">${ic('slash', 18)}</button><button type="button" class="mdl ctl" id="${box}-mode" data-act="ctl" data-open="mode" data-box="${box}" aria-haspopup="listbox" aria-label="Permission mode" title="Permission mode" hidden></button><input type="file" id="${box}-file" data-box="${box}" multiple hidden><span class="vstat" id="${box}-v" hidden><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Listening</span><span class="vhint"></span></span><span class="sp"></span><button type="button" class="mdl ctl" id="${box}-ctx" data-act="ctl" data-open="context" data-box="${box}" aria-haspopup="listbox" aria-label="Context" title="Context" hidden></button><button type="button" class="mdl ctl" id="${box}-use" data-act="ctl" data-open="usage" data-box="${box}" aria-haspopup="listbox" aria-label="Usage limits" title="Usage limits" hidden></button><button type="button" class="mdl" id="${model}" data-act="ctl" data-open="model" data-box="${box}" aria-haspopup="listbox" aria-label="Model and effort" title="Model and effort" hidden></button><button type="button" class="stopb" id="${stop}" data-act="${stopAct}" title="${withKeys('Stop', 'esc')}" hidden><span class="sq"></span>Stop</button><button type="button" class="ib" id="${box}-mic" data-act="mic" data-box="${box}" aria-label="Dictate" title="Dictate (hold Space)">${ic('mic', 18)}</button><button type="button" class="ib micpick" id="${box}-pick" data-act="mics" data-box="${box}" aria-label="Choose microphone" title="Choose microphone" aria-haspopup="menu">${ic('down', 14)}</button><button class="send" aria-label="Send" title="${withKeys('Send', 'enter')}">${ic('up', 16)}</button></div></form>`;
 
 function start() {
   $('#app').innerHTML = `<nav class="side" id="side" aria-label="Channels"></nav>
 <main class="main" id="main"><header class="hd" id="hd"></header><div id="conn"></div><div class="feed" id="feed"><div class="col" id="col"></div><div class="col shells" id="shells"></div></div><div class="jump-at"><button class="jump" id="feed-jump" data-act="jump" data-feed="feed" hidden></button></div><div id="above" style="padding:0 24px;display:flex;flex-direction:column"></div>
 <div class="cmp-wrap" id="cmp">${boxHtml('say', 'Message', 'model', 'stop', 'stop')}</div></main>
-<main class="pgs" id="pgs" aria-label="Pages" hidden><div class="pgs-hd"><span class="ttl">Pages</span><label class="find">${ic('search', 14)}<input id="pg-q" placeholder="Find a page" aria-label="Find a page" autocomplete="off" spellcheck="false"></label></div><div class="pchips" id="pg-chips"></div><div class="pgs-sc"><div class="pg-off" id="pg-off" role="status" hidden></div><div class="pgs-bd" id="pg-bd"></div><div id="pg-none" hidden></div></div></main>
+<main class="pgs" id="pgs" aria-label="Pages" hidden><div class="pgs-hd"><span class="ttl">Pages</span><label class="find">${ic('search', 16)}<input id="pg-q" placeholder="Find a page" aria-label="Find a page" autocomplete="off" spellcheck="false"></label></div><div class="pchips" id="pg-chips"></div><div class="pgs-sc"><div class="pg-off" id="pg-off" role="status" hidden></div><div class="pgs-bd" id="pg-bd"></div><div id="pg-none" hidden></div></div></main>
 <section class="art" id="art" aria-label="Page" hidden><div class="art-hd" id="art-hd"></div><div class="art-bd" id="art-bd"></div></section>
-<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div><div class="col shells" id="tshells"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"><button type="button" class="ib sm" id="add-talk" data-act="new-task-talk" aria-label="Say the task" title="Say the task" hidden>${ic('mic', 15)}</button><button type="button" class="ib sm" data-act="new-task-more" aria-label="Files, folder, model and mode" title="Files, folder, model and mode">${ic('sliders', 15)}</button></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
+<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div><div class="col shells" id="tshells"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task" aria-label="Add a task" autocomplete="off"><button type="button" class="ib sm" id="add-talk" data-act="new-task-talk" aria-label="Dictate a task" title="Dictate a task" hidden>${ic('mic', 16)}</button><button type="button" class="ib sm" data-act="new-task-more" aria-label="More options" title="${withKeys('More options', 'mod+shift+O')}">${ic('sliders', 16)}</button></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
 <div id="newtask"></div><div id="over"></div><div id="layer"></div><div id="lightbox"></div><div id="menu"></div><div id="tipl" class="tipl" role="status" hidden></div>`;
   const app = $('#app');
   Object.assign(ACTS, files.acts, preview.acts);
@@ -3388,7 +3408,7 @@ function start() {
       S.overlay = { ...S.overlay, q, found: null, finding: Boolean(q), installed: null, error: null };
       render();
       if (!q) return;
-      const d = await fetch(`/api/claude?${claudeQuery(S.overlay, { q })}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' }));
+      const d = await fetch(`/api/claude?${claudeQuery(S.overlay, { q })}`).then((r) => r.json()).catch(() => ({ error: NO_ANSWER }));
       if (S.overlay?.kind !== 'claude' || S.overlay.view !== 'plugins' || S.overlay.q !== q) return;
       S.overlay = { ...S.overlay, finding: false, found: d.found ?? null, error: d.error ?? null };
       render();

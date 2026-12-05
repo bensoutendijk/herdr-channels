@@ -28,7 +28,7 @@ export async function queueAction(path, data, { host, hosted, protocol, parts })
   const session = `${data.session ?? ''}`;
   const id = `${(path === 'run-background' ? data.use : data.uuid) ?? ''}`;
   if (!SESSION.test(session) || !ID.test(id)) return no('No such message.', 400);
-  if (!host || !hosted.has(session)) return no('That can only be done where the session runs.');
+  if (!host || !hosted.has(session)) return no('That can only be done on the computer it runs on.');
   if (!(protocol >= QUEUE_PROTOCOL)) return no(OLD_HOST);
   try {
     if (path === 'run-background') await host.background(session, id);

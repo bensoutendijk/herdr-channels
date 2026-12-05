@@ -43,17 +43,17 @@ test('the model in use, its label and its effort levels', () => {
   assert.match(menu, /data-act="effort-pick" data-box="say" data-value="high"/);
   assert.match(modelMenu({ box: 'say', what: 'chat', models, current: models[1], canEffort: true }), /no effort setting/);
   assert.match(modeMenu({ box: 'say', what: 'chat', mode: 'plan' }), /aria-selected="true" data-act="mode-pick" data-box="say" data-value="plan"/);
-  assert.deepEqual(['default', 'plan', 'bypassPermissions', null].map(modeName), ['Manual', 'Plan', 'Bypass permissions', 'Mode']);
+  assert.deepEqual(['default', 'plan', 'bypassPermissions', null].map(modeName), ['Manual', 'Plan', 'Bypass permissions', 'Permissions']);
 });
 
 test('a warning is said near a limit or a full context, and not otherwise', () => {
   const week = { label: 'This week, all models', percent: 40, resets: '2099-01-09T10:00:00Z' };
-  const short = { label: 'This session window', percent: 91, resets: '2099-01-09T10:00:00Z' };
+  const short = { label: 'This 5-hour window', percent: 91, resets: '2099-01-09T10:00:00Z' };
   assert.deepEqual(warnings({ limits: [week], context: { percentage: 30 } }), []);
   assert.equal(headline([week, { ...short, percent: 50 }]), week);
   assert.equal(headline([week, short]), short);
   const [limit, context] = warnings({ limits: [week, short], context: { percentage: 90 } });
-  assert.match(limit, /This session window: 91% of the limit used\. Resets /);
+  assert.match(limit, /This 5-hour window: 91% of the limit used\. Resets /);
   assert.match(context, /90% full/);
   assert.match(warnings({ limit: { status: 'rejected', type: 'seven_day', resetsAt: 4_000_000_000 } })[0], /hit your weekly limit/);
   assert.deepEqual(warnings({ limit: { status: 'rejected', type: 'seven_day', resetsAt: 1 } }), []);
@@ -61,7 +61,7 @@ test('a warning is said near a limit or a full context, and not otherwise', () =
 
 test('limits given as named windows are listed too', () => {
   assert.deepEqual(usageList({ rate_limits: { five_hour: { utilization: 12.4, resets_at: null }, seven_day: { utilization: 63, resets_at: '2099-01-09T10:00:00Z' }, seven_day_opus: null } }), [
-    { label: 'This session window', percent: 12, resets: null },
+    { label: 'This 5-hour window', percent: 12, resets: null },
     { label: 'This week, all models', percent: 63, resets: '2099-01-09T10:00:00Z' },
   ]);
 });
@@ -202,5 +202,5 @@ test('the page sets mode and effort of a hosted chat, asks what fills its contex
   old = true;
   const refused = await post({ channel: 'storefront', mode: 'plan' });
   assert.equal(refused.status, 422);
-  assert.match(refused.error, /still the old version/);
+  assert.match(refused.error, /still finishing an update/);
 });

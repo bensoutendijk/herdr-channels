@@ -13,8 +13,8 @@ const says = (q) => [q.text, q.files?.length ? `${q.files.length} file${q.files.
 export function queueHtml({ sid, box, info }) {
   const list = laterOf(info);
   if (!list.length) return '';
-  const btn = (act, q, label, icon) => `<button type="button" class="ib sm" data-act="${act}" data-box="${box}" data-sid="${esc(sid)}" data-uuid="${esc(q.uuid)}" aria-label="${label}" title="${label}">${ic(icon, 14)}</button>`;
-  return `<div class="queue" role="group" aria-label="Queued messages"><div class="queue-hd">${list.length} message${list.length === 1 ? '' : 's'} queued<span>${info.working ? 'Goes when this turn ends' : 'Going now'}</span></div>${list.map((q) => `<div class="queue-row"><span class="t" title="${esc(q.text)}">${esc(says(q))}</span>${btn('q-now', q, 'Send now: stops the turn', 'up')}${btn('q-edit', q, 'Edit in the message box', 'pencil')}${btn('q-remove', q, 'Remove from the queue', 'x')}</div>`).join('')}</div>`;
+  const btn = (act, q, label, icon) => `<button type="button" class="ib sm" data-act="${act}" data-box="${box}" data-sid="${esc(sid)}" data-uuid="${esc(q.uuid)}" aria-label="${label}" title="${label}">${ic(icon, 16)}</button>`;
+  return `<div class="queue" role="group" aria-label="Queued messages"><div class="queue-hd">${list.length} message${list.length === 1 ? '' : 's'} queued<span>${info.working ? 'Goes when this turn ends' : 'Going now'}</span></div>${list.map((q) => `<div class="queue-row"><span class="t" title="${esc(q.text)}">${esc(says(q))}</span>${btn('q-now', q, 'Send now (stops the turn)', 'up')}${btn('q-edit', q, 'Edit in the message box', 'pencil')}${btn('q-remove', q, 'Remove from queue', 'x')}</div>`).join('')}</div>`;
 }
 
 const same = (a, b) => `${a ?? ''}`.trim() === `${b ?? ''}`.trim();
@@ -34,14 +34,14 @@ export function unreadOf(info, pending, items = []) {
 
 export const unreadCap = ({ sid, box, q }) => {
   const btn = (act, words, title) => `<button type="button" class="lk" data-act="${act}" data-box="${box}" data-sid="${esc(sid)}" data-uuid="${esc(q.uuid)}" title="${title}">${words}</button>`;
-  return `<span class="cap">Not read yet · ${btn('q-now', 'Send now', 'Stops the turn, so it is read at once')} · ${btn('q-edit', 'Take back', 'Out of the session’s queue, into the message box')}</span>`;
+  return `<span class="cap">Not read yet · ${btn('q-now', 'Send now', 'Stops the turn, so it’s read at once')} · ${btn('q-edit', 'Take back', 'Back into the message box, unsent')}</span>`;
 };
 
 // What the empty box says while a turn runs, or null when there is nothing special to say.
 export function queueHint(info, { working, mod }) {
   if (!canQueue(info)) return null;
-  if (laterOf(info).length && working) return `${mod}↵ sends the queued message now`;
-  return working ? `Enter sends into this turn · ${mod}↵ queues for after it` : null;
+  if (laterOf(info).length && working) return `${mod} sends the queued message now`;
+  return working ? `Enter sends into this turn · ${mod} queues it for after` : null;
 }
 
 // The next message the session guesses, offered in an empty box once its turn is over.

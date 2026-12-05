@@ -87,6 +87,16 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const textOf = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') : '');
 const clean = (s) => `${s ?? ''}`.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
 const oneLine = (s, n = 140) => { const t = `${s ?? ''}`.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+// An error as the page shows it. The page's own sentences pass through; what a program printed (a stack, an exit
+// code, a path, JSON, "undefined") becomes a plain sentence of what to do, and the raw words go along as `detail`,
+// which the page keeps in a tooltip.
+const RAW = /\b(?:E[A-Z]{3,}|errno|exit(?:ed)? (?:code|with)|code \d+|status(?:Code)? \d{3}|answered \d{3}|[A-Za-z]*Error\b|Exception|Traceback|undefined|null|NaN)\b|\[object |\bat [\w.<>$]+ \(|(?:^|[\s("'])\/(?:Users|home|tmp|private|var|opt|usr)\/|\.sock\b|\b(?:spawn|stdin|stdout|stderr|SIGTERM|SIGKILL)\b|Unexpected token|\bJSON\b|^\s*[[{]|\bsession host\b/;
+export function plainError(text) {
+  const said = oneLine(text, 400);
+  if (!said) return { error: 'That didn’t work. Try again.' };
+  if (!RAW.test(said)) return { error: said };
+  return { error: 'That didn’t work: something went wrong on the computer it runs on. Try again.', detail: said };
+}
 
 // What a tool call did, in a few words, for the folded list of work ("Ran sleep 20", "Edited src/cart/badge.ts").
 export function stepOf(name, input = {}) {
@@ -939,8 +949,8 @@ export const ACTIONS = {
 };
 const ROUTINE = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 // A schedule in the command's own words ("daily 09:00", "cron 0 9 * * 1-5", "manual"), never read as an option.
-function when(v) { const t = `${v ?? ''}`.trim(); if (!t || t.startsWith('-')) throw new Error('That isn\'t a schedule.'); return t.slice(0, 120); }
-function need(v, re, what) { if (typeof v !== 'string' || !re.test(v)) throw new Error(`That isn't ${what}.`); return v; }
+function when(v) { const t = `${v ?? ''}`.trim(); if (!t || t.startsWith('-')) throw new Error('That isn’t a schedule.'); return t.slice(0, 120); }
+function need(v, re, what) { if (typeof v !== 'string' || !re.test(v)) throw new Error(`That isn’t ${what}.`); return v; }
 function words(v, max = 100_000) { const t = `${v ?? ''}`.trim(); if (!t) throw new Error('Nothing to send.'); return t.slice(0, max); }
 
 // Sessions waiting on something the page can't draw: Claude Code's own record says "waiting" (an MCP server's
@@ -1157,7 +1167,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
 
   let usageHad = null; // { at, going }
   const usageNow = (again) => {
-    if (!ask) return Promise.resolve({ limits: [], error: 'Claude Code isn’t here to ask.' });
+    if (!ask) return Promise.resolve({ limits: [], error: 'Claude Code isn’t installed on this computer, so it can’t be asked.' });
     if (again || !usageHad || Date.now() - usageHad.at > WEB.usageMs) {
       usageHad = { at: Date.now(), going: ask(chatCwd ?? home, ['get_usage']).then((a) => ({ limits: usageList(a.get_usage), plan: a.get_usage?.subscription_type ?? null }), (err) => ({ limits: [], error: err.message })) };
     }
@@ -1169,7 +1179,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const r = await run(['host', 'move', s.channel.name, '--json']);
     let how = null;
     try { how = JSON.parse(r.out.trim().split('\n').pop()); } catch { /* below */ }
-    if (!how?.hosted) return { error: how?.why ?? oneLine(r.err || r.out || 'The chat couldn’t be started.', 300) };
+    if (!how?.hosted) return { error: how?.why ?? oneLine(r.err || r.out || 'The chat couldn’t be started. Try again.', 300) };
     listAt = 0;
     return { id: how.session_id };
   }
@@ -1188,7 +1198,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const cwd = local && t.session_id ? (await conv(t.session_id)).th?.facts().cwd ?? null : null;
       const mine = Boolean(host) && local && t.runs_on === 'host';
       const how = !local ? 'none' : mine ? 'full' : 'words';
-      return { task: t, ref, hosted: mine, cwd: cwd && existsSync(cwd) ? cwd : null, how, why: !local ? `This task runs on ${t.machine}: commands can’t reach it from here.` : null };
+      return { task: t, ref, hosted: mine, cwd: cwd && existsSync(cwd) ? cwd : null, how, why: !local ? `This task runs on ${t.machine}, so commands can’t be sent to it from here.` : null };
     }
     const c = (data.channels ?? []).find((x) => x.name === need(channel, NAME, 'a channel'));
     if (!c) throw new Error('That channel is gone.');
@@ -1208,7 +1218,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const cmd = list.find((c) => c.name === sl.name || c.aliases.includes(sl.name));
     const what = s.task ? 'task' : 'chat';
     if (!cmd) {
-      if (s.how === 'words') return { error: `/${sl.name} can’t run in this task from here: it isn’t run by the session host, so only its skills can be sent to it.` };
+      if (s.how === 'words') return { error: `/${sl.name} can’t run in this task from here: only its skills can be sent to it.` };
       return { error: SLASH[sl.name]?.no ? `/${sl.name} ${SLASH[sl.name].no}.` : `/${sl.name} isn’t a command this ${what} can run from here.` };
     }
     if (cmd.arg && !sl.args) return { error: `/${cmd.name} needs ${cmd.hint || 'an argument'}: typed bare, it opens a screen that only works in a terminal.` };
@@ -1252,10 +1262,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   }
   // The folder and session a chat's or task's settings views are about, or why there are none here.
   async function configFor({ channel, ref }) {
-    if (!can('claude-config') || !home) return { error: 'These settings are changed on the computer the session runs on.' };
+    if (!can('claude-config') || !home) return { error: 'These settings are changed on the computer the chat or task runs on.' };
     const s = await sessionOf(ref ? { ref } : { channel });
     if (s.task && s.why) return { error: s.why };
-    if (!s.cwd) return { error: 'This session’s folder isn’t there.' };
+    if (!s.cwd) return { error: 'This conversation’s folder isn’t there any more.' };
     return { cwd: s.cwd, session_id: s.task ? s.task.session_id : s.channel.chat?.session_id ?? null, hosted: s.hosted };
   }
   // The `!` commands running now (bin/web-shell.mjs): the open pages are told of each as it prints.
@@ -1267,7 +1277,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const giveTask = (ref, flags = []) => async (text) => {
     const r = await run(['send', ref, '--by', 'user', ...flags, '-'], { input: text });
     lookList({ all: true });
-    if (r.code !== 0) throw new Error(oneLine(r.err || r.out || 'The task didn\'t take it.', 300));
+    if (r.code !== 0) throw new Error(oneLine(r.err || r.out || 'The task didn’t take it. Try again.', 300));
   };
   const clients = new Set(); // { res, threads: Map<session, { epoch, v, where }>: what each page holds of a conversation }
   const since = new Date().toISOString();
@@ -1332,7 +1342,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   async function goOn({ channel, ref }) {
     if (channel) {
       const r = await byHost('chat-send', channel, { channel, text: WAIT.words }, null);
-      if (r.code !== 200) throw new Error(r.body.error ?? 'The chat didn’t take it.');
+      if (r.code !== 200) throw new Error(r.body.error ?? 'The chat didn’t take it. Try again.');
       return;
     }
     const s = await sessionOf({ ref });
@@ -1486,6 +1496,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     return /\bgzip\b/.test(`${res.req?.headers['accept-encoding'] ?? ''}`) ? gzipSync(data, { level: 5 }) : null;
   };
   const send = (res, code, body, type = 'application/json', more = {}) => {
+    if (body && typeof body === 'object' && !Buffer.isBuffer(body) && typeof body.error === 'string' && !body.detail) body = { ...body, ...plainError(body.error) };
     let data = typeof body === 'string' ? Buffer.from(body) : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
     const small = squeeze(res, data, type);
     if (small) data = small;
@@ -1498,7 +1509,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   // permission prompt or a question of the chat's own, which the page answers in place of the terminal's dialog.
   async function list() {
     const r = await run(['list', '--all', '--json']);
-    if (r.code !== 0) throw new Error(oneLine(r.err || r.out || 'channels list failed', 300));
+    if (r.code !== 0) throw new Error(oneLine(r.err || r.out || 'The list of channels couldn’t be read.', 300));
     const text = r.out.trim();
     if (!dir) return text;
     let held = [];
@@ -1582,7 +1593,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     return fresh();
   }
   function lookList({ all = false } = {}) {
-    fresh({ all }).catch((err) => { for (const c of clients) event(c.res, 'trouble', { text: err.message }); });
+    fresh({ all }).catch((err) => { const p = plainError(err.message); for (const c of clients) event(c.res, 'trouble', { text: p.error, detail: p.detail ?? null }); });
   }
 
   // A conversation, open: its model (bin/threads.mjs) brought up to date with its transcript, and where it runs.
@@ -1821,7 +1832,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   // The page's side of notifications with no page open: the server's key, this browser's subscription, and whether
   // a page is being looked at.
   async function pushApi(req, res, path) {
-    if (!pushes) return send(res, 422, { error: 'This server has nowhere to keep subscriptions, so it can’t send notifications.' });
+    if (!pushes) return send(res, 422, { error: 'Notifications can’t be turned on here: Channels has nowhere to keep them.' });
     if (req.method === 'GET' && path === 'push') return send(res, 200, { key: pushes.publicKey() });
     if (req.method !== 'POST') return send(res, 405, { error: 'Not something this page can do.' });
     const data = await body(req);
@@ -1838,7 +1849,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     }
     if (path === 'push-unsubscribe') return send(res, 200, pushes.unsubscribe(endpoint));
     if (path === 'push-test') { const r = await pushes.test(endpoint); return send(res, r.ok ? 200 : 502, r); }
-    return send(res, 404, { error: 'No such thing.' });
+    return send(res, 404, { error: 'That isn’t there any more.' });
   }
 
   async function api(req, res, url) {
@@ -1873,7 +1884,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       // A run of a conversation: its end; `from` an item on (a link to a message, or where the person was reading);
       // or, with `before`, the items before one the page already holds (older ones, as the person scrolls up).
       const session = url.searchParams.get('session') ?? '';
-      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      if (!SESSION.test(session)) return send(res, 400, { error: 'That conversation isn’t there any more.' });
       const cv = await conv(session);
       const before = url.searchParams.get('before');
       // `all` with `before`: everything older at once, for finding something in the whole conversation.
@@ -1883,7 +1894,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (req.method === 'GET' && path === 'picture') {
       const session = url.searchParams.get('session') ?? '';
       const use = url.searchParams.get('use') ?? '';
-      if (!SESSION.test(session) || !/^[\w-]{1,128}$/.test(use)) return send(res, 400, { error: 'No such picture.' });
+      if (!SESSION.test(session) || !/^[\w-]{1,128}$/.test(use)) return send(res, 400, { error: 'That picture isn’t there any more.' });
       const { file } = await conv(session);
       const picture = file ? pictureOf(readFileSync(file, 'utf8'), use, Number(url.searchParams.get('n')) || 0) : null;
       if (!picture) return send(res, 404, { error: 'That picture is gone.' });
@@ -1895,7 +1906,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const session = url.searchParams.get('session') ?? '';
       const use = url.searchParams.get('use') ?? '';
       const n = Number(url.searchParams.get('n')) || 0;
-      if (!SESSION.test(session) || !/^[\w-]{1,128}$/.test(use)) return send(res, 400, { error: 'No such file.' });
+      if (!SESSION.test(session) || !/^[\w-]{1,128}$/.test(use)) return send(res, 400, { error: 'That file isn’t there any more.' });
       const cv = await conv(session);
       let at = cv.file ? sentPath(readFileSync(cv.file, 'utf8'), use, n) : null;
       if (!at) return send(res, 404, { error: 'This conversation didn’t send that file.' });
@@ -1915,7 +1926,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (req.method === 'GET' && path.startsWith('files/')) {
       // The session's folder (bin/web-files.mjs): list it, find a file in it, read one. Only on this computer.
       const session = url.searchParams.get('session') ?? '';
-      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      if (!SESSION.test(session)) return send(res, 400, { error: 'That conversation isn’t there any more.' });
       const cv = await conv(session);
       if (cv.away) return send(res, 422, { error: `This runs on ${cv.away.machine}, so its files can’t be opened from here.` });
       const cwd = cv.th?.facts().cwd;
@@ -1940,12 +1951,12 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         log(`files ${what}: ${err.message}`);
         return send(res, 422, { error: 'That couldn’t be read.' });
       }
-      return send(res, 404, { error: 'No such thing.' });
+      return send(res, 404, { error: 'That isn’t there any more.' });
     }
     if (req.method === 'GET' && path === 'steps') {
       // One folded run of work, opened: its steps with what each did in full.
       const session = url.searchParams.get('session') ?? '';
-      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      if (!SESSION.test(session)) return send(res, 400, { error: 'That conversation isn’t there any more.' });
       const { th, file } = await conv(session);
       const id = url.searchParams.get('id');
       const run = th?.items.find((i) => i.t === 'steps' && i.id === id) ?? null;
@@ -1973,7 +1984,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (req.method === 'GET' && path === 'changes') {
       // Every change: the edits the conversation records, and, on this computer, what git has of its folder.
       const session = url.searchParams.get('session') ?? '';
-      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      if (!SESSION.test(session)) return send(res, 400, { error: 'That conversation isn’t there any more.' });
       const cv = await conv(session);
       if (!cv.file) return send(res, 200, { session, cwd: null, edits: [], git: { why: 'Nothing has been done here yet.' } });
       const cwd = cv.th.facts().cwd;
@@ -2004,7 +2015,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (req.method === 'GET' && path === 'jobs') {
       // What runs beside a conversation, as it is now; `open` asks for one of them in full.
       const session = url.searchParams.get('session') ?? '';
-      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      if (!SESSION.test(session)) return send(res, 400, { error: 'That conversation isn’t there any more.' });
       const cv = await conv(session);
       const file = cv.file;
       if (!file) return send(res, 200, { session, jobs: {} });
@@ -2036,7 +2047,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const data = await body(req);
       const session = `${data.session ?? ''}`;
       const job = `${data.job ?? ''}`;
-      if (!SESSION.test(session) || !/^[\w-]{1,64}$/.test(job)) return send(res, 400, { error: 'No such background job.' });
+      if (!SESSION.test(session) || !/^[\w-]{1,64}$/.test(job)) return send(res, 400, { error: 'That background job isn’t there any more.' });
       const there = await farTask(session);
       if (there) return onward(res, there, 'POST', path, {}, data);
       if (!host || !hosted.has(session)) return send(res, 422, { error: 'This one can only be stopped where it runs.' });
@@ -2045,13 +2056,13 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     }
     if (req.method === 'GET' && path === 'task') {
       const ref = url.searchParams.get('ref') ?? '';
-      if (!REF.test(ref)) return send(res, 400, { error: 'No such task.' });
+      if (!REF.test(ref)) return send(res, 400, { error: 'That task isn’t there any more.' });
       const r = await run(['read', ref, '--json']);
       return r.code === 0 ? send(res, 200, r.out.trim()) : send(res, 502, { error: oneLine(r.err || r.out, 300) });
     }
     if (req.method === 'GET' && path === 'artifacts') {
       const channel = url.searchParams.get('channel');
-      if (channel !== null && !NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
+      if (channel !== null && !NAME.test(channel)) return send(res, 400, { error: 'That channel isn’t there any more.' });
       const { list: artifacts, off } = await artifactsOf(channel);
       // `reading`: transcripts are still being read for what they published, so there may be more to come.
       return send(res, 200, { ...(channel === null ? {} : { channel }), artifacts, off, reading: catalog.busy });
@@ -2060,7 +2071,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       // What a session has: its commands and models, or its MCP servers as a session started there now finds them.
       const s = await sessionOf({ channel: url.searchParams.get('channel'), ref: url.searchParams.get('ref') });
       if (path === 'mcp') {
-        if (!ask || !s.cwd) return send(res, 200, { servers: [], how: s.how, error: 'Claude Code isn’t here to ask.' });
+        if (!ask || !s.cwd) return send(res, 200, { servers: [], how: s.how, error: 'Claude Code isn’t installed on this computer, so it can’t be asked.' });
         const a = await ask(s.cwd, ['mcp_status']).catch((err) => ({ error: err.message }));
         return send(res, 200, a.error ? { servers: [], how: s.how, error: a.error } : { servers: serverList(a.mcp_status), how: s.how });
       }
@@ -2097,7 +2108,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
           const file = s.session_id ? (await conv(s.session_id)).file : null;
           return send(res, 200, { cwd: s.cwd, version: version.out.trim().split(' ')[0] || null, account, session_id: s.session_id, model: facts.model ?? null, effort: (s.hosted ? hosted.get(s.session_id)?.effort : null) ?? facts.effort ?? null, started: file ? startedIn(file) : null, mode, hosted: s.hosted });
         }
-        return send(res, 404, { error: 'No such view.' });
+        return send(res, 404, { error: 'That view isn’t there.' });
       } catch (err) {
         if (!(err instanceof ConfigError)) throw err;
         return send(res, 200, { error: err.message });
@@ -2111,7 +2122,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       // What fills a session's context, as the session itself counts it.
       const s = await sessionOf({ channel: url.searchParams.get('channel'), ref: url.searchParams.get('ref') });
       const sid = s.task ? s.task.session_id : s.channel.chat?.session_id;
-      if (!s.hosted || !sid) return send(res, 200, { error: 'Only a session this computer’s host runs says what fills its context. Type /context.' });
+      if (!s.hosted || !sid) return send(res, 200, { error: 'Only a chat or task that runs on this computer says what fills its context. Type /context instead.' });
       try {
         const a = await host.ask(sid, 'context');
         const rows = (a?.categories ?? []).filter((c) => c.kind !== 'deferred' && c.tokens > 0).map((c) => ({ name: `${c.name}`, tokens: c.tokens, kind: c.kind ?? 'used' }));
@@ -2122,7 +2133,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       // What the session itself has used: its cost, time, lines and tokens, as Claude Code counts them.
       const s = await sessionOf({ channel: url.searchParams.get('channel'), ref: url.searchParams.get('ref') });
       const sid = s.task ? s.task.session_id : s.channel.chat?.session_id;
-      if (!s.hosted || !sid) return send(res, 200, { error: !sid ? 'Nothing used yet: your first message starts the session.' : 'Only a session this computer’s host runs says what it has used.' });
+      if (!s.hosted || !sid) return send(res, 200, { error: !sid ? 'Nothing used yet: your first message starts it.' : 'Only a chat or task that runs on this computer says what it has used.' });
       try { return send(res, 200, { session: (await host.ask(sid, 'usage'))?.session ?? null }); } catch (err) { return send(res, 200, { error: err.message }); }
     }
     if (req.method === 'GET' && path === 'find') {
@@ -2130,7 +2141,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       // until a run is opened.
       const session = url.searchParams.get('session') ?? '';
       const q = (url.searchParams.get('q') ?? '').slice(0, 200).toLowerCase();
-      if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
+      if (!SESSION.test(session)) return send(res, 400, { error: 'That conversation isn’t there any more.' });
       const { file } = await conv(session);
       if (!file || q.trim().length < 2) return send(res, 200, { runs: [] });
       const reader = threadReader({ detail: true });
@@ -2146,20 +2157,20 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       if (there) return onward(res, there, 'POST', path, {}, data);
       const s = await sessionOf(data.ref ? { ref: data.ref } : { channel: data.channel });
       const sid = s.task ? s.task.session_id : s.channel.chat?.session_id;
-      if (!sid) return send(res, 422, { error: 'There is no session yet to ask about: send it a message first.' });
-      if (!s.hosted) return send(res, 422, { error: s.why ?? 'A side question needs a session this computer’s host runs.' });
+      if (!sid) return send(res, 422, { error: 'There’s nothing to ask about yet: send a message first.' });
+      if (!s.hosted) return send(res, 422, { error: s.why ?? 'A side question only works for a chat or task that runs on this computer.' });
       const history = (Array.isArray(data.history) ? data.history : []).slice(-12).filter((h) => typeof h?.question === 'string' && typeof h?.response === 'string').map(({ question: q, response }) => ({ question: q, response }));
       try { return send(res, 200, await host.side(sid, question, history)); } catch (err) { return send(res, 422, { error: err.message === 'The host has no such call.' ? OLD_HOST : err.message }); }
     }
     if (req.method === 'GET' && path === 'describe') {
       const channel = url.searchParams.get('channel') ?? '';
-      if (!NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
+      if (!NAME.test(channel)) return send(res, 400, { error: 'That channel isn’t there any more.' });
       const r = await run(['describe', channel]);
       return r.code === 0 ? send(res, 200, { text: r.out }) : send(res, 502, { error: oneLine(r.err || r.out, 300) });
     }
     if (req.method === 'GET' && path === 'notify') {
       const channel = url.searchParams.get('channel') ?? '';
-      if (!NAME.test(channel)) return send(res, 400, { error: 'No such channel.' });
+      if (!NAME.test(channel)) return send(res, 400, { error: 'That channel isn’t there any more.' });
       const r = await run(['notify', channel, '--json']);
       try { return send(res, 200, { text: JSON.parse(r.out.trim().split('\n').pop()).notify ?? '' }); } catch { return send(res, 502, { error: oneLine(r.err || r.out || 'No answer.', 300) }); }
     }
@@ -2192,7 +2203,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     }
     if (req.method !== 'POST') return send(res, 405, { error: 'Not something this page can do.' });
     if (path === 'upload') {
-      if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
+      if (!uploads) return send(res, 404, { error: 'Files can’t be attached here.' });
       let size = 0;
       const parts = [];
       for await (const chunk of req) { size += chunk.length; if (size > WEB.uploadMax) return send(res, 413, { error: 'That file is too big: 25 MB at most.' }); parts.push(chunk); }
@@ -2265,7 +2276,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       return undefined;
     }
     if (Array.isArray(data.files) && data.files.length) {
-      if (!uploads) return send(res, 404, { error: 'Files can\'t be attached here.' });
+      if (!uploads) return send(res, 404, { error: 'Files can’t be attached here.' });
       // A task on another machine reads the file there: it is put on that machine first, under the same name.
       const away = path === 'task-send' && typeof data.ref === 'string' && REF.test(data.ref) ? await awayOf(data.ref.split('/').pop()) : null;
       const files = [];
@@ -2289,7 +2300,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const models = s.cwd ? modelList(await Promise.resolve(whatIn(s.cwd)).catch(() => null)) : [];
       // The picker sends the model's value; a name is taken too.
       const m = models.find((x) => x.value === data.model) ?? models.find((x) => x.name === data.model);
-      if (!m) return send(res, 422, { error: 'That isn’t a model this session offers.' });
+      if (!m) return send(res, 422, { error: 'That model isn’t offered here.' });
       let id = s.task ? s.task.session_id : s.channel.chat?.session_id ?? null;
       // A chat the host doesn’t run yet is started on it first.
       if (!s.task && !s.hosted && host && ownHost) {
@@ -2308,12 +2319,12 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         const made = await hostChat(s);
         if (made.error) return send(res, 422, { error: made.error });
         id = made.id;
-      } else if (!host || !s.hosted) return send(res, 422, { error: s.why ?? 'This one doesn’t run on this computer’s session host, so it can’t be changed from here.' });
+      } else if (!host || !s.hosted) return send(res, 422, { error: s.why ?? 'This one doesn’t run on this computer, so it can’t be changed from here.' });
       try {
         if (data.mode !== undefined) await host.mode(id, `${data.mode}`);
         else await host.effort(id, data.effort ?? null);
       } catch (err) {
-        return send(res, 422, { error: /no such call/.test(err.message) ? 'The session host is still the old version. It takes the new one once every session is idle: try again then.' : err.message });
+        return send(res, 422, { error: /no such call/.test(err.message) ? OLD_HOST : err.message });
       }
       lookList();
       return send(res, 200, { ok: true });
@@ -2362,7 +2373,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const away = await awayOf(ref.split('/').pop());
       let start = null;
       if (away) {
-        if (!far.can('task-shell') && !far.can('task-shell-live')) return send(res, 422, { error: 'A shell command can\'t run for a task on another computer here.' });
+        if (!far.can('task-shell') && !far.can('task-shell-live')) return send(res, 422, { error: 'A shell command can’t run here for a task on another computer.' });
         start = (c, on) => far.startShell(away.ref, c, on);
       } else {
         const cwd = (await conv(ref.split('/').pop())).th?.facts().cwd ?? null;
@@ -2380,21 +2391,21 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const ok = await slashCheck(s, sl);
       if (ok.error) return send(res, 422, { error: ok.error });
       const r = await run(['send', s.ref, '--by', 'user', '-'], { input: `${words(data.text)}\n\n${AS_SKILL}` });
-      return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn\'t take it.', 300) });
+      return r.code === 0 ? send(res, 200, { ok: true }) : send(res, 422, { error: oneLine(r.err || r.out || 'The task didn’t take it. Try again.', 300) });
     }
-    if (path === 'task-stop') return send(res, 422, { error: 'That task can’t be stopped from here: the session host doesn’t run it.' });
+    if (path === 'task-stop') return send(res, 422, { error: 'That task can’t be stopped from here. Stop it where it runs.' });
     if (path === 'chat-answer') {
       const own = await answerHosted(data);
       if (own) return send(res, own.code, own.body);
       if (!promptDir) return send(res, 404, { error: 'Not something this page can do.' });
       const record = P.pendingPrompts(promptDir).find((p) => p.id === data.id && SESSION.test(p.session_id));
       if (!record) return send(res, 409, { error: 'That was already answered.' });
-      if (data.decision === 'always' || data.mode) return send(res, 422, { error: 'This session’s terminal only takes yes or no from here.' });
+      if (data.decision === 'always' || data.mode) return send(res, 422, { error: 'This one runs in a terminal, which only takes yes or no from here.' });
       const answer = chatAnswer(record, data);
       let result;
       try { result = await P.deliverAnswer(promptDir, record, answer); } catch (err) { return send(res, 422, { error: oneLine(err.message, 300) }); }
       lookList({ all: true });
-      return result === 'applied' || result === 'answered_elsewhere' ? send(res, 200, { ok: true }) : send(res, 422, { error: 'The chat didn\'t take the answer. Try again.' });
+      return result === 'applied' || result === 'answered_elsewhere' ? send(res, 200, { ok: true }) : send(res, 422, { error: 'The chat didn’t take the answer. Try again.' });
     }
     if (path === 'claude-permission' || path === 'claude-memory' || path === 'claude-plugin') {
       const s = await configFor({ channel: data.channel, ref: data.ref });
@@ -2409,14 +2420,14 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
           const plugin = (JSON.parse(listed.out).available ?? []).find((p) => p?.pluginId === data.id);
           if (!plugin || !/^[\w.-]+@[\w.-]+$/.test(plugin.pluginId)) return send(res, 422, { error: 'No marketplace added here offers that plugin.' });
           const r = await sh(`claude plugin install '${plugin.pluginId}' --scope user --json`, s.cwd);
-          if (r.code !== 0) return send(res, 422, { error: /shownCommand/.test(r.out) ? 'This one installs by running a command of its own, which has to be read and approved in a terminal: claude plugin install.' : oneLine(r.err || r.out || 'That didn’t install.', 300) });
+          if (r.code !== 0) return send(res, 422, { error: /shownCommand/.test(r.out) ? 'This one installs by running a command of its own, which has to be read and approved in a terminal: claude plugin install.' : oneLine(r.err || r.out || 'That didn’t install. Try again.', 300) });
         }
         else {
           const known = await sh('claude plugin list --json', s.cwd);
           const plugin = pluginList(JSON.parse(known.out)).find((p) => p.id === data.id);
           if (!plugin || !/^[\w.-]+(@[\w.-]+)?$/.test(plugin.id)) return send(res, 422, { error: 'That plugin isn’t installed.' });
           const r = await sh(`claude plugin ${data.on ? 'enable' : 'disable'} '${plugin.id}'`, s.cwd);
-          if (r.code !== 0) return send(res, 422, { error: oneLine(r.err || r.out || 'That didn’t work.', 300) });
+          if (r.code !== 0) return send(res, 422, { error: oneLine(r.err || r.out || 'That didn’t work. Try again.', 300) });
         }
       } catch (err) {
         if (!(err instanceof ConfigError)) throw err;
@@ -2430,7 +2441,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const r = await run(args, { input });
     lookList({ all: true });
     // A start that worked and still had something to say (an older channels on another computer) is passed on.
-    return r.code === 0 ? send(res, 200, { ok: true, said: r.out.trim(), ...(path === 'task-start' && r.err?.trim() ? { note: oneLine(r.err, 300) } : {}) }) : send(res, 422, { error: oneLine(r.err || r.out || 'That didn\'t work.', 400) });
+    return r.code === 0 ? send(res, 200, { ok: true, said: r.out.trim(), ...(path === 'task-start' && r.err?.trim() ? { note: oneLine(r.err, 300) } : {}) }) : send(res, 422, { error: oneLine(r.err || r.out || 'That didn’t work. Try again.', 400) });
   }
 
   // The app's own files. Each is known by a mark of what it holds: the page names them by it, so a browser keeps

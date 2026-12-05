@@ -1,6 +1,8 @@
 // Slash commands the page answers itself, as the Claude app does: copying a reply, saving the conversation, listing
 // skills and background work, renaming. What they read and draw, without the page: web/app.js holds the state and acts.
 import { esc } from './text.js';
+import { ic } from './icons.js';
+import { withKeys } from './keys.js';
 
 // The command → what the page does for it. None of these reaches the session.
 const PAGE_COMMANDS = { btw: 'btw', copy: 'copy', export: 'export', help: 'help', skills: 'skills', rename: 'rename', tasks: 'tasks', bashes: 'tasks', cost: 'usage', stats: 'usage' };
@@ -54,14 +56,14 @@ export function transcriptMarkdown(items = [], title = 'Conversation') {
 }
 export const exportName = (title) => `${`${title ?? ''}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'conversation'}.md`;
 
-const dialog = (label, body) => `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:560px;max-height:80vh" role="dialog" aria-label="${esc(label)}"><div class="dlg-hd"><span style="flex:1">${esc(label)}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close">✕</button></div><div class="dlg-bd cmds-bd">${body}</div></div></div>`;
+const dialog = (label, body) => `<div class="scrim" data-act="close-overlay"><div class="dlg" style="width:560px;max-height:80vh" role="dialog" aria-label="${esc(label)}"><div class="dlg-hd"><span style="flex:1">${esc(label)}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div><div class="dlg-bd cmds-bd">${body}</div></div></div>`;
 
 // /help and /skills: what the session has, each one a click from the message box.
 export function commandsDialog({ box, only, commands = [], loading = false, keys = [] }) {
   const row = (c) => `<button type="button" class="cmds-row" data-act="cmds-pick" data-box="${box}" data-name="${esc(c.name)}"><span class="mono">/${esc(c.name)}</span><span class="d">${esc(c.about)}</span>${c.from ? `<span class="tag">${esc(c.from)}</span>` : ''}</button>`;
   const group = (name, list) => (list.length ? `<div class="cmds-h">${name}</div>${list.map(row).join('')}` : '');
   const own = commands.filter((c) => c.own);
-  const none = loading ? 'Asking Claude Code…' : only === 'skills' ? 'No skills or commands of your own here. Claude Code’s own are in the / menu.' : 'Claude Code didn’t say what this session has.';
+  const none = loading ? 'Asking Claude Code…' : only === 'skills' ? 'No skills or commands of your own here. Claude Code’s own are in the / menu.' : 'Claude Code didn’t list its commands here.';
   if (only === 'skills') return dialog('Skills', own.length ? group('Yours and your plugins’', own) : `<span class="help">${none}</span>`);
   const how = `<div class="cmds-h">In the message box</div>${keys.map(([what, key]) => `<div class="cmds-key"><span>${esc(what)}</span><kbd>${esc(key)}</kbd></div>`).join('')}`;
   return dialog('Help', `${how}${commands.length ? `${group('Skills', own)}${group('Commands', commands.filter((c) => !c.own))}` : `<span class="help">${none}</span>`}<a class="lk" href="https://code.claude.com/docs/en/overview" target="_blank" rel="noopener noreferrer">Claude Code’s documentation</a>`);
@@ -74,6 +76,6 @@ export function jobsDialog({ sid, jobs = [], running = new Set(), stoppable = fa
   const live = jobs.filter((j) => running.has(j.id));
   const done = jobs.filter((j) => !running.has(j.id)).reverse();
   const row = (j, on) => `<div class="cmds-job"><span class="tag">${KIND[j.kind] ?? 'Job'}</span><span class="n" title="${esc(j.command ?? j.name)}">${esc(j.name)}</span><span class="d">${on ? 'Running' : STATE[j.state === 'running' ? 'stopped' : j.state] ?? 'Ended'} · ${esc(age(j.at))}</span>${on && stoppable && !j.fg ? `<button type="button" class="lk" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(j.id)}">Stop</button>` : ''}</div>`;
-  const body = jobs.length ? `${live.length ? `<div class="cmds-h">Running</div>${live.map((j) => row(j, true)).join('')}` : ''}${done.length ? `<div class="cmds-h">Ended</div>${done.map((j) => row(j, false)).join('')}` : ''}` : '<span class="help">No background work in this conversation.</span>';
-  return dialog('Background tasks', `${body}<span class="help">The channel’s own tasks are in the tasks panel.</span>`);
+  const body = jobs.length ? `${live.length ? `<div class="cmds-h">Running</div>${live.map((j) => row(j, true)).join('')}` : ''}${done.length ? `<div class="cmds-h">Ended</div>${done.map((j) => row(j, false)).join('')}` : ''}` : '<span class="help">No background work yet.</span>';
+  return dialog('Background work', `${body}<span class="help">The channel’s own tasks are in the tasks panel.</span>`);
 }

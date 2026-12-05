@@ -281,3 +281,13 @@ they run is pull request 140, so it has no row.
 - Nothing eased → colours ease over 80 ms; menus, popovers and dialogs fade and rise in over 120 ms, once, not on every redraw; all of it off under reduced motion.
 - Scrollbars thin in some panes and the system's in others → thin everywhere; selected text in the accent tint, readable on my own bubbles.
 - Section labels in five styles, header insets differing pane to pane → one label style; titles start 20 in (16 in side panels), icon buttons end 10 from the edge.
+- Words drifted between features (machine/host/device, session/transcript, "Copy message" vs "Copy") → one glossary at the top of `web/app.js`, applied to every label, menu, notice and server error.
+- Errors from the server could reach the page raw (stacks, exit codes, paths, "session host") → the server turns any raw error into a plain sentence with what to do, keeping the raw words as a tooltip on the line.
+- Shortcuts were written four ways ("Close (esc)", "⌘Shift O", "↵ or tab pick", "Ctrl " by hand) → one helper (`web/keys.js`): ⌘⇧O on a Mac, Ctrl+Shift+O elsewhere, the same in the keys sheet, tooltips and hints.
+- Icon-only buttons lacked a title, or had a long one ("Attach files or images (or paste, or drop them)") → every one has a short title and aria-label with the same words ("Attach files", "Dictate (hold Space)", "Commands (/)", "New task (⌘⇧O)").
+- Icons came at 9, 12, 13, 15, 17, 22 and 30 px, a "✕" stood in for close, and "/" was a bare stroke → 14, 16 or 18 only, a real close icon, a square-slash icon for commands.
+- A page had the file icon in some places and the pages icon in others, and a task link in a reply had a chat bubble → pages icon for a page everywhere; a task shows its own state ring, as in the task list.
+- The rings by the message box were a bare "12%" and "50%" → "Context 12%" and "Weekly 50%" with "Context: 12% used" and "Weekly limit: 50% used" as tooltips; the panel shows the numbers the same way; "Mode" before a mode is known reads "Permissions".
+- Empty and search states said "No X found", "Nothing called", "Nothing here" → "No X yet" for empty lists, "Nothing matches …" for searches.
+- Placeholders and statuses ended in "…" or "." ("Add a task…", "Nothing printed yet.") → no ellipsis except for something under way, no full stop on one-line statuses; straight apostrophes made curly.
+- Dialogs: "What it's for" and "Instructions" named one field; "Delete"; "Archive channel"; routines titled "Routines in demo" → "Instructions" in both; "Delete routine"; "Archive #demo"; "Routines in #demo", and "Create routine" for a new one.

@@ -3,6 +3,7 @@
 // acts.
 import { EFFORTS, MODES, effortName, effortsOf, modeName } from './controls.js';
 import { ic } from './icons.js';
+import { keys, withKeys } from './keys.js';
 import { esc } from './text.js';
 
 const bare = (name) => `${name ?? ''}`.replace(/ \(recommended\)$/, '');
@@ -76,15 +77,15 @@ export function optionsHtml(nt, channels) {
 }
 
 // The line under the choices: what went wrong, what was just started, or what the keys do.
-export function noteHtml(nt, mod) {
+export function noteHtml(nt) {
   if (nt.error) return `<span class="err" role="alert">${esc(nt.error)}</span>`;
   if (nt.busy) return '<span class="help" role="status">Starting…</span>';
   if (away(nt) && nt.files) return '<span class="err" role="alert">Files can’t go with a task on another computer yet.</span>';
   const started = nt.started ? `<span class="help" role="status">Started <button type="button" class="lk" data-act="nt-went" data-href="${esc(nt.started.href)}">${esc(nt.started.name)}</button>.${nt.started.note ? ` ${esc(nt.started.note)}` : ''}</span>` : '';
-  return `${started}<span class="help">Enter starts and opens it · ${esc(mod)}Enter starts and stays here · Shift Enter for a new line</span>`;
+  return `${started}<span class="help">${keys('enter')} starts and opens it · ${keys('mod+enter')} starts and stays here · ${keys('shift+enter')} for a new line</span>`;
 }
 
 // The dialog, once: its parts are redrawn in place, so what is typed stays where it is.
-export const shellHtml = () => `<div class="scrim" data-act="nt-close"><div class="dlg ntdlg" role="dialog" aria-modal="true" aria-label="New task"><div class="dlg-hd"><span style="flex:1" id="nt-title">New task</span><button type="button" class="ib sm" data-act="nt-close" data-force aria-label="Close">${ic('x', 15)}</button></div>
-<div class="dlg-bd"><form class="cmp" data-form="nsay" data-box="nsay"><div id="nsay-pop"></div><div id="nsay-top"></div><div id="nsay-arg"></div><textarea id="nsay" rows="3" aria-label="What the task should do" placeholder="Describe the task: it is all the session gets"></textarea><div class="cmp-ft"><button type="button" class="ib" data-act="attach" data-box="nsay" aria-label="Attach files or images" title="Attach files or images (or paste, or drop them)">${ic('plus', 17)}</button><button type="button" class="ib" id="nsay-sl" data-act="slash" data-box="nsay" aria-label="Skills" title="Skills (or type / at the start)">${ic('slash', 16)}</button><input type="file" id="nsay-file" data-box="nsay" multiple hidden><span class="vstat" id="nsay-v" hidden><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Listening</span><span class="vhint"></span></span><span class="sp"></span><button type="button" class="ib" id="nsay-mic" data-act="mic" data-box="nsay" aria-label="Talk" title="Talk (or hold Space in an empty box)">${ic('mic', 16)}</button><button type="button" class="ib micpick" id="nsay-pick" data-act="mics" data-box="nsay" aria-label="Choose microphone" aria-haspopup="menu">${ic('down', 12)}</button><button class="send" aria-label="Start the task" title="Start the task">${ic('up', 16)}</button></div></form>
+export const shellHtml = () => `<div class="scrim" data-act="nt-close"><div class="dlg ntdlg" role="dialog" aria-modal="true" aria-label="New task"><div class="dlg-hd"><span style="flex:1" id="nt-title">New task</span><button type="button" class="ib sm" data-act="nt-close" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div>
+<div class="dlg-bd"><form class="cmp" data-form="nsay" data-box="nsay"><div id="nsay-pop"></div><div id="nsay-top"></div><div id="nsay-arg"></div><textarea id="nsay" rows="3" aria-label="What the task should do" placeholder="Describe the task: it’s all the task starts with"></textarea><div class="cmp-ft"><button type="button" class="ib" data-act="attach" data-box="nsay" aria-label="Attach files" title="Attach files">${ic('plus', 18)}</button><button type="button" class="ib" id="nsay-sl" data-act="slash" data-box="nsay" aria-label="Skills" title="Skills (/)">${ic('slash', 18)}</button><input type="file" id="nsay-file" data-box="nsay" multiple hidden><span class="vstat" id="nsay-v" hidden><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>Listening</span><span class="vhint"></span></span><span class="sp"></span><button type="button" class="ib" id="nsay-mic" data-act="mic" data-box="nsay" aria-label="Dictate" title="Dictate (hold Space)">${ic('mic', 18)}</button><button type="button" class="ib micpick" id="nsay-pick" data-act="mics" data-box="nsay" aria-label="Choose microphone" title="Choose microphone" aria-haspopup="menu">${ic('down', 14)}</button><button class="send" aria-label="Start task" title="${withKeys('Start task', 'enter')}">${ic('up', 16)}</button></div></form>
 <div class="ntopts" id="nt-opts"></div><div class="ntnote" id="nt-note"></div></div></div></div>`;

@@ -117,7 +117,7 @@ export function memoryFiles(cwd, home) {
   return out;
 }
 
-const listed = (cwd, home, path) => memoryFiles(cwd, home).find((f) => f.path === path) ?? fail('That isn’t one of this session’s instruction files.');
+const listed = (cwd, home, path) => memoryFiles(cwd, home).find((f) => f.path === path) ?? fail('That isn’t one of this conversation’s instruction files.');
 
 export function readMemory(cwd, home, path) {
   const f = listed(cwd, home, path);

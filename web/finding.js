@@ -35,8 +35,8 @@ export function hitRows(found, { from, on, title }) {
   const rows = found.hits.map((h, n) => {
     const i = from + n;
     const [before, word, after] = h.snippet;
-    return `<button class="sw-row hit${i === on ? ' on' : ''}" role="option" aria-selected="${i === on}" data-act="layer-pick" data-i="${i}"><span class="st">${h.ref ? st.r : ic('chat', 15)}</span><span class="hit-bd"><span class="n">${esc(title(h))}</span><span class="q">${h.who === 'me' ? 'You: ' : ''}${esc(before)}<b>${esc(word)}</b>${esc(after)}</span></span><span class="w">${h.at ? esc(age(h.at)) : ''}</span></button>`;
+    return `<button class="sw-row hit${i === on ? ' on' : ''}" role="option" aria-selected="${i === on}" data-act="layer-pick" data-i="${i}"><span class="st">${h.ref ? st.r : ic('chat', 16)}</span><span class="hit-bd"><span class="n">${esc(title(h))}</span><span class="q">${h.who === 'me' ? 'You: ' : ''}${esc(before)}<b>${esc(word)}</b>${esc(after)}</span></span><span class="w">${h.at ? esc(age(h.at)) : ''}</span></button>`;
   }).join('');
   const unread = found.unread ? `<div class="sw-none">${found.unread} task${found.unread === 1 ? '' : 's'} on other computers not looked in: open one once and it is.</div>` : '';
-  return `${head('Inside conversations')}${rows || '<div class="sw-none">Nothing said has those words.</div>'}${unread}`;
+  return `${head('Inside conversations')}${rows || '<div class="sw-none">Nothing said matches.</div>'}${unread}`;
 }

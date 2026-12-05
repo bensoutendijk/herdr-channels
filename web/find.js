@@ -1,6 +1,7 @@
 // ⌘F over the whole conversation: the older messages the page doesn't hold are loaded first, then every match is
 // marked (the browser's highlight ranges, so nothing in the conversation is redrawn) and stepped through.
 import { ic } from './icons.js';
+import { withKeys } from './keys.js';
 
 // Where `q` is in text that comes in pieces (a word half in colour is two pieces): each match as
 // { from: [piece, offset], to: [piece, offset] }, whatever the case of its letters.
@@ -56,7 +57,7 @@ export function createFind({ target, loadAll, busy, reveal = null, done = () => 
     const n = F.ranges.length;
     F.i = n ? Math.min(Math.max(F.i, 0), n - 1) : 0;
     const count = bar.querySelector('.find-n');
-    count.textContent = F.loading ? 'Loading earlier messages…' : !F.q ? '' : `${n ? `${F.i + 1} of ${n}` : 'Nothing found'}${F.partial ? ' (earlier messages didn’t load)' : ''}`;
+    count.textContent = F.loading ? 'Loading earlier messages…' : !F.q ? '' : `${n ? `${F.i + 1} of ${n}` : 'No matches'}${F.partial ? ' (earlier messages didn’t load)' : ''}`;
     const r = F.ranges[F.i];
     if (marks()) {
       unmark();
@@ -103,7 +104,7 @@ export function createFind({ target, loadAll, busy, reveal = null, done = () => 
       bar = document.createElement('div');
       bar.className = 'findbar';
       bar.setAttribute('role', 'search');
-      bar.innerHTML = `<input type="text" placeholder="Find in the conversation" aria-label="Find in the conversation" autocomplete="off" spellcheck="false"><span class="find-n" role="status"></span><button type="button" class="ib sm" data-find="-1" aria-label="Earlier match" title="Earlier match (Enter)">${ic('up', 14)}</button><button type="button" class="ib sm" data-find="1" aria-label="Later match" title="Later match (Shift Enter)">${ic('down', 14)}</button><button type="button" class="ib sm" data-find="0" aria-label="Close" title="Close (Esc)">${ic('x', 14)}</button>`;
+      bar.innerHTML = `<input type="text" placeholder="Find in the conversation" aria-label="Find in the conversation" autocomplete="off" spellcheck="false"><span class="find-n" role="status"></span><button type="button" class="ib sm" data-find="-1" aria-label="Earlier match" title="${withKeys('Earlier match', 'enter')}">${ic('up', 16)}</button><button type="button" class="ib sm" data-find="1" aria-label="Later match" title="${withKeys('Later match', 'shift+enter')}">${ic('down', 16)}</button><button type="button" class="ib sm" data-find="0" aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button>`;
       bar.addEventListener('input', (e) => { F.q = e.target.value; if (!F.loading) typed(); });
       bar.addEventListener('click', (e) => { const b = e.target.closest('[data-find]'); if (!b) return; e.stopPropagation(); const by = Number(b.dataset.find); if (by) step(by); else close(); });
       t.host.append(bar);

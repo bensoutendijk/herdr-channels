@@ -1,4 +1,6 @@
-// The app's line icons (24 grid, 1.8 stroke, in the manner of Lucide) and the task state rings.
+// The app's line icons (24 grid, 1.8 stroke, in the manner of Lucide) and the task state rings. One icon per meaning,
+// drawn at 14 (inline with small text), 16 (buttons, rows, menus) or 18 (the header and toolbars): a page is 'pages',
+// a file 'file', a chat 'chat', a task its state ring (st below), a command 'slash'.
 export const P = {
   check: '<path d="M20 6 9 17l-5-5"></path>',
   x: '<path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>',
@@ -37,7 +39,7 @@ export const P = {
   move: '<path d="M8 3 4 7l4 4"></path><path d="M4 7h16"></path><path d="m16 21 4-4-4-4"></path><path d="M20 17H4"></path>',
   book: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path>',
   smile: '<circle cx="12" cy="12" r="10"></circle><path d="M8 14s1.5 2 4 2 4-2 4-2"></path><path d="M9 9h.01"></path><path d="M15 9h.01"></path>',
-  slash: '<path d="M16 4 8 20"></path>',
+  slash: '<rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 15 15 9"></path>',
   gear: '<circle cx="12" cy="12" r="3"></circle><path d="M12 2v3"></path><path d="M12 19v3"></path><path d="m4.9 4.9 2.1 2.1"></path><path d="m17 17 2.1 2.1"></path><path d="M2 12h3"></path><path d="M19 12h3"></path><path d="m4.9 19.1 2.1-2.1"></path><path d="m17 7 2.1-2.1"></path>',
   thumb: '<path d="M7 10v12"></path><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"></path>',
   chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path>',

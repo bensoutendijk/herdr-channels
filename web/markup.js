@@ -1,6 +1,7 @@
 // Marking up a picture that waits in a message box: draw on it with a pen, an arrow or a frame, undo, and the marked
 // picture takes its place. Everything happens in the page, on a canvas of the picture's own size.
 import { ic } from './icons.js';
+import { withKeys } from './keys.js';
 import { esc } from './text.js';
 
 export const INKS = [['Red', '#ff3b30'], ['Yellow', '#ffcc00'], ['Green', '#34c759'], ['Blue', '#0a84ff'], ['Black', '#000000'], ['White', '#ffffff']];
@@ -40,7 +41,7 @@ export function openMarkup({ host, url, name, done, close }) {
   let tool = 'pen';
   let ink = INKS[0][1];
   let live = null;
-  host.innerHTML = `<div class="lbx mk" role="dialog" aria-modal="true" aria-label="Mark up ${esc(name)}"><div class="lbx-hd"><span class="mk-name">${esc(name)}</span><span class="sp"></span>${TOOLS.map(([id, label]) => `<button type="button" class="mk-b${id === tool ? ' on' : ''}" data-tool="${id}" aria-pressed="${id === tool}">${label}</button>`).join('')}<span class="mk-inks">${INKS.map(([label, value]) => `<button type="button" class="mk-ink${value === ink ? ' on' : ''}" data-ink="${value}" aria-label="${label}" title="${label}" aria-pressed="${value === ink}" style="background:${value}"></button>`).join('')}</span><button type="button" class="mk-b" data-mk="undo" disabled title="Undo (⌘Z)">Undo</button><button type="button" class="mk-b" data-mk="cancel">Cancel</button><button type="button" class="mk-b go" data-mk="done" disabled>Done</button><button type="button" class="ib" data-mk="cancel" aria-label="Close" title="Close (esc)">${ic('x', 17)}</button></div><div class="lbx-bd"><canvas class="mk-c" aria-label="The picture: drag on it to draw"></canvas></div></div>`;
+  host.innerHTML = `<div class="lbx mk" role="dialog" aria-modal="true" aria-label="Mark up ${esc(name)}"><div class="lbx-hd"><span class="mk-name">${esc(name)}</span><span class="sp"></span>${TOOLS.map(([id, label]) => `<button type="button" class="mk-b${id === tool ? ' on' : ''}" data-tool="${id}" aria-pressed="${id === tool}">${label}</button>`).join('')}<span class="mk-inks">${INKS.map(([label, value]) => `<button type="button" class="mk-ink${value === ink ? ' on' : ''}" data-ink="${value}" aria-label="${label}" title="${label}" aria-pressed="${value === ink}" style="background:${value}"></button>`).join('')}</span><button type="button" class="mk-b" data-mk="undo" disabled title="${withKeys('Undo', 'mod+Z')}">Undo</button><button type="button" class="mk-b" data-mk="cancel">Cancel</button><button type="button" class="mk-b go" data-mk="done" disabled>Done</button><button type="button" class="ib" data-mk="cancel" aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 18)}</button></div><div class="lbx-bd"><canvas class="mk-c" aria-label="The picture: drag on it to draw"></canvas></div></div>`;
   const el = host.firstElementChild;
   const canvas = el.querySelector('canvas');
   const g = canvas.getContext('2d');

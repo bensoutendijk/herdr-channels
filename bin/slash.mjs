@@ -36,7 +36,7 @@ export const WEB = {
   copy: { form: 'copy' }, export: { form: 'export' }, help: { form: 'help' }, skills: { form: 'skills' }, rename: { form: 'rename' }, tasks: { form: 'tasks' }, bashes: { form: 'tasks' }, cost: { form: 'usage' }, stats: { form: 'usage' },
   effort: { arg: true }, advisor: { arg: true }, autocompact: { arg: true }, config: { arg: true }, fast: { arg: true },
   focus: { no: TERMINAL }, color: { no: TERMINAL }, heapdump: { no: TERMINAL }, 'skill-doctor': { no: TERMINAL },
-  'usage-credits': { no: 'opens a browser on the computer the session runs on' }, 'extra-usage': { no: 'opens a browser on the computer the session runs on' },
+  'usage-credits': { no: 'opens a browser on the computer it runs on' }, 'extra-usage': { no: 'opens a browser on the computer it runs on' },
   ultrareview: { no: 'asks for its go-ahead in a terminal' },
   agents: { no: 'was removed from Claude Code' },
   'workflow-launch-exec': { no: TERMINAL },
@@ -47,10 +47,10 @@ const OWN_FIRST = new Set(['btw', 'copy', 'export', 'help', 'skills', 'rename', 
 // What would swap or end the session under the app is never typed into it, whatever Claude Code says it has: a
 // channel's chat is one long conversation, and a task keeps its own. Each name (aliases too) with why.
 const CLEAR = '/clear isn’t used in channels: this is one long conversation. Start a task for something separate.';
-const SWAP = 'would switch this session to another conversation, and the app would lose it. Open channels and tasks from the sidebar.';
-const END = 'would end this session. Stop interrupts a turn; a task is closed with its tick.';
-const SIGN = 'is done in a terminal on the computer the session runs on, never from here.';
-const MOVE = 'would move this session out from under the app.';
+const SWAP = 'would switch to another conversation, and the app would lose this one. Open channels and tasks from the sidebar.';
+const END = 'would end this conversation. Stop interrupts a turn; a task is closed with Resolve.';
+const SIGN = 'is done in a terminal on the computer it runs on, never from here.';
+const MOVE = 'would move this conversation out of the app.';
 export const NEVER = {
   clear: CLEAR, reset: CLEAR, new: CLEAR,
   resume: `/resume ${SWAP}`, continue: `/continue ${SWAP}`, branch: `/branch ${SWAP}`, fork: `/fork ${SWAP}`, rewind: `/rewind ${SWAP}`, checkpoint: `/checkpoint ${SWAP}`, undo: `/undo ${SWAP}`, teleport: `/teleport ${SWAP}`, tp: `/tp ${SWAP}`,
@@ -97,7 +97,7 @@ const SCREENS = [
   ['plan', 'plan', 'Switch to plan mode: it looks and plans, and changes nothing', '[task]'],
   ['copy', 'copy', 'Copy Claude’s latest reply, or /copy 2 for the one before', '[N]'],
   ['export', 'export', 'Save the conversation as a Markdown file', ''],
-  ['help', 'help', 'What the message box takes, and this session’s commands', ''],
+  ['help', 'help', 'What the message box takes, and the commands here', ''],
   ['skills', 'skills', 'Your skills and your plugins’', ''],
   ['rename', 'rename', 'Rename this channel or task', '[name]'],
   ['tasks', 'tasks', 'Background commands, helpers and workflows', ''],
@@ -136,7 +136,7 @@ export function usageList(answer) {
     ...['opus', 'sonnet'].map((m) => ['weekly_scoped', all?.[`seven_day_${m}`], m[0].toUpperCase() + m.slice(1)]),
     ...(all?.model_scoped ?? []).map((m) => ['weekly_scoped', m, m.display_name]),
   ].map(([kind, w, model]) => ({ kind, percent: w?.utilization, resets_at: w?.resets_at, ...(model ? { scope: { model: { display_name: model } } } : {}) }));
-  const label = (l) => (l.kind === 'weekly_all' ? 'This week, all models' : l.kind === 'weekly_scoped' ? `This week, ${l.scope?.model?.display_name ?? 'one model'}` : /five|session/.test(`${l.kind}`) ? 'This session window' : oneLine(`${l.kind ?? ''}`.replace(/_/g, ' '), 40));
+  const label = (l) => (l.kind === 'weekly_all' ? 'This week, all models' : l.kind === 'weekly_scoped' ? `This week, ${l.scope?.model?.display_name ?? 'one model'}` : /five|session/.test(`${l.kind}`) ? 'This 5-hour window' : oneLine(`${l.kind ?? ''}`.replace(/_/g, ' '), 40));
   return limits.filter((l) => l && Number.isFinite(l.percent)).map((l) => ({ label: label(l), percent: Math.max(0, Math.min(100, Math.round(l.percent))), resets: typeof l.resets_at === 'string' ? l.resets_at : null }));
 }
 

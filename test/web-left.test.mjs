@@ -18,9 +18,9 @@ import { workHtml } from '../web/work.js';
 test('/status has the Claude app’s sections, with the session id to copy', () => {
   const d = { version: '2.1.337', model: 'Sonnet 5.5', effort: 'medium', mode: 'auto', session_id: 'abc', cwd: '/p', hosted: true, account: { signedIn: true, email: 'a@example.com', how: 'max', org: 'Org' } };
   const sections = statusSections(d, { servers: [{ name: 'one', state: 'connected' }, { name: 'two', state: 'pending' }] }, 'studio');
-  assert.deepEqual(sections.map((s) => s.title), ['Session', 'Environment', 'Account']);
+  assert.deepEqual(sections.map((s) => s.title), ['Conversation', 'Environment', 'Account']);
   const text = statusText(sections);
-  for (const want of ['Model: Sonnet 5.5 · Medium', 'Session ID: abc', 'MCP servers: 1 connected (one) · 1 connecting (two)', 'Organization: Org']) assert.ok(text.includes(want), want);
+  for (const want of ['Model: Sonnet 5.5 · Medium', 'Conversation ID: abc', 'MCP servers: 1 connected (one) · 1 connecting (two)', 'Organization: Org']) assert.ok(text.includes(want), want);
   assert.equal(serversLine([]), 'None');
 });
 

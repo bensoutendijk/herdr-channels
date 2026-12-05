@@ -18,9 +18,9 @@ const line = (type, content, id) => JSON.stringify({ type, uuid: id, timestamp: 
 test('the New task dialog’s picks become start’s own options, and nothing else is taken', () => {
   assert.deepEqual(ACTIONS['task-start']({ channel: 'storefront', brief: 'Fix it', repo: 'toy', model: 'opus', mode: 'plan', effort: 'high', machine: 'laptop' }).args,
     ['start', 'storefront', '--machine', 'laptop', '--repo', 'toy', '--model', 'opus', '--permission-mode', 'plan', '--effort', 'high', '--json', '-']);
-  assert.throws(() => ACTIONS['task-start']({ channel: 'storefront', brief: 'x', repo: '..' }), /isn't a folder/);
-  assert.throws(() => ACTIONS['task-start']({ channel: 'storefront', brief: 'x', model: '--all' }), /isn't a model/);
-  assert.throws(() => ACTIONS['task-start']({ channel: 'storefront', brief: 'x', effort: 'lots' }), /isn't an effort/);
+  assert.throws(() => ACTIONS['task-start']({ channel: 'storefront', brief: 'x', repo: '..' }), /isn’t a folder/);
+  assert.throws(() => ACTIONS['task-start']({ channel: 'storefront', brief: 'x', model: '--all' }), /isn’t a model/);
+  assert.throws(() => ACTIONS['task-start']({ channel: 'storefront', brief: 'x', effort: 'lots' }), /isn’t an effort/);
 });
 
 test('only what was picked is sent, and a pick that is no longer offered goes back to the default', () => {

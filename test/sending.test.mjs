@@ -134,7 +134,7 @@ test('the page is given a queued message’s own words, and an old host is said 
   assert.deepEqual(queuedView(h, parts), [{ uuid: 'q1', at: 'now', later: true, text: 'add a test', files: [] }]);
   const host = { takeBack: async () => ({ text: '#shop panel — add a test' }), sendNow: async () => {} };
   const deps = { host, hosted: new Map([[ID, {}]]), parts };
-  assert.match((await queueAction('queue-take', { session: ID, uuid: 'q1' }, { ...deps, protocol: 2 })).body.error, /old version/);
+  assert.match((await queueAction('queue-take', { session: ID, uuid: 'q1' }, { ...deps, protocol: 2 })).body.error, /finishing an update/);
   assert.deepEqual((await queueAction('queue-take', { session: ID, uuid: 'q1' }, { ...deps, protocol: 3 })).body, { ok: true, text: 'add a test', files: [] });
   assert.equal((await queueAction('queue-now', { session: 'x', uuid: 'q1' }, { ...deps, protocol: 3 })).code, 400);
 });
@@ -173,5 +173,5 @@ test('"@" lists files, folders and agents, and writes the pick into the box', as
   assert.equal(mentionAt('mail me@example.com', 19), null);
   assert.deepEqual(mentionPut('see @ca now', 7, 4, { kind: 'file', insert: '@src/cart.js' }), { value: 'see @src/cart.js now', caret: 17 });
   assert.deepEqual(mentionPut('@s', 2, 0, { kind: 'dir', insert: '@src/' }), { value: '@src/', caret: 5 });
-  assert.match(mentionHtml({ box: 'say', q: 'zz', i: 0, items: [] }), /No file, folder or agent/);
+  assert.match(mentionHtml({ box: 'say', q: 'zz', i: 0, items: [] }), /Nothing matches/);
 });

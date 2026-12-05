@@ -1,6 +1,7 @@
 // The files of a session, in a dialog over the page: its folder as a tree, a box that finds a file by name, and the
 // file picked, with line numbers and colours. The server answers only for what is inside that folder.
 import { ic } from './icons.js';
+import { withKeys } from './keys.js';
 import { highlight, langOfFile } from './highlight.js';
 import { esc } from './text.js';
 import { isRich, richHtml } from './preview.js';
@@ -17,7 +18,7 @@ export function listHtml(o) {
   if (o.q.trim()) {
     if (!o.found) return '<div class="fv-note">Looking…</div>';
     if (o.found.error) return `<div class="fv-note">${esc(o.found.error)}</div>`;
-    if (!o.found.files.length) return `<div class="fv-note">No file called “${esc(o.q.trim())}”.</div>`;
+    if (!o.found.files.length) return `<div class="fv-note">No file matches “${esc(o.q.trim())}”.</div>`;
     return `${o.found.files.map((p) => row('fv-file', p, p, { on: o.file?.path === p })).join('')}${o.found.cut ? '<div class="fv-note">More match: type more of the name.</div>' : ''}`;
   }
   const tree = (dir, depth) => {
@@ -29,7 +30,7 @@ export function listHtml(o) {
       const path = dir ? `${dir}/${e.name}` : e.name;
       if (!e.dir) return row('fv-file', path, e.name, { depth, icon: '<span class="fv-ico"></span>', on: o.file?.path === path });
       const open = o.openDirs.has(path);
-      return `${row('fv-dir', path, e.name, { depth, icon: `<span class="fv-ico">${ic(open ? 'down' : 'right', 12)}</span>` })}${open ? tree(path, depth + 1) : ''}`;
+      return `${row('fv-dir', path, e.name, { depth, icon: `<span class="fv-ico">${ic(open ? 'down' : 'right', 14)}</span>` })}${open ? tree(path, depth + 1) : ''}`;
     }).join('')}${l.cut ? '<div class="fv-note">Only the first 2,000 are listed. Use the box above.</div>' : ''}`;
   };
   return tree('', 0);
@@ -58,7 +59,7 @@ export function fileHtml(o) {
   return `${head}${f.cut ? '<div class="fv-note">Only the first 1 MB is shown.</div>' : ''}${past ? `<div class="fv-note">It has ${lines} lines, so there is no line ${o.line} to show.</div>` : ''}<div class="fv-scroll"><div class="fv-code">${o.line && !past ? `<span class="fv-at" style="top:${8 + (o.line - 1) * LINE}px"></span>` : ''}<pre class="fv-nums" aria-hidden="true">${nums}</pre><pre class="fv-text">${highlight(f.text.replace(/\n$/, ''), langOfFile(f.path))}</pre></div></div>`;
 }
 
-export const dialogHtml = () => `<div class="scrim" data-act="close-overlay"><div class="dlg fv" role="dialog" aria-modal="true" aria-label="Files"><div class="dlg-hd"><span>Files</span><small class="fv-root" id="fv-root"></small><span class="sp"></span><button type="button" class="ib" data-act="close-overlay" data-force aria-label="Close">${ic('x', 16)}</button></div><div class="fv-bd"><div class="fv-side"><input id="fv-q" class="in" placeholder="Find a file" aria-label="Find a file" autocomplete="off" spellcheck="false"><div class="fv-list" id="fv-list"></div></div><div class="fv-main" id="fv-main"></div></div></div></div>`;
+export const dialogHtml = () => `<div class="scrim" data-act="close-overlay"><div class="dlg fv" role="dialog" aria-modal="true" aria-label="Files"><div class="dlg-hd"><span>Files</span><small class="fv-root" id="fv-root"></small><span class="sp"></span><button type="button" class="ib" data-act="close-overlay" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div><div class="fv-bd"><div class="fv-side"><input id="fv-q" class="in" placeholder="Find a file" aria-label="Find a file" autocomplete="off" spellcheck="false"><div class="fv-list" id="fv-list"></div></div><div class="fv-main" id="fv-main"></div></div></div></div>`;
 
 export function createFiles({ S, render, copy, instead = () => false }) {
   const ask = async (o, what, params) => {
@@ -67,7 +68,7 @@ export function createFiles({ S, render, copy, instead = () => false }) {
       const d = await fetch(`/api/files/${what}?${q}`).then((r) => r.json());
       if (d.root) o.root = d.root;
       return d;
-    } catch { return { error: 'Channels isn’t answering, so that couldn’t be read.' }; }
+    } catch { return { error: 'Channels didn’t answer, so that couldn’t be read. Try again.' }; }
   };
   const shown = (o) => S.overlay === o;
   const fill = (id, html) => {
