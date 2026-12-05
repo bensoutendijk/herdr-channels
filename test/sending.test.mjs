@@ -8,9 +8,10 @@ import { join } from 'node:path';
 import { createHost } from '../bin/host/host.mjs';
 import { mentionList } from '../bin/web-mention.mjs';
 import { queueAction, queuedView } from '../bin/web-queue.mjs';
-import { attachments, relayOf, UPLOAD } from '../bin/web.mjs';
+import { parseArgs } from '../bin/channels.mjs';
+import { ACTIONS, attachments, relayOf, UPLOAD } from '../bin/web.mjs';
 import { mentionAt, mentionHtml, mentionPut } from '../web/mention.js';
-import { queueHint, queueHtml, suggestionOf, unreadOf } from '../web/queue.js';
+import { newUuid, queueHint, queueHtml, stripOf, suggestionOf, waits } from '../web/queue.js';
 
 const ID = '7d1f3c2a-5b6e-4f80-9a1b-2c3d4e5f6a7b';
 const until = async (f, ms = 3000) => {
@@ -141,18 +142,66 @@ test('the page is given a queued message’s own words, and an old host is said 
 
 test('the queue and the unread messages as the page draws them', () => {
   const info = { working: true, queued: [{ uuid: 'q1', later: true, text: '<b>later</b>', files: [] }, { uuid: 'u2', later: false, text: 'now', at: new Date().toISOString() }] };
-  const html = queueHtml({ sid: ID, box: 'say', info });
-  assert.match(html, /1 message queued/);
+  const rows = stripOf({ info });
+  assert.deepEqual(rows.map((r) => [r.uuid, r.later]), [['q1', true], ['u2', false]], 'the unread one is in the strip too, not up in the conversation');
+  const html = queueHtml({ sid: ID, box: 'say', rows, working: true });
+  assert.match(html, /2 messages waiting/);
+  assert.match(html, /Not read yet/);
   assert.match(html, /&lt;b&gt;later/);
   assert.match(html, /data-act="q-remove"/);
-  const shown = { text: 'now ' };
-  assert.equal(unreadOf(info, [shown]).of.get(shown).uuid, 'u2');
-  assert.deepEqual(unreadOf(info, []).more.map((q) => q.uuid), ['u2']);
-  assert.deepEqual(unreadOf(info, [], [{ t: 'me', text: 'now', at: new Date().toISOString() }]).more, []);
+  assert.match(queueHtml({ sid: ID, box: 'say', rows: rows.slice(0, 1), working: true }), /1 message queued<span>Goes when this turn ends/);
+  assert.doesNotMatch(queueHtml({ sid: ID, box: 'say', rows, working: true, can: false }), /data-act/, 'nothing to click where no host here can take it back');
+  assert.deepEqual(stripOf({ info, items: [{ t: 'me', text: 'now', at: new Date().toISOString() }] }).map((r) => r.uuid), ['q1'], 'read: in the conversation now');
+  assert.deepEqual(stripOf({ info, hidden: new Set(['q1']) }).map((r) => r.uuid), ['u2'], 'one being taken back is gone at once');
   assert.match(queueHint(info, { working: true, mod: '⌘' }), /sends the queued message now/);
   assert.equal(queueHint({}, { working: true, mod: '⌘' }), null, 'no host that can hold one');
   assert.equal(suggestionOf({ suggestion: 'go on', working: true }), null);
   assert.equal(suggestionOf({ suggestion: 'go on' }), 'go on');
+});
+
+test('a message sent into a turn, or kept for its end, is in the strip the moment it is sent, and once', () => {
+  const steer = { uuid: 'p1', text: 'Also the docs.', steer: true, sending: true, files: [] };
+  const later = { uuid: 'p2', text: 'Then push.', later: true, sending: false, files: [] };
+  const idle = { uuid: 'p3', text: 'Hi.', files: [] };
+  const none = { working: true, queued: [] };
+  // Before the host lists them: the page's own rows, saying how far they have got.
+  const rows = stripOf({ info: none, pending: [steer, later, idle] });
+  assert.deepEqual(rows.map((r) => [r.uuid, r.state, r.later]), [['p1', 'sending', false], ['p2', null, true]], 'one sent to a session at rest is in the conversation instead');
+  assert.match(queueHtml({ sid: ID, box: 'say', rows, working: true }), /Sending…/);
+  // The host's entries take their place: by the page's uuid, or by the words when the host gave it another.
+  const listed = { working: true, queued: [{ uuid: 'p1', text: 'Also the docs.', later: false, at: new Date().toISOString() }, { uuid: 'h9', text: 'Then push.', later: true }] };
+  const after = stripOf({ info: listed, pending: [{ ...steer, sending: false }, later] });
+  assert.deepEqual(after.map((r) => [r.uuid, Boolean(r.mine)]), [['p1', true], ['h9', true]]);
+  assert.deepEqual(stripOf({ info: listed, pending: [later], nowing: new Set(['h9']) }).find((r) => r.uuid === 'h9').state, 'now');
+  // Sent to a session that looked at rest, but the host says it waits behind a turn after all: in the strip, once.
+  const busy = { working: true, queued: [{ uuid: 'p3', text: 'Hi.', later: false, at: new Date().toISOString() }] };
+  assert.deepEqual(stripOf({ info: busy, pending: [idle] }).map((r) => [r.uuid, r.mine === idle]), [['p3', true]]);
+  assert.deepEqual(stripOf({ info: { working: true, queued: [] }, pending: [idle] }), [], 'not listed: it stays in the conversation');
+  // A host that can't hold one (a terminal task): the page's own still shows, with nothing to click.
+  assert.deepEqual(stripOf({ info: null, pending: [steer] }).map((r) => r.uuid), ['p1']);
+});
+
+test('the page’s own id for a message goes with it to a task, and nothing else does', () => {
+  const U = '0b5e6c7d-1a2b-4c3d-8e4f-5a6b7c8d9e0f';
+  assert.deepEqual(ACTIONS['task-send']({ ref: `studio/${ID}`, text: 'Go.', uuid: U }).args, ['send', `studio/${ID}`, '--by', 'user', '--uuid', U, '-']);
+  assert.deepEqual(ACTIONS['task-send']({ ref: `studio/${ID}`, text: 'Go.', uuid: '--json' }).args, ['send', `studio/${ID}`, '--by', 'user', '-']);
+  assert.equal(parseArgs(['send', 'x', '--uuid', U, '-']).opts.uuid, U);
+});
+
+test('a sent message waits for its conversation by what came after it, not by another computer’s clock', () => {
+  const at = Date.parse('2026-12-04T10:00:00Z');
+  const p = { text: 'Go on.', at, after: 'a1' };
+  const ahead = new Date(at + 3000).toISOString(); // the far computer's clock runs ahead
+  const th = { working: false, items: [{ id: 'm0', t: 'me', text: 'Start.', at: ahead }, { id: 'a1', t: 'ai', text: 'Done.', at: ahead }] };
+  assert.equal(waits(p, th, 60_000, at + 100), true, 'the reply it came after is no answer to it');
+  assert.equal(waits({ ...p, after: undefined }, th, 60_000, at + 100), false, 'by the clock alone it looked answered');
+  assert.equal(waits(p, { ...th, items: [...th.items, { id: 'm2', t: 'me', text: 'Go on.', at: ahead }] }, 60_000, at + 100), false, 'the conversation has it');
+  assert.equal(waits(p, { ...th, items: [...th.items, { id: 'a2', t: 'ai', text: 'Ok.', at: ahead }] }, 60_000, at + 100), false, 'a turn after it ended');
+  assert.equal(waits({ ...p, after: null }, { working: true, items: [] }, 60_000, at + 100), true);
+  assert.equal(waits(p, th, 60_000, at + 61_000), false, 'not forever');
+  const u = newUuid();
+  assert.match(u, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(newUuid(), u);
 });
 
 test('"@" lists files, folders and agents, and writes the pick into the box', async (t) => {

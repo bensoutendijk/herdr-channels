@@ -526,6 +526,9 @@ test('the chat’s own message goes to a hosted task as the chat’s, and a task
   assert.deepEqual(now.calls.at(-1), ['send', SID, { text: 'x', from: 'chat' }]);
   await sendTask({ dir, deps, channel: channel(), task, text: 'x', client: now });
   assert.deepEqual(now.calls.at(-1), ['send', SID, { text: 'x', from: 'person' }]);
+  // The page's own id for its message goes with it, so the host's queue entry is known as the page's.
+  await sendTask({ dir, deps, channel: channel(), task, text: 'x', uuid: 'p-1', client: now });
+  assert.deepEqual(now.calls.at(-1), ['send', SID, { text: 'x', from: 'person', uuid: 'p-1' }]);
   // A host from before the chat's kind: never as the person's, so it waits for the task to be idle.
   const old = fakeHost();
   await sendTask({ dir, deps, channel: channel(), task, text: 'x', from: 'chat', client: old });

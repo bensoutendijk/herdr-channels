@@ -250,14 +250,14 @@ export async function renameTask({ dir, deps, channel, task, client = hostClient
 // for what the channel's chat wrote itself, which is never handed over as theirs (bin/relay.mjs).
 // `later`: it waits for the turn under way to end instead (a host from before queueing would send it at once, so it
 // is refused there).
-export async function sendTask({ dir, deps, channel, task, text, from = 'person', later = false, client = hostClient(dir) }) {
+export async function sendTask({ dir, deps, channel, task, text, from = 'person', later = false, uuid = null, client = hostClient(dir) }) {
   await registerTask(client, { dir, deps, channel, task });
   const protocol = later || from === 'chat' ? (await client.status()).protocol : null;
   if (later && !(protocol >= 3)) throw new Error(OLD_HOST);
   // A host still on the code from before the chat's own kind knows two: the chat's message goes as channels' own
   // there (given once the task is idle), never as the person's.
   const as = from === 'chat' && !(protocol >= 4) ? 'other' : from;
-  return client.send(task.session_id, { text, from: as, ...(later ? { later } : {}) });
+  return client.send(task.session_id, { text, from: as, ...(uuid ? { uuid } : {}), ...(later ? { later } : {}) });
 }
 
 // What a session the host runs asks, in the shape of a prompt hook's record (bin/prompts.mjs), or null.

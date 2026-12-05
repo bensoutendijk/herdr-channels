@@ -52,6 +52,30 @@ test('words are paced onto the page, and a burst is caught up', () => {
   assert.equal(pacer.text('s'), '');
 });
 
+test('a long reply that is slow to draw leaves the page free between draws, and none is made while the person types', () => {
+  let clock = 0;
+  let typing = false;
+  const frames = [];
+  const drawn = [];
+  const pacer = createPacer({ draw: (k) => { drawn.push(clock); clock += 30; }, frame: (f) => frames.push(f), still: () => false, now: () => clock, held: () => typing });
+  pacer.set('s', 'a'.repeat(200));
+  pacer.set('s', 'a'.repeat(400));
+  const tick = () => { clock += 8; frames.shift()(); }; // a frame every 8 ms
+  for (let i = 0; i < 40 && frames.length; i++) tick();
+  // Each draw took 30 ms: the next waits until twice that has passed after it.
+  assert.ok(drawn.length >= 3);
+  for (let i = 1; i < drawn.length; i++) assert.ok(drawn[i] - drawn[i - 1] >= 90, `draws ${drawn[i - 1]} and ${drawn[i]} too close`);
+  typing = true;
+  const had = drawn.length;
+  for (let i = 0; i < 40 && frames.length; i++) tick();
+  assert.equal(drawn.length, had, 'held while a key is pressed');
+  typing = false;
+  while (frames.length) tick();
+  assert.equal(pacer.text('s').length, 400, 'and it catches up after');
+  assert.match(turnLine({ sid: 's', spin: '', clock: '', at: { phase: 'sending' } }), /Sending…/);
+  assert.match(turnLine({ sid: 's', spin: '', clock: '', at: { phase: 'starting' } }), /Starting…/);
+});
+
 test('the line under a turn says what it is doing, and opens onto the thinking', () => {
   assert.match(turnLine({ sid: 's', spin: '', clock: '' }), /Working/);
   assert.match(turnLine({ sid: 's', spin: '', clock: '', at: { phase: 'writing', tokens: 1234 } }), /Writing.*1\.2K tokens/);

@@ -1398,10 +1398,10 @@ async function readRemote({ dir, deps, r, limit }) {
 }
 
 // A message to a task on another computer: its channels delivers it, as it would here, and this end keeps who asked.
-async function sendRemote({ dir, deps, r, text, wake, by, answer = false, asTyped }) {
+async function sendRemote({ dir, deps, r, text, wake, by, answer = false, asTyped, uuid = null }) {
   const hit = remote.farFiled(dir, r.machine, r.id);
   const ref = `${r.machine}/${hit?.task.session_id ?? r.id}`;
-  const out = await remote.onTask({ dir, deps, r, op: 'send', args: { text, by, answer, asTyped }, what: 'send to a session', timeout: remote.REMOTE.sendMs });
+  const out = await remote.onTask({ dir, deps, r, op: 'send', args: { text, by, answer, asTyped, ...(uuid ? { uuid } : {}) }, what: 'send to a session', timeout: remote.REMOTE.sendMs });
   const as = `${out?.delivered_as ?? ''}`;
   if (!as) throw new BackendError(`${r.machine} didn't say how ${ref} took the message.`);
   const reg = wake && hit ? registration(wake, 'you sent it a message with --wake-on') : null;
@@ -1718,14 +1718,18 @@ export const promptFor = (dir, sessionId) => hosted.hostedPrompt(dir, sessionId)
 // Whose words it is goes with it (bin/relay.mjs): the chat's own (`by: 'chat'`, never the user's words or consent),
 // the user's from the panel (`by: 'user'`), or (`answer`) the user's own answer to what the task asked, which the chat
 // passes on as theirs. Only the last two answer a question the task shows.
-export async function send({ dir, deps, ref, text, wake = null, by = 'chat', answer = false, asTyped = false, later = false, direct = false, native = Boolean(process.env.CLAUDE_CODE_MESSAGING_SOCKET) }) {
+// `uuid` is the message's own id, given by whoever sent it (the web page), so that it can be known again in the session
+// host's queue (taken back, sent now) before anything has been read back, and sent twice only once. Only a session
+// host's message has one.
+const MESSAGE_ID = /^[\w-]{1,128}$/;
+export async function send({ dir, deps, ref, text, wake = null, by = 'chat', answer = false, asTyped = false, later = false, direct = false, uuid = null, native = Boolean(process.env.CLAUDE_CODE_MESSAGING_SOCKET) }) {
   if (!text.trim()) fail('A message needs some text.');
   const kind = kindOf({ by, answer });
   // The user's words go without a speaker label; what the chat says itself is left as it wrote it.
   if (!asTyped && kind !== 'chat') text = plainWords(text);
   const target = parseSessionRef(ref, await othersFor(deps, dir, ref));
   if (later && (target.remote || target.machine === CLOUD_MACHINE)) fail('--later is for a task the session host runs here.');
-  if (target.remote) return sendRemote({ dir, deps, r: target, text, wake, by, answer, asTyped });
+  if (target.remote) return sendRemote({ dir, deps, r: target, text, wake, by, answer, asTyped, uuid });
   if (target.machine === CLOUD_MACHINE) return sendCloud({ dir, deps, id: target.id, text, wake, by, answer });
   const other = otherHarness(dir, ref);
   if (other) return sendOther({ dir, deps, other, text, wake, by, answer });
@@ -1782,7 +1786,7 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', ans
     const mine = (t) => t.machine === LOCAL && t.session_id === filed.task.session_id;
     const before = filed.task.asked ?? null;
     if (asked) updateStore(dir, (store) => { for (const c of store.channels) for (const t of c.tasks) if (mine(t)) t.asked = asked; });
-    try { await hosted.sendTask({ dir, deps, channel: channelRow, task: filed.task, text: asTyped ? text.trim() : line, from: fromOf(kind), later }); } catch (err) {
+    try { await hosted.sendTask({ dir, deps, channel: channelRow, task: filed.task, text: asTyped ? text.trim() : line, from: fromOf(kind), later, uuid }); } catch (err) {
       // Nothing went: the ask is taken back, or the task's next turn would be read as this caller's.
       if (asked) updateStore(dir, (store) => { for (const c of store.channels) for (const t of c.tasks) if (mine(t) && t.asked?.at === asked.at) { if (before) t.asked = before; else delete t.asked; } });
       fail(`${ref0} didn't get the message: ${err.message}. Nothing was sent.`);
@@ -2872,7 +2876,7 @@ function listenLine(e, judged = () => null) {
 }
 
 const REPEATED = new Set(['--env', '--claude-arg']);
-const VALUED = new Set(['--machine', '--from', '--label', '--port', '--listen', '--command', '--store', '--prompts', '--origin', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run', '--effort']);
+const VALUED = new Set(['--machine', '--from', '--label', '--port', '--listen', '--command', '--store', '--prompts', '--origin', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run', '--effort', '--uuid']);
 export function parseArgs(args) {
   const opts = {};
   const pos = [];
@@ -3307,7 +3311,8 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       const text = pos.length === 2 && pos[1] === '-' ? readStdin() : pos.slice(1).join(' ');
       const wake = opts.wakeOn == null ? null : wakeOn(opts.wakeOn);
       if (opts.by != null && opts.by !== 'chat' && opts.by !== 'user') fail('--by is chat (the default: the chat wrote it, it arrives marked as the chat\'s, and the chat hears how the turn ends) or user (the user sent it from the panel).');
-      const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped), later: Boolean(opts.later), direct: Boolean(opts.direct) });
+      if (opts.uuid != null && !MESSAGE_ID.test(opts.uuid)) fail('--uuid is the message\'s own id: letters, digits and dashes.');
+      const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped), later: Boolean(opts.later), direct: Boolean(opts.direct), uuid: opts.uuid ?? null });
       if (opts.json) console.log(JSON.stringify(r));
       else console.log(r.delivered_as === 'copy_started' ? r.note : `${r.delivered_as === 'queued' ? 'Queued for' : 'Sent to'} ${r.machine}/${r.id}. ${r.note}`);
       return 0;

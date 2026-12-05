@@ -511,7 +511,7 @@ li.check.done>.cbx{background:var(--acc);border-color:var(--acc);color:#fff}
 .queue-hd span{font-weight:400;color:var(--mut)}
 .queue-row{display:flex;align-items:center;gap:4px}
 .queue-row .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mut)}
-.msg .cap .lk{font:inherit}
+.queue-row .s{flex:none;font-size:12px;color:var(--mut);margin:0 6px}
 .live .bgrun{margin-left:10px;white-space:nowrap}
 .mention .mi{flex:none}
 /* While it works: the reply being written, the turn's line, thinking, and the strip's jobs. */

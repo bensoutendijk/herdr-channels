@@ -899,13 +899,15 @@ const MODE = /^[A-Za-z]{1,32}$/;
 const EFFORT = /^(low|medium|high|xhigh|max)$/;
 // Commands about a session already under way: not offered as a new task's brief.
 const ABOUT_A_RUNNING_SESSION = new Set(['compact', 'context', 'model', 'effort', 'fast', 'config', 'autocompact', 'advisor', 'output-style', 'list-agents', 'reload-plugins', 'reload-skills', 'usage', 'recap']);
+// The id the page gave a message it sends, so it knows the message again in the host's queue before it is read back.
+const pageUuid = (u) => typeof u === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(u);
 // Words that stand alone on the command line can't open with a dash: they would be read as an option.
 const plain = (s) => `${s}`.replace(/^-+/, '');
 
 // What the page may ask for, as the `channels` words it becomes. Each takes the request's JSON and answers
 // { args, input? }, or throws with words for the person.
 export const ACTIONS = {
-  'task-send': ({ ref, text, later }) => ({ args: ['send', need(ref, REF, 'a task'), '--by', 'user', ...(later === true ? ['--later'] : []), '-'], input: words(text) }),
+  'task-send': ({ ref, text, later, uuid }) => ({ args: ['send', need(ref, REF, 'a task'), '--by', 'user', ...(later === true ? ['--later'] : []), ...(pageUuid(uuid) ? ['--uuid', uuid] : []), '-'], input: words(text) }),
   'task-approve': ({ ref, decision, note }) => ({ args: ['approve', need(ref, REF, 'a task'), decision === 'allow' ? 'allow' : 'deny', ...(note ? ['--note', `${note}`.slice(0, 2000)] : [])] }),
   'task-dismiss': ({ ref }) => ({ args: ['dismiss', need(ref, REF, 'a task'), '--by', 'user'] }),
   'task-seen': ({ ref }) => ({ args: ['seen', need(ref, REF, 'a task')] }),
@@ -1709,7 +1711,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (data.later === true && !(hostProtocol >= QUEUE_PROTOCOL)) return done({ error: OLD_HOST }, 422);
     const note = moved ? { note: 'This chat runs without a terminal now.' } : {};
     const give = async (what) => {
-      await host.send(session, { uuid: randomUUID(), text: what, from: 'person', ...(data.later === true && !command ? { later: true } : {}) });
+      // The page's own id for its message, when it gave one: what the shell hands over later is another message.
+      await host.send(session, { uuid: !command && pageUuid(data.uuid) ? data.uuid : randomUUID(), text: what, from: 'person', ...(data.later === true && !command ? { later: true } : {}) });
       hostChanged(session);
       lookList();
     };

@@ -40,10 +40,17 @@ export function tidyPartial(text) {
 export const advance = (shown, length) => Math.min(length, shown + Math.max(2, Math.ceil((length - shown) * 0.08)));
 
 // `draw(key)` is called as more of `key`'s words come to be shown; `text(key)` is how much that is.
-export function createPacer({ draw, frame = (f) => requestAnimationFrame(f), still = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false }) {
+// A draw that takes long (a reply of thousands of lines is laid out again) leaves the page free for twice as long
+// after it, and none is made while the person types (`held`): their keys get the frames, and the words catch up after.
+export function createPacer({ draw, frame = (f) => requestAnimationFrame(f), still = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, now = () => performance.now(), held = () => false }) {
   const all = new Map(); // key → { text, shown }
   let going = false;
+  let rest = 0; // no draw before this
   const step = () => {
+    const waiting = [...all.values()].some((at) => at.shown < at.text.length);
+    if (!waiting) { going = false; return; }
+    const t = now();
+    if (t < rest || held()) { frame(step); return; }
     let more = false;
     for (const [key, at] of all) {
       if (at.shown >= at.text.length) continue;
@@ -51,6 +58,8 @@ export function createPacer({ draw, frame = (f) => requestAnimationFrame(f), sti
       draw(key);
       more ||= at.shown < at.text.length;
     }
+    const took = now() - t;
+    rest = took > 6 ? t + took * 3 : 0;
     if (more) frame(step); else going = false;
   };
   return {
@@ -68,7 +77,9 @@ export function createPacer({ draw, frame = (f) => requestAnimationFrame(f), sti
 }
 
 export const tokenWords = (n) => (!n ? '' : n === 1 ? '1 token' : n < 1000 ? `${n} tokens` : `${(n / 1000).toFixed(1)}K tokens`);
-export const phaseWords = (phase) => ({ thinking: 'Thinking', writing: 'Writing', compacting: 'Compacting the conversation' })[phase] ?? 'Working';
+// `sending` and `starting` are the page's own, for a message sent to a session at rest: on its way to the server,
+// then taken, until the session says its turn is under way.
+export const phaseWords = (phase) => ({ thinking: 'Thinking', writing: 'Writing', compacting: 'Compacting the conversation', sending: 'Sending…', starting: 'Starting…' })[phase] ?? 'Working';
 
 // The line under a turn with no call to name: what it is doing, for how long, how much it has written; and, while it
 // thinks, the thinking so far, folded.

@@ -24,7 +24,7 @@ import { markedName, openMarkup } from './markup.js';
 import { createSide } from './side.js';
 import { createPreview, fileCard, outputsHtml, previewHtml, sentFor, sentHtml, sentUrl } from './preview.js';
 import { mentionAt, mentionHtml, mentionPut } from './mention.js';
-import { canQueue, laterOf, queueHint, queueHtml, suggestionOf, unreadCap, unreadOf } from './queue.js';
+import { canQueue, newUuid, queueHint, queueHtml, stripOf, suggestionOf, waits } from './queue.js';
 import { drawPush, loadPush, pushActs, pushOn, startPush } from './push.js';
 import { highlight } from './highlight.js';
 import { ic, st } from './icons.js';
@@ -49,7 +49,9 @@ const S = {
   artSeen: new Set(), // publishes already seen, so one that arrives while you watch can open by itself
   open: new Set(), // folded steps opened
   details: new Map(), // folded steps id → { sig, steps }: its steps in full (asked for when opened)
-  pending: new Map(), // channel id, or a task's ref → [{ text, at }] sent and not yet in the transcript
+  pending: new Map(), // channel id, or a task's ref → [{ uuid, text, at, after, later, steer, sending }] sent and not yet in the transcript
+  taking: new Set(), // uuids of queued messages being taken back: not drawn while the host is asked
+  nowing: new Set(), // uuids of queued messages asked to go now
   shells: new Map(), // id → a `!` command the server is running, or has just run: what it printed, as lines
   partials: new Map(), // session id → the words a chat the host runs is writing now
   doing: new Map(), // session id → what its turn is doing: { phase, tokens, thought }
@@ -257,7 +259,7 @@ function connect() {
   src.addEventListener('partial', (e) => {
     const d = JSON.parse(e.data);
     const had = S.partials.has(d.session);
-    if (d.text) S.partials.set(d.session, d.text); else S.partials.delete(d.session);
+    if (d.text) S.partials.set(d.session, d.text); else { S.partials.delete(d.session); drawnBlocks.delete(d.session); }
     pacer.set(d.session, d.text);
     // The words themselves are paced onto the page as they come; the whole page is drawn when a reply begins or ends.
     if (!d.text || !had || !document.querySelector(`[data-writing="${d.session}"]`)) render();
@@ -414,25 +416,28 @@ function settlePending() {
     const list = S.pending.get(c.id);
     const th = c.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
     if (!list?.length || !th) continue;
-    S.pending.set(c.id, list.filter((p) => waits(p, th, 120_000)));
+    S.pending.set(c.id, list.filter((p) => p.sending || waits(p, th, 120_000)));
   }
   for (const t of everyTask()) {
     const ref = refOf(t);
     const list = S.pending.get(ref);
     const th = t.session_id ? S.threads.get(t.session_id) : null;
     if (!list?.length || !th) continue;
-    S.pending.set(ref, list.filter((p) => waits(p, th, 60_000)));
+    S.pending.set(ref, list.filter((p) => p.sending || waits(p, th, 60_000)));
   }
 }
-// Whether a message sent from here still waits to show in its conversation. It stops waiting when the conversation
-// has it, when a turn that began after it has ended (it was taken some other way: a command, an answer in place),
-// or after a while.
-function waits(p, th, max) {
-  if (Date.now() - p.at > max) return false;
-  const later = th.items.filter((i) => Date.parse(i.at) >= p.at - 5000);
-  if (later.some((i) => (i.t === 'me' || i.t === 'relay' || i.t === 'shell') && i.text.trim().replace(/^!\s*/, '!') === p.text.trim().replace(/^!\s*/, '!'))) return false;
-  return th.working || !later.some((i) => i.t === 'ai' || i.t === 'steps' || i.t === 'stopped' || i.t === 'out');
+// What a message box has sent that the session hasn't shown yet, not counting what waits for the turn's end: the
+// session is as good as busy with it.
+const sentInto = (key) => (S.pending.get(key) ?? []).some((p) => !p.later);
+// The strip above a box: what waits for its session (web/queue.js).
+function boxStrip(box) {
+  const { sid, info } = boxSession(box);
+  const key = box === 'say' ? current()?.id : S.route.task;
+  const th = sid ? S.threads.get(sid) : null;
+  const rows = stripOf({ info, pending: S.pending.get(key) ?? [], items: th?.items ?? [], hidden: S.taking, nowing: S.nowing });
+  return { sid, info, key, rows, working: boxBusy(box) };
 }
+const queueOf = (box) => { const s = boxStrip(box); return queueHtml({ sid: s.sid, box, rows: s.rows, working: s.working, can: canQueue(s.info) }); };
 
 // ---------- artifacts: the pages a chat or task publishes ----------
 // A page by its artifact's id, from the conversations open or the channel's list.
@@ -823,11 +828,27 @@ function errorActionsHtml(it, last, box, wait) {
 // A plan the session asks to start on, as the form above the message box: the plan whole, then yes or no.
 const planDock = (plan, who, yes, no) => `<div class="dock" role="group" aria-label="${who} asks to start on a plan"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('file', 16)}</span><span>${who} has a plan. Start on it?</span></div><div class="plan-bd dock-plan">${bubbles(plan, (s) => s).map((b) => b.html).join('')}</div><div class="btns"><button class="btn pri" data-go ${yes}>Start on the plan</button><button class="btn" ${no}>Keep planning</button><span class="help" style="flex:1;text-align:right">Or say what to change below.</span></div></div>`;
 
+// A reply's bubbles, and the tasks it named, made once for its words and what its links can say (`sig`): a long
+// conversation is drawn again on every event, and making its replies into HTML each time was most of that.
+const replies = new Map();
+function replyBubbles(text, links, seen, sig) {
+  const key = `${sig}\u0000${text}`;
+  let made = replies.get(key);
+  if (!made) {
+    seen.clear();
+    made = { parts: bubbles(text, links), seen: [...seen] };
+    if (replies.size >= 400) replies.clear();
+    replies.set(key, made);
+  }
+  return made;
+}
 // A conversation's items as HTML. `chat` is the channel whose chat this is (null for a task's own view).
 function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const known = chat ? tasksFor(chat) : [];
   const { link, seen } = linker({ tasks: known.map((t) => ({ ...t, ref: refOf(t), live: !t.dismissed && !t.superseded_by })), channels: allChannels().map((c) => c.name), taskHtml: taskLink, channelHtml: channelLink });
   const links = chat ? link : (s) => s;
+  // All a reply's links can say: a reply is made into HTML again only when its words or this change.
+  const linkSig = chat ? JSON.stringify([current()?.name, known.map((t) => [refOf(t), t.name, t.channel, Boolean(t.dismissed), Boolean(t.superseded_by), needs(t)]), allChannels().map((c) => c.name)]) : '';
   const out = [];
   let lastAt = 0;
   let lastSeen = [];
@@ -860,9 +881,9 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       // What you typed into the task is your message, plain. What the chat passed on says so.
       out.push(mineHtml(it, { sid: th.session, cls: `${it.via === 'panel' ? '' : ' relay'}${hl}`,attrs: `${mark} data-mid="${esc(it.id)}"`, cap: it.via === 'panel' ? '' : `<span class="cap">${ic('chat', 12)}You, passed on by ${it.channel ? `the #${esc(it.channel)} chat` : 'the chat'}</span>` }));
     } else if (it.t === 'ai') {
-      seen.clear();
-      for (const b of bubbles(it.text, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="ai"><div class="bub">${b.html}</div>${actbar(it.at, { sid: th.session, id: it.id, ai: true })}</div>`);
-      lastSeen = [...seen];
+      const made = replyBubbles(it.text, links, seen, linkSig);
+      lastSeen = made.seen;
+      for (const b of made.parts) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="ai"><div class="bub">${b.html}</div>${actbar(it.at, { sid: th.session, id: it.id, ai: true })}</div>`);
     } else if (it.t === 'steps') {
       const open = S.open.has(it.id);
       // A run of work that is all still under way is what the line below says, with its output.
@@ -924,17 +945,20 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     }
   });
   if (!th?.working) changed();
+  // What was sent to a session at rest shows here, as sent, until the conversation has it. What was sent into a turn,
+  // or kept for its end, is in the strip above the box, where the eye is (queueHtml).
   const info = th?.session ? S.data?.hosted?.[th.session] ?? null : null;
-  const box = chat ? 'say' : 'tsay';
-  const unread = unreadOf(info, pending, items);
-  const cap = (q) => (q && th?.working ? unreadCap({ sid: th.session, box, q }) : `<span class="cap">${th?.working ? 'Waiting its turn' : 'Sending'}</span>`);
-  for (const p of pending) out.push(mineHtml(p, { attrs: 'style="opacity:.6"', bar: false, cap: cap(unread.of.get(p)) }));
-  for (const q of unread.more) out.push(mineHtml({ text: q.text, files: q.files }, { attrs: 'style="opacity:.6"', bar: false, cap: cap(q) }));
+  const strip = new Set(stripOf({ info, pending, items, hidden: S.taking }).map((r) => r.mine));
+  for (const p of pending) if (!p.later && !p.steer && !strip.has(p)) out.push(mineHtml(p, { attrs: 'style="opacity:.6"', bar: false, cap: `<span class="cap">${p.sending ? 'Sending' : 'Sent'}</span>` }));
+  const going = pending.some((p) => !p.later);
   const last = items[items.length - 1];
   // A task that waits on you isn't working, though its turn hasn't ended: its question is what shows.
   const asks = chat ? chatPrompt(chat) : null;
   const waits = Boolean(asks || (task && th?.working && !task.dismissed && (taskAsk(task) || needs(task))));
-  const working = !asks && ((Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || pending.length > 0);
+  const working = !asks && ((Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || going);
+  // Until the session says its turn is under way, the line says how far the message has got.
+  const sent = pending.filter((p) => !p.later && !p.steer);
+  const starting = sent.length && !th?.working ? (sent.some((p) => p.sending) ? 'sending' : 'starting') : null;
   if (waits) out.push(`<div class="live waits">${st.n}<span>Needs your input</span></div>`);
   if (working) {
     const sid = chat ? chat.chat?.session_id : task?.session_id;
@@ -946,8 +970,8 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       out.push(`<div class="writing" data-writing="${esc(sid)}">${writingHtml(sid).join('')}</div>`);
     }
     // Its reply is done and only what it left running keeps it going: the strip says that, not "Working".
-    const behind = !whole && !pending.length && th?.replied && jobsOf(th, S.live.get(sid) ?? {}).running.length;
-    if (!behind) out.push(...liveHtml(th, sid));
+    const behind = !whole && !going && th?.replied && jobsOf(th, S.live.get(sid) ?? {}).running.length;
+    if (!behind) out.push(...liveHtml(th, sid, starting));
   } else if (chat && !asks && last?.t === 'ai') {
     // One question at a time: the task the chat just spoke of when it waits on you, else the one waiting longest.
     const waiting = liveTasks(chat.everything ? { tasks: everyTask() } : chat).filter(needs);
@@ -963,9 +987,22 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
 // The turn under way: each call it waits on, how long for, and what a command has printed so far; or just how long
 // it has been working.
 const clock = (at) => (at ? `<span class="e" data-since="${esc(at)}">${elapsed(at)}</span>` : '');
-const writingHtml = (sid) => bubbles(tidyPartial(pacer.text(sid)), S.links.get(sid) ?? ((x) => x)).map((b) => `<div class="msg${b.wide ? ' wide' : ''}"><div class="bub">${b.html}</div></div>`);
-// More of a reply shown: only its own bubbles are touched, and a chat read at its end stays there.
+// A reply being written is drawn again many times a second: only its blocks that changed (most often the last one)
+// are made again, the others are the ones drawn the time before.
+const drawnBlocks = new Map(); // session → { links, html: Map<block's words, its html> }
+function writingHtml(sid) {
+  const links = S.links.get(sid) ?? ((x) => x);
+  let had = drawnBlocks.get(sid);
+  if (had?.links !== links) drawnBlocks.set(sid, had = { links, html: new Map() });
+  const now = new Map();
+  const out = blocksOf(tidyPartial(pacer.text(sid))).map((b) => { const h = had.html.get(b) ?? blockHtml(b, links); now.set(b, h); return h; });
+  had.html = now;
+  return out.map((b) => `<div class="msg${b.wide ? ' wide' : ''}"><div class="bub">${b.html}</div></div>`);
+}
+// More of a reply shown: only its own bubbles are touched, and a chat read at its end stays there. Not while a key is
+// being pressed: the box gets the frames.
 const pacer = createPacer({
+  held: () => Date.now() - S.typedAt < 150,
   draw: (sid) => {
     for (const el of document.querySelectorAll(`[data-writing="${sid}"]`)) {
       const feed = el.closest('#col') ? $('#feed') : $('#tfeed');
@@ -992,10 +1029,10 @@ function progressed({ session, ...at }) {
     if (follow && !S.route.m) feed.scrollTop = feed.scrollHeight;
   }
 }
-function liveHtml(th, sid) {
-  const calls = th?.working ? (th.running ?? []).slice(-4) : [];
+function liveHtml(th, sid, starting = null) {
+  const calls = th?.working && !starting ? (th.running ?? []).slice(-4) : [];
   const open = S.open.has(`think:${sid}`);
-  if (!calls.length) return [turnLine({ sid: sid ?? '', spin: st.w, clock: clock(th?.turnAt), at: S.doing.get(sid), open, chevron: ic(open ? 'down' : 'right', 13) })];
+  if (!calls.length) return [turnLine({ sid: sid ?? '', spin: st.w, clock: starting ? '' : clock(th?.turnAt), at: starting ? { phase: starting } : S.doing.get(sid), open, chevron: ic(open ? 'down' : 'right', 13) })];
   return calls.map((c) => {
     // A command or helper the turn waits on can be left running beside it.
     const aside = ['Bash', 'Agent', 'Task'].includes(c.tool) && !c.background && canQueue(S.data?.hosted?.[th.session]) ? `<button type="button" class="lk bgrun" data-act="run-bg" data-sid="${esc(th.session)}" data-use="${esc(c.use)}" title="Leave it running, and let the turn go on">Run in background</button>` : '';
@@ -1016,7 +1053,7 @@ const questionsOf = (summary) => summary?.prompt?.questions ?? promptOptions(sum
 function boxWords(box, working) {
   const { info } = boxSession(box);
   const next = suggestionOf(info);
-  return queueHint(info, { working, mod: MAC ? '⌘' : 'Ctrl ' }) ?? (next && !working ? `${next}   (Tab to use)` : null);
+  return queueHint(info, { working, mod: MAC ? '⌘' : 'Ctrl ', queued: boxStrip(box).rows.some((r) => r.later) }) ?? (next && !working ? `${next}   (Tab to use)` : null);
 }
 
 // ---------- regions ----------
@@ -1319,14 +1356,14 @@ function render() {
   const c = current();
   shellCards($('#shells'), c ? `chat:${c.name}` : null, c?.chat?.session_id);
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
-  const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
-  put('above', `${S.trouble && !S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${warnHtml('say')}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}${queueHtml({ sid: c.chat?.session_id, box: 'say', info: S.data?.hosted?.[c.chat?.session_id] })}` : ''}`);
+  const working = Boolean(th?.working) || sentInto(c?.id);
+  put('above', `${S.trouble && !S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${warnHtml('say')}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}${queueOf('say')}` : ''}`);
   const box = $('#cmp');
   box.hidden = !c || Boolean(c.archived_at);
   if (c) {
     const held = chatPrompt(c);
     $('#say').placeholder = held && held.kind !== 'elicitation' ? (held.kind === 'question' ? 'Or answer in your own words' : 'Or say what to do instead') : boxWords('say', working) ?? (working ? 'Enter to send into this turn' : `Message ${c.everything ? 'Everything' : `#${c.name}`}`);
-    $('#stop').hidden = !th?.working;
+    $('#stop').hidden = !working;
     drawControls('say');
   }
   // A linked message is scrolled to once, when its conversation first holds it. Otherwise a chat read at its end
@@ -1367,7 +1404,7 @@ function render() {
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
     shellCards($('#tshells'), inTask && t ? `task:${refOf(t)}` : null, t?.session_id);
-    put('pan-dock', inTask && t ? `${S.trouble && S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
+    put('pan-dock', inTask && t ? `${S.trouble && S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${queueOf('tsay')}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     $('#add-talk').hidden = !canTalk();
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
@@ -1380,9 +1417,9 @@ function render() {
     S.panKey = S.route.task;
     $('#pan-cmp').hidden = !t || !readable(t);
     if (t) drawControls('tsay');
-    $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && taskBusy(t));
-    $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && taskBusy(t)));
-    if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : taskAsk(t)?.kind === 'permission' || taskAsk(t)?.plan ? 'Or say what to do instead' : needs(t) ? 'Or answer in your own words' : boxWords('tsay', taskBusy(t)) ?? 'Message this task';
+    $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && boxBusy('tsay'));
+    $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && boxBusy('tsay')));
+    if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : taskAsk(t)?.kind === 'permission' || taskAsk(t)?.plan ? 'Or say what to do instead' : needs(t) ? 'Or answer in your own words' : boxWords('tsay', boxBusy('tsay')) ?? 'Message this task';
   }
   for (const box of ['say', 'tsay', ...(S.nt ? ['nsay'] : [])]) {
     put(`${box}-top`, topHtml(box));
@@ -1511,6 +1548,16 @@ function tellDone(was, thread) {
 const askToTell = () => { try { if (globalThis.Notification?.permission === 'default') Notification.requestPermission()?.catch?.(() => {}); } catch { /* none here */ } };
 
 // ---------- doing ----------
+// A message as it is sent: shown at once, and settled when the conversation has it (settlePending). One sent while
+// the session is busy (`steer`), or kept for the turn's end (`later`), shows in the strip above the box; one sent to
+// a session at rest, in the conversation. Its uuid goes with it to the session host, so the host's queue entry is
+// known as this one, and can be taken back or sent now before the page has heard of it.
+function sending(key, sid, words, files, { later, busy }) {
+  const th = sid ? S.threads.get(sid) : null;
+  const mine = { uuid: newUuid(), text: words, at: Date.now(), after: th ? th.items.at(-1)?.id ?? null : undefined, files, later: Boolean(later), steer: !later && busy && !/^\s*!/.test(words), sending: true, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
+  S.pending.set(key, [...(S.pending.get(key) ?? []), mine]);
+  return mine;
+}
 async function say(text, files = [], { later = false } = {}) {
   const c = current();
   const words = text.trim();
@@ -1527,15 +1574,15 @@ async function say(text, files = [], { later = false } = {}) {
   // A tool server's request is answered by its own buttons: words typed meanwhile are a message like any other.
   // One held for the turn's end (⌘↵) is no answer to what is being asked.
   if (!later && answersAsk(held, words)) { if (!(await post('chat-answer', saidAnswer(held, words)))) back(); return; }
-  const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
-  // One left for the turn's end is shown in the queue above the box, not in the conversation.
-  if (!later) S.pending.set(c.id, [...(S.pending.get(c.id) ?? []), mine]);
+  const mine = sending(c.id, c.chat?.session_id, words, files, { later, busy: boxBusy('say') });
   if (S.route.m && current()?.id === c.id) go({ pane: S.route.pane, task: S.route.task, art: S.route.art }, { replace: true }); // back to following the chat
   render();
   const f = $('#feed');
   f.scrollTop = f.scrollHeight;
   S.note = null;
-  const r = await post('chat-send', { channel: c.name, text: words, files: files.map((f) => f.id), ...(later ? { later } : {}) });
+  const r = await (mine.sent = post('chat-send', { channel: c.name, text: words, files: files.map((f) => f.id), uuid: mine.uuid, ...(later ? { later } : {}) }));
+  mine.sending = false;
+  render();
   if (r?.note) { S.note = { channel: c.id, text: r.note }; render(); }
   // A command the server runs shows in a card of its own from here on.
   if (r?.shell) { S.pending.set(c.id, (S.pending.get(c.id) ?? []).filter((p) => p !== mine)); render(); }
@@ -1551,13 +1598,13 @@ async function tell(ref, text, files = [], { later = false } = {}) {
     if (!(await post('chat-answer', saidAnswer(asking, words)))) { const ta = $('#tsay'); if (S.route.task === ref && !ta.value) { ta.value = words; grow(ta); } }
     return;
   }
-  // It shows at once, as sent, and settles when the task's conversation has it.
-  const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
-  if (!later) S.pending.set(ref, [...(S.pending.get(ref) ?? []), mine]);
+  const mine = sending(ref, taskByRef(ref)?.session_id, words, files, { later, busy: S.route.task === ref && boxBusy('tsay') });
   render();
   const f = $('#tfeed');
   if (f) f.scrollTop = f.scrollHeight;
-  const r = await post('task-send', { ref, text: words, files: files.map((f) => f.id), ...(later ? { later } : {}) });
+  const r = await (mine.sent = post('task-send', { ref, text: words, files: files.map((f) => f.id), uuid: mine.uuid, ...(later ? { later } : {}) }));
+  mine.sending = false;
+  render();
   if (r?.shell) { S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p !== mine)); render(); }
   if (!r) {
     if (files.length) S.atts.set(`t:${ref}`, [...files.map((f) => ({ ...f, key: f.id, sub: 'Not sent yet' })), ...(S.atts.get(`t:${ref}`) ?? [])]);
@@ -1683,12 +1730,12 @@ function submit(box, { later = false } = {}) {
 // ⌘↵ in a message box: while it works, what is written waits for the turn's end; with nothing written, the first one
 // that waits goes now. Else it sends, as Enter does.
 function queueKey(box) {
-  const { sid, info } = boxSession(box);
+  const { info } = boxSession(box);
   const ta = $(`#${box}`);
   const empty = !ta.value.trim() && !(S.atts.get(keyOf(box)) ?? []).length;
   if (empty) {
-    const first = laterOf(info)[0];
-    if (first) post('queue-now', { session: sid, uuid: first.uuid });
+    const first = boxStrip(box).rows.find((r) => r.later && !r.state);
+    if (first) sendNow(box, first.uuid);
     return;
   }
   if (!boxBusy(box) || /^\s*!/.test(ta.value)) { submit(box); return; }
@@ -1697,23 +1744,68 @@ function queueKey(box) {
   submit(box, { later: true });
 }
 
-// A queued or unread message taken out of the session: into the box again, or gone.
+// The session host's uuid for a row of the strip: its own entry's, else the one this page gave the message, once the
+// send has gone (null when it didn't: the send put the words back itself). A message to a far task from an older
+// channels there has another uuid: its entry is known by its words.
+async function hostUuid(box, row) {
+  if (!row.mine) return row.uuid;
+  if (row.mine.sending && !(await row.mine.sent)) return null;
+  const listed = boxSession(box).info?.queued ?? [];
+  return (listed.find((q) => q.uuid === row.mine.uuid) ?? listed.find((q) => `${q.text}`.trim() === row.text.trim()))?.uuid ?? row.mine.uuid;
+}
+const attsOf = (files) => files.map((f) => ({ ...f, key: f.id, url: f.url ?? (f.kind === 'image' ? fileUrl(f) : null), sub: 'Not sent yet' }));
+
+// A queued or unread message taken out of the session: into the box again, or gone. At once: should the host say no
+// (the session read it meanwhile), it is put back as it was and the page says why.
 async function takeBack(el, keep) {
-  const { box, sid, uuid } = el.dataset;
-  const q = S.data?.hosted?.[sid]?.queued?.find((x) => x.uuid === uuid);
-  el.disabled = true;
-  const r = await post('queue-take', { session: sid, uuid });
-  if (!r) { el.disabled = false; return; }
-  const key = box === 'say' ? current()?.id : S.route.task;
-  const pending = S.pending.get(key) ?? [];
-  const at = pending.findIndex((p) => p.text.trim() === `${q?.text ?? r.text}`.trim());
-  if (at >= 0) S.pending.set(key, pending.filter((_, i) => i !== at));
+  const { box, sid } = el.dataset;
+  const { key, rows } = boxStrip(box);
+  const row = rows.find((r) => r.uuid === el.dataset.uuid);
+  if (!row || row.state === 'now') return;
+  const ta = $(`#${box}`);
+  const had = ta.value;
+  const k = keyOf(box);
+  const files = row.mine?.files ?? [];
+  S.taking.add(row.uuid);
+  if (row.mine) S.pending.set(key, (S.pending.get(key) ?? []).filter((p) => p !== row.mine));
   if (keep) {
-    if (r.files?.length) S.atts.set(keyOf(box), [...(S.atts.get(keyOf(box)) ?? []), ...r.files.map((f) => ({ ...f, key: f.id, url: f.kind === 'image' ? fileUrl(f) : null, sub: 'Not sent yet' }))]);
-    const ta = $(`#${box}`);
-    editAgain(box, [r.text, ta.value.trim()].filter(Boolean).join('\n\n'));
+    if (files.length) S.atts.set(k, [...(S.atts.get(k) ?? []), ...attsOf(files)]);
+    editAgain(box, [row.text, had.trim()].filter(Boolean).join('\n\n'));
   }
+  const typed = ta.value;
   render();
+  const uuid = await hostUuid(box, row);
+  if (!uuid) return;
+  S.taking.add(uuid);
+  const r = await post('queue-take', { session: sid, uuid }, { quiet: true });
+  if (r.error) {
+    S.taking.delete(row.uuid);
+    S.taking.delete(uuid);
+    if (row.mine) S.pending.set(key, [...(S.pending.get(key) ?? []), row.mine]);
+    if (keep) {
+      if (ta.value === typed) { ta.value = had; grow(ta); saveDraft(box); }
+      if (files.length) S.atts.set(k, (S.atts.get(k) ?? []).filter((a) => !files.some((f) => f.id === a.key)));
+    }
+    trouble(r.error, { pan: box === 'tsay' });
+    return;
+  }
+  // One listed after a reload has its files known only now.
+  if (keep && !row.mine && r.files?.length) { S.atts.set(k, [...(S.atts.get(k) ?? []), ...attsOf(r.files)]); render(); }
+}
+// A message that waits, read now: the turn ends, and it is the next one. Said in its row at once; from the moment the
+// host has it, it shows in the conversation as sent.
+async function sendNow(box, rowUuid) {
+  const { sid, key, rows } = boxStrip(box);
+  const row = rows.find((r) => r.uuid === rowUuid);
+  if (!row || row.state === 'now') return;
+  S.nowing.add(row.uuid);
+  render();
+  const uuid = await hostUuid(box, row);
+  if (!uuid) { S.nowing.delete(row.uuid); render(); return; }
+  S.nowing.add(uuid);
+  const r = await post('queue-now', { session: sid, uuid }, { quiet: true });
+  if (r.error) { S.nowing.delete(row.uuid); S.nowing.delete(uuid); trouble(r.error, { pan: box === 'tsay' }); return; }
+  if (row.mine && (S.pending.get(key) ?? []).includes(row.mine)) { row.mine.later = false; row.mine.steer = false; render(); }
 }
 
 // ---------- "@": files, folders and agents ----------
@@ -2498,7 +2590,8 @@ function pageCommandHtml(o) {
 
 // ---------- the controls by a message box: mode, model and effort, context, usage limits (web/controls.js) ----------
 const boxThread = (box) => { const sid = box === 'say' ? current()?.chat?.session_id : taskByRef(S.route.task)?.session_id; return sid ? S.threads.get(sid) ?? null : null; };
-const boxBusy = (box) => (box === 'say' ? Boolean(boxThread(box)?.working) : taskBusy(taskByRef(S.route.task)));
+// A message just sent from the box counts: the session is as good as busy with it.
+const boxBusy = (box) => (box === 'say' ? Boolean(boxThread(box)?.working) || sentInto(current()?.id) : taskBusy(taskByRef(S.route.task)) || sentInto(S.route.task));
 const canPick = (box) => { const d = S.cmds.get(keyOf(box)); return d?.how === 'full' && d.models.length > 0; };
 const boxWhat = (box) => (box === 'say' ? 'chat' : 'task');
 const boxTarget = (box) => (box === 'say' ? { channel: current()?.name } : { ref: S.route.task });
@@ -3278,7 +3371,7 @@ const ACTS = {
   'task-move': async (el) => { const ref = el.dataset.ref; S.overlay = null; if (await post('task-move', { ref, channel: el.dataset.channel })) go({ channel: el.dataset.channel, pane: 'tasks', task: ref }, { replace: true }); },
   'task-stop': () => { if (S.route.task) post('task-stop', { ref: S.route.task }); },
   stop: () => { const c = current(); if (c) post('chat-stop', { channel: c.name }); },
-  'q-now': (el) => { el.disabled = true; post('queue-now', { session: el.dataset.sid, uuid: el.dataset.uuid }).then((ok) => { if (!ok) el.disabled = false; }); },
+  'q-now': (el) => sendNow(el.dataset.box, el.dataset.uuid),
   'q-edit': (el) => takeBack(el, true),
   'q-remove': (el) => takeBack(el, false),
   'run-bg': (el) => { el.disabled = true; post('run-background', { session: el.dataset.sid, use: el.dataset.use }).then((ok) => { el.disabled = false; if (ok) setTimeout(() => pollWork({ now: true }), 500); }); },
