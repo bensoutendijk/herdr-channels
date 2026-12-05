@@ -24,7 +24,7 @@ import { readJournal, writeJournal } from './store.mjs';
 export const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, heldForMs: 3_600_000, backgroundMs: 4000, protocol: 4 };
+export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, heldForMs: 3_600_000, backgroundMs: 4000, protocol: 4, seen: 200 };
 
 // What a session that was cut off is told. The words are the host's, never the person's.
 export const RESUMED = '[from channels, not the user] This session was restarted while a turn was running. Nobody has sent anything new. Check what was already done before repeating any step, then finish the work.';
@@ -441,12 +441,15 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
       return summary(id);
     },
 
-    // One message for a session. The same uuid twice is once.
+    // One message for a session. The same uuid twice is once: while it waits, and after the session took it too (the
+    // last HOST.seen uuids are kept in the journal), so a page that sends again after a lost answer sends nothing twice.
     send(id, { uuid = randomUUID(), text, from = 'person', later = false }) {
       const r = record(id);
       if (typeof text !== 'string' || !text.trim()) throw new HostError('Nothing to send.');
       if (!FROM.has(from)) throw new HostError('A message is from the person, the chat or something else.');
-      if (!r.queue.some((i) => i.uuid === uuid)) {
+      const again = r.queue.some((i) => i.uuid === uuid) || Boolean(r.seen?.includes(uuid));
+      if (!again) {
+        r.seen = [...(r.seen ?? []), uuid].slice(-HOST.seen);
         // Typed, these replace what was picked: a restart mustn't put the old pick back over them.
         if (from === 'person') {
           const set = /^\/(model|effort)\s+(\S+)\s*$/.exec(text.trim());
@@ -462,7 +465,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
       }
       changed(id);
       pump(id).catch((err) => log(`${r.name}: ${err.message}`));
-      return { uuid, state: r.state, draining };
+      return { uuid, state: r.state, draining, ...(again ? { again: true } : {}) };
     },
 
     // Stop, as Esc: the turn ends, and a stopped turn is not brought back.

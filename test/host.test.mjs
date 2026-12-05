@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkoutOf, createHost, lostWords, RESUMED } from '../bin/host/host.mjs';
+import { checkoutOf, createHost, HOST, lostWords, RESUMED } from '../bin/host/host.mjs';
 import { hostClient, HostGone } from '../bin/host/client.mjs';
 import { killLeft, startedAt, alive } from '../bin/host/procs.mjs';
 import { serveHost } from '../bin/host/server.mjs';
@@ -127,6 +127,19 @@ test('a message is journalled before the answer, then given to a new session lab
   await until(() => s.pushed.length === 2);
   await tick();
   assert.equal(s.pushed.length, 2);
+  // And once after the session took it and it left the queue, also for a host started again (the page's outbox
+  // sends again with the same id when the answer to the first try was lost).
+  s.take();
+  s.done();
+  await until(() => host.summary(ID).state === 'idle' && !journal().queue.length);
+  assert.equal(host.send(ID, { uuid: 'u2', text: 'Again.' }).again, true);
+  const next = make();
+  assert.equal(next.send(ID, { uuid: 'u1', text: 'Add pickup.' }).again, true);
+  await tick();
+  assert.deepEqual([s.pushed.length, journal().queue.length], [2, 0]);
+  assert.deepEqual(journal().seen, ['u1', 'u2']);
+  for (let i = 0; i < HOST.seen + 5; i++) next.send(ID, { uuid: `m${i}`, text: 'more' });
+  assert.equal(journal().seen.length, HOST.seen, 'bounded');
 });
 
 test('the person’s words go mid-turn; anything else waits until the session is idle, one at a time', async (t) => {
