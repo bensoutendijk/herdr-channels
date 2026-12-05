@@ -1789,7 +1789,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const key = `${away.ref} ${path} ${new URLSearchParams(Object.entries(query).filter(([k]) => k !== 'ref' && k !== 'session').sort()).toString()}`;
     const had = farKept.get(key) ?? {};
     if (!had.going) {
-      had.going = ask().then((r) => { if (keepable(r)) farKept.set(key, { at: Date.now(), r }); else farKept.delete(key); return r; }).finally(() => { had.going = null; });
+      had.going = ask().then((r) => { if (keepable(r)) farKept.set(key, { at: Date.now(), r }); else if (!had.r) farKept.delete(key); return r; }).finally(() => { had.going = null; });
       farKept.set(key, had);
     }
     if (had.r && Date.now() - had.at < FAR_KEEP[path]) { had.going.catch((err) => log(`far ${path} of ${away.ref}: ${err.message}`)); return Promise.resolve(had.r); }
