@@ -977,7 +977,7 @@ branch. The point is a better result. A builder whose work a reviewer reads as i
 with rival theories of a bug, catch what one session alone would ship. The design is in
 [docs/teams.md](docs/teams.md).
 
-![A team open in the web app's task panel. The header names the job, "Cart badge quantity fix", with "Ready for review", "Team of 3" and the computer, studio. Under it three tabs, Lead on Fable, Builder on Opus and Reviewer on Fable, each with a green tick; Builder is open. Its conversation shows a message from the Reviewer in an outlined bubble captioned "Reviewer", then the builder's own words. Above the message box the work list reads "3 of 3 done", each item struck through with whose it was.](docs/web-team.png)
+![A team open in the web app's task panel. The header names the job, "Cart total with left-pad", with "Ready for review", "Team of 3" and the computer, studio. Under it three tabs, Lead on Fable, Builder on Opus and Reviewer on Fable, each with a green tick; Builder is open. Its conversation shows a message in a dashed box captioned "Lead, a teammate · not your words", then the builder's own words. Above the box that says "Message the builder" the work list reads "2 of 2 done", each item struck through with whose it was.](docs/web-team.png)
 
 The channel's chat decides when work becomes a team and who is on it, and says so in one line. Tell it "use a team"
 or "no team" and that settles it. It starts one with:
