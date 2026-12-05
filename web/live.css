@@ -219,6 +219,7 @@ a.fact.pr:hover{background:var(--hover)}
 .pop.slash .rows{overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:1px;scroll-padding:6px}
 .pop.slash .kbd{border-top:1px solid var(--line);padding:7px 14px;flex:none}
 .pop.slash .cmd b{font-weight:500;color:var(--acc-ink)}
+.pop.slash .mi .cmd{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .pop .tag,.srv .tag{margin-left:auto;flex:none;font-size:var(--fs-12);color:var(--mut);border:1px solid var(--line);border-radius:var(--r-6);padding:1px 6px;white-space:nowrap}
 .pop-note{padding:11px 14px;font-size:var(--fs-13);color:var(--mut);line-height:1.45}
 .pop-note .mono,.argline .mono,.bub .sl{font-family:var(--mono)}

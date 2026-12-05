@@ -305,3 +305,4 @@ they run is pull request 140, so it has no row.
 - Lengths of time were written three ways ("1m 05s", "1m 5s", "3 min") and a moment ago was "now" → one way: "5s", "1m 5s", "2h 3m", "just now".
 - The light and dark switch sat only in the sidebar’s foot, which is hidden below 1180 px → also behind a gear in the narrow sidebar, and /theme at any width.
 - /copy answered twice (by the pointer and by the message box) → once, by the box: "Reply copied"; a copied icon button keeps its icon size.
+- In a narrow window the send button fell to the left of its own line, a task’s state wrapped under its title, and long command names pushed their tag off the / menu → send stays at the right, the state stays on one line, a long name is cut with …

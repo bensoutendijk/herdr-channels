@@ -205,7 +205,7 @@ body{margin:0}
 .mdl{display:inline-flex;gap:5px;align-items:center;height:var(--h-28);padding:0 8px;border-radius:var(--r-8);border:0;background:none;color:var(--mut);font-weight:500;font-size:var(--fs-13)}
 .mdl.on{background:var(--sel);color:var(--tx)}
 .hint{font-size:var(--fs-12);color:var(--mut);padding:0 8px}
-.send{width:var(--h-32);height:var(--h-32);border-radius:var(--r-full);border:0;background:var(--acc);color:var(--on-acc);display:grid;place-items:center;flex:none}
+.send{margin-left:auto;width:var(--h-32);height:var(--h-32);border-radius:var(--r-full);border:0;background:var(--acc);color:var(--on-acc);display:grid;place-items:center;flex:none}
 .send.off{background:var(--bub);color:var(--ico)}
 .stopb{height:var(--h-32);padding:0 12px 0 10px;border-radius:var(--r-full);border:1px solid var(--line2);background:var(--card);color:var(--tx);font-weight:500;font-size:var(--fs-13);display:inline-flex;align-items:center;gap:7px;margin-right:6px}
 .sq{width:9px;height:9px;border-radius:var(--r-xs);background:currentColor}
