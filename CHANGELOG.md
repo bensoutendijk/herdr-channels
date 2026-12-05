@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [4.9.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.8.0...v4.9.0) (2026-12-05)
+
+### Features
+
+* A piece of work can run as a small team of sessions that check each other ([#163](https://github.com/bensoutendijk/herdr-channels/issues/163)) ([bb7ca1d](https://github.com/bensoutendijk/herdr-channels/commit/bb7ca1dece288e4e942a5ff72dd3cdb0d2f78e31))
+
 ## [4.8.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.7.0...v4.8.0) (2026-12-05)
 
 ### Features
