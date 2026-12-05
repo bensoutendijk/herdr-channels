@@ -369,6 +369,7 @@ button.fact{background:none;font-family:inherit;cursor:pointer}button.fact:hover
 
 /* The controls by the message box (web/controls.js). */
 .mdl.ctl.plan{color:var(--acc-ink)}
+.mdl.saving{opacity:.65}
 .ring{fill:none;stroke:var(--line2);stroke-width:2.4}
 .ring .v{stroke:var(--acc-ink)}
 .ring.near .v{stroke:var(--need)}
