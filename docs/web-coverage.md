@@ -17,7 +17,7 @@ what couldn't be set up there; things that are the page's own (paste, copy, dict
 host doesn't run (Codex, or a computer where the host can't run) lacks what the host adds. "Design limit" below is from
 before the terminal parts were removed.
 
-151 rows. In a chat: 82 work, 34 partly, 23 missing, 0 silent, 12 n/a. In a task: 81 work, 35 partly, 23 missing, 0 silent, 12 n/a.
+152 rows. In a chat: 83 work, 34 partly, 23 missing, 0 silent, 12 n/a. In a task: 82 work, 35 partly, 23 missing, 0 silent, 12 n/a.
 
 | What | Chat | Task | In the web app |
 | --- | --- | --- | --- |
@@ -78,7 +78,8 @@ before the terminal parts were removed.
 | Stop one background command, helper or workflow | works | works | A stop button on its line in the strip (tried on a command in a chat; helpers and workflows not tried). Also for a task on another computer; a host from before an update says so. |
 | Claude’s own commands: output while one runs | works | works | Under the working line as it is printed, and in the strip for one left running. A task on another computer once its store has `task-output`. |
 | Workflows | partly | partly | Progress shown; no pause, stop or save (/workflows). |
-| Agent teams and messages between sessions | partly | partly | Not tried; teammates have no view of their own. |
+| A message from another session (`SendMessage`) | works | works | Shown where it arrived as that session's, by its name, in a dashed box marked "another session · not your words"; what a task's own chat sent it the other way (`channels send`) looks the same, and your answer the chat passed on shows as yours, "passed on by the chat". The sending side shows a "Messaged …" step. Every chat and task takes such messages, so none is held for an approval nobody could give. Tried in a chat and a task, both ways, idle and behind a permission prompt (which it does not answer). An idle notice (`notify_when_idle`) is not drawn. |
+| Agent teams | partly | partly | Not tried; teammates have no view of their own. |
 | Scheduled wake-ups and /loop | partly | partly | Their turns show; nothing lists what is scheduled. |
 | Pull request links and branch | works | works | Shown for the conversation. |
 | Artifacts | works | works | Opened in the app. |

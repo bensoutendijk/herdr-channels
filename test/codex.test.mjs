@@ -103,11 +103,11 @@ test('a question is a "needs you" notice and a waiting mark in the panel; the an
   assert.match(await ok(['listen', 'site', '--once']), /Nothing new to report/, 'told once');
   assert.match(await ok(['send', ref, 'Teal']), /It continues with this as its next message/);
   assert.deepEqual(store().channels[0].inbox, []);
-  assert.match(await ok(['listen', 'site', '--once']), new RegExp(`Tells the chat, in one line[^\\n]*:\\nTask "ASK about the logo" \\(${ref}\\) finished: ok: From the user via #site's chat: Teal`));
+  assert.match(await ok(['listen', 'site', '--once']), new RegExp(`Tells the chat, in one line[^\\n]*:\\nTask "ASK about the logo" \\(${ref}\\) finished: ok: From #site's chat \\(another session, not the user\\): Teal`));
   const read = await ok(['read', ref]);
   assert.match(read, /Runs on Codex\./);
   assert.match(read, /Session: I need a decision/);
-  assert.match(read, /User: From the user via #site's chat: Teal/);
+  assert.match(read, /User: From #site's chat \(another session, not the user\): Teal/);
 });
 
 test('an approval rides along and marks the task waiting; approve answers it from outside, and the task goes on', async (t) => {

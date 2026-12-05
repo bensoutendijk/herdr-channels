@@ -4,7 +4,7 @@
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 
 export const SEARCH = { bytes: 8 * 1024 * 1024, hits: 30, before: 40, after: 90, kept: 600 };
-const SAID = new Set(['me', 'ai', 'relay']);
+const SAID = new Set(['me', 'ai', 'relay', 'peer']);
 
 // The end of a long transcript, in whole lines.
 function readEnd(file, size) {

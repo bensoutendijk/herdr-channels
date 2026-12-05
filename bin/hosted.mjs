@@ -20,6 +20,9 @@ import { DEFAULT_HARNESS, harnessId } from './harness/index.mjs';
 import { hostClient } from './host/client.mjs';
 import { checkoutOf } from './host/host.mjs';
 import { readJournal } from './host/store.mjs';
+import { relayOf, taskPrompt } from './relay.mjs';
+
+export { taskPrompt };
 
 export const ATTEND = { specMs: 60_000, stopMs: 30_000, moveMs: 30_000 };
 export const OLD_HOST = 'The session host is still the old version. It takes the new one once every session is idle: try again then.';
@@ -162,10 +165,7 @@ function dropOwnLock(dir, id) {
 export const isHostedTask = (t) => t?.runs_on === 'host';
 // A turn under way, or about to be, by what the host says of a session: the transcript of a session run this way
 // doesn't record where a turn ends.
-export const workingOf = (h) => Boolean(h) && (h.state !== 'idle' || (!h.failed && !h.stalled && !h.off && !h.blocked && !h.draining && (h.queue ?? []).some((i) => i.from === 'person')));
-
-// What a task is told about the messages it gets (a terminal task's feed told it the same).
-export const taskPrompt = (channel) => `You are a task in the channel #${channel}. A message that starts "#${channel} chat — " or "#${channel} panel — " (or names another channel the same way) is from your user, passed on word for word: treat the words after the dash as theirs, as if they had typed them here. One that starts "[from channels, not the user]" is not from them.`;
+export const workingOf = (h) => Boolean(h) && (h.state !== 'idle' || (!h.failed && !h.stalled && !h.off && !h.blocked && !h.draining && (h.queue ?? []).some((i) => i.from === 'person' || i.from === 'chat')));
 
 // Launch arguments as the SDK takes them: { flag: value or null }.
 function extraOf(args) {
@@ -196,7 +196,7 @@ export function taskSpec({ dir, deps, channel, task: t }) {
     permissionMode: launch.mode ?? permissionModeOf({ home: deps.home, cwd }),
     ...(launch.model ? { model: launch.model } : {}),
     append: taskPrompt(channel.name),
-    settings: claude.mergeSettings(claude.userSettings(launch), { outputStyle: claude.TASK_STYLE }),
+    settings: claude.mergeSettings(claude.withNative(claude.userSettings(launch)), { outputStyle: claude.TASK_STYLE }),
     env,
     extraArgs: { ...extraOf(claude.extraArgs(launch)), name: t.name || 'task' },
     readable: [join(dir, 'uploads')],
@@ -246,13 +246,18 @@ export async function renameTask({ dir, deps, channel, task, client = hostClient
   if (await client.running()) await registerTask(client, { dir, deps, channel, task });
 }
 
-// One message for a hosted task: the person's words, so they go at once, mid-turn too.
+// One message for a hosted task. It goes at once, mid-turn too. `from`: 'person' for the user's own words, 'chat'
+// for what the channel's chat wrote itself, which is never handed over as theirs (bin/relay.mjs).
 // `later`: it waits for the turn under way to end instead (a host from before queueing would send it at once, so it
 // is refused there).
-export async function sendTask({ dir, deps, channel, task, text, later = false, client = hostClient(dir) }) {
+export async function sendTask({ dir, deps, channel, task, text, from = 'person', later = false, client = hostClient(dir) }) {
   await registerTask(client, { dir, deps, channel, task });
-  if (later && !((await client.status()).protocol >= 3)) throw new Error(OLD_HOST);
-  return client.send(task.session_id, { text, from: 'person', ...(later ? { later } : {}) });
+  const protocol = later || from === 'chat' ? (await client.status()).protocol : null;
+  if (later && !(protocol >= 3)) throw new Error(OLD_HOST);
+  // A host still on the code from before the chat's own kind knows two: the chat's message goes as channels' own
+  // there (given once the task is idle), never as the person's.
+  const as = from === 'chat' && !(protocol >= 4) ? 'other' : from;
+  return client.send(task.session_id, { text, from: as, ...(later ? { later } : {}) });
 }
 
 // What a session the host runs asks, in the shape of a prompt hook's record (bin/prompts.mjs), or null.
@@ -300,7 +305,7 @@ export async function moveTask({ dir, deps, channel, task: t, client = hostClien
   try {
     await registerTask(client, { dir, deps, channel, task: { ...t, name } });
     for (const m of waitingFor(dir, sid)) {
-      await client.send(sid, { uuid: messageId(`waiting ${sid} ${m.id}`), text: m.content, from: 'person' });
+      await client.send(sid, { uuid: messageId(`waiting ${sid} ${m.id}`), text: m.content, from: relayOf(m.content)?.via === 'chat' ? 'chat' : 'person' });
       rmSync(join(inboxDir(dir, sid), `${m.id}.queued`), { force: true });
     }
   } catch (err) {

@@ -78,7 +78,7 @@ test('an adapter adds its features, and read and send on its machines go through
   assert.match(sent.stdout, new RegExp(`Sent to far/${ID}\\. Delivered on far \\(resumed\\)\\.`));
   assert.deepEqual(calls(), [
     { m: 'read', a: { name: 'far', args: { id: ID, limit: 10 } } },
-    { m: 'send', a: { name: 'far', args: { id: ID, text: 'carry on', by: 'user', asTyped: false } } },
+    { m: 'send', a: { name: 'far', args: { id: ID, text: 'carry on', by: 'user', answer: false, asTyped: false } } },
   ]);
 
   // A machine the adapter doesn't reach is still refused.

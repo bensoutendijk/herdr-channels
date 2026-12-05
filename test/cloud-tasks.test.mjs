@@ -245,7 +245,7 @@ test('send: claude -p … --cloud, with the channel\'s line; behind an open ques
   await tick();
   const out = await ok(['send', `cloud/${SID}`, 'The media kit.']);
   assert.equal(out, `Sent to cloud/${SID}. It has a question open: your text waits behind it until the question is answered on claude.ai.`);
-  assert.deepEqual(fake.sent, [{ id: SID, text: "From the user via #design's chat: The media kit." }]);
+  assert.deepEqual(fake.sent, [{ id: SID, text: "From #design's chat (another session, not the user): The media kit." }]);
   assert.equal(store().channels[0].tasks[0].asking.state, 'question', 'the question still waits');
   fake.sessions = [session({ worker_status: 'idle', last_event_at: '2099-11-19T20:05:00Z', summary: 'Done' })];
   await tick();

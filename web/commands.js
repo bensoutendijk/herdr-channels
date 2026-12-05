@@ -38,7 +38,8 @@ export function transcriptMarkdown(items = [], title = 'Conversation') {
   let who = null;
   const head = (name) => { if (who !== name) out.push(`## ${name}`); who = name; };
   for (const it of items) {
-    if (it.t === 'me' || it.t === 'relay') { head('You'); out.push(it.cmd ? `/${it.cmd.name} ${it.cmd.args ?? ''}`.trim() : it.text); for (const f of it.files ?? []) out.push(`_Attached: ${f.name}_`); }
+    if (it.t === 'peer' || (it.t === 'relay' && it.via === 'chat')) { head(it.t === 'peer' ? `${it.name || 'Another session'} (another session)` : `The ${it.channel ? `#${it.channel} ` : ''}chat (another session)`); out.push(it.text); }
+    else if (it.t === 'me' || it.t === 'relay') { head('You'); out.push(it.cmd ? `/${it.cmd.name} ${it.cmd.args ?? ''}`.trim() : it.text); for (const f of it.files ?? []) out.push(`_Attached: ${f.name}_`); }
     else if (it.t === 'ai') { head('Claude'); out.push(it.text); }
     else if (it.t === 'steps') out.push(`> ${it.line || `${it.steps.length} steps`}`);
     else if (it.t === 'shell') { head('You'); out.push(`\`\`\`\n! ${it.command}${it.out ? `\n${it.out}` : ''}\n\`\`\``); }
