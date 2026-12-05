@@ -672,7 +672,7 @@ const hue = (name) => { let h = 0; for (const ch of name) h = (h * 31 + ch.codeP
 function chi(c, s = 22) {
   if (c.everything) return `<span class="chi" style="width:${s}px;height:${s}px">${ic('layers', Math.round(s * 0.72))}</span>`;
   const col = `hsl(${hue(c.name)} 62% 62%)`;
-  return `<span class="chi" style="width:${s}px;height:${s}px;color:${col};background:color-mix(in srgb, ${col} 18%, transparent)">${c.icon ? `<span class="emo">${esc(c.icon)}</span>` : `<b style="font-size:${Math.round(s * 0.5)}px">${esc(c.name[0].toUpperCase())}</b>`}</span>`;
+  return `<span class="chi" style="width:${s}px;height:${s}px;color:${col};background:color-mix(in srgb, ${col} 18%, transparent)">${c.icon ? `<span class="emo">${esc(c.icon)}</span>` : `<b style="font-size:${Math.max(11, Math.round(s * 0.5))}px">${esc(c.name[0].toUpperCase())}</b>`}</span>`;
 }
 const taskLink = (t) => `<a class="tl${t.dismissed ? ' done' : ''}" href="${esc(href({ channel: current()?.everything ? current().name : t.channel, pane: 'tasks', task: refOf(t) }))}" data-nav>${ic(t.dismissed ? 'check' : 'chat', 15)}${esc(t.name || 'Task')}</a>${needs(t) && !t.dismissed ? '<span class="wdot" aria-label="waiting on you"></span>' : ''}`;
 const channelLink = (name) => `<a class="tl" style="font-weight:400" href="${esc(pathOf(name))}" data-nav>#${esc(name)}</a>`;
@@ -1043,8 +1043,12 @@ function sideHtml() {
 <div class="sect">Channels</div>
 <div class="nav grow">${pinnedFirst(openChannels(), (c) => markOf(S.data, channelKey(c)).pinned).map(row).join('')}
 <button class="row" data-act="new-channel" title="New channel" aria-label="New channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
-<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : HERE ? 'this computer' : 'connected'}</span></div>${v || moving ? `<div class="mach ver" style="margin-top:4px" title="${esc(`Channels ${v ?? ''}${S.ver?.since ? `, running since ${new Date(S.ver.since).toLocaleString()}` : ''}. New versions install by themselves.`)}"><span>${v ? `Channels ${esc(vs(v))}` : 'Channels'}</span><span class="sp"></span>${moving ? `<span>${esc(moving)}</span>` : ''}</div>` : ''}${updateFailedHtml()}</div>`;
+<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : HERE ? 'this computer' : 'connected'}</span></div>${v || moving ? `<div class="mach ver" style="margin-top:4px" title="${esc(`Channels ${v ?? ''}${S.ver?.since ? `, running since ${new Date(S.ver.since).toLocaleString()}` : ''}. New versions install by themselves.`)}"><span>${v ? `Channels ${esc(vs(v))}` : 'Channels'}</span><span class="sp"></span>${moving ? `<span>${esc(moving)}</span>` : ''}</div>` : ''}${updateFailedHtml()}${themeHtml()}</div>`;
 }
+
+// Light, dark or the system's, kept on this device (index.html puts it on the page before it draws).
+const themeNow = () => { try { return localStorage.getItem('theme') || 'system'; } catch { return 'system'; } };
+const themeHtml = () => `<div class="seg theme" role="group" aria-label="Appearance">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, label]) => `<button type="button" data-act="theme" data-v="${v}" aria-pressed="${themeNow() === v}"${themeNow() === v ? ' class="on"' : ''}>${label}</button>`).join('')}</div>`;
 
 // An update that didn't go through is said at the foot, with why, and can be asked for again.
 function updateFailedHtml() {
@@ -1074,7 +1078,7 @@ function headHtml() {
   return `<button class="hd-title" data-act="channel-menu" aria-label="Channel menu" aria-haspopup="menu">${chi(c)}<span>${c.everything ? 'Everything' : esc(c.name)}</span>${ic('down', 14)}</button>${c.archived_at ? `<span class="chip">Archived</span>${can('restore') ? '<button class="btn" data-act="restore" style="margin-left:8px">Restore</button>' : ''}` : ''}
 <span class="sp"></span>
 ${outputsButton(c.chat?.session_id)}<button class="ib" data-act="files" aria-label="Files in this chat’s folder" title="Files in this chat’s folder">${ic('repo', 17)}</button>${S.arts.channel === c.name && S.arts.list.length ? `<button class="ib${S.overlay?.kind === 'pages' ? ' on' : ''}" data-act="pages" aria-haspopup="menu" aria-label="Pages in this channel, ${S.arts.list.length}">${ic('pages', 17)}</button>${S.overlay?.kind === 'pages' ? pagesPop() : ''}` : ''}
-<a class="ib${on ? ' on' : ''}" href="${esc(href({ pane: on ? null : 'tasks' }))}" data-nav aria-label="Tasks${n ? `, ${n} need you` : ''}" style="position:relative;display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;color:inherit">${ic('panel', 17)}${n ? `<span class="badge" style="position:absolute;top:-2px;right:-4px">${n}</span>` : ''}</a>`;
+<a class="ib${on ? ' on' : ''}" href="${esc(href({ pane: on ? null : 'tasks' }))}" data-nav aria-label="Tasks${n ? `, ${n} need you` : ''}" style="display:inline-grid;color:inherit">${ic('panel', 17)}${n ? `<span class="badge" style="position:absolute;top:-2px;right:-4px">${n}</span>` : ''}</a>`;
 }
 
 function chatParts() {
@@ -1116,7 +1120,7 @@ function listHtml() {
     ? `${group('Pinned', pinned, opts)}${group('Needs you', live.filter(needs), opts)}${group('Working', live.filter((t) => t.standing === 'working'), opts)}${group('Ready for review', live.filter((t) => !needs(t) && t.standing !== 'working'), opts)}
 ${done.length ? `<button class="grp" data-act="resolved" style="background:none;border:0;cursor:pointer">${ic(S.resolvedOpen ? 'down' : 'right', 12)}Resolved · ${done.length}</button>${S.resolvedOpen ? done.slice(-40).reverse().map((t) => taskRow(t, opts)).join('') : ''}` : ''}`
     : '<div class="empty" style="padding:40px 24px;text-align:center;color:var(--mut)">No tasks yet. Ask the chat for something, or add one below.<br><button type="button" class="btn" data-act="new-task" style="margin-top:12px">New task</button></div>';
-  return `<div class="pan-hd"><span class="ttl">Tasks${c && !c.everything ? ` in #${esc(c.name)}` : ''}</span><span class="sp"></span>${c && !c.archived_at ? `<button type="button" class="ib" data-act="new-task" aria-label="New task" title="New task">${ic('plus', 16)}</button>` : ''}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close tasks" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
+  return `<div class="pan-hd"><span class="ttl">Tasks${c && !c.everything ? ` in #${esc(c.name)}` : ''}</span><span class="sp"></span>${c && !c.archived_at ? `<button type="button" class="ib" data-act="new-task" aria-label="New task" title="New task">${ic('plus', 16)}</button>` : ''}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close tasks" style="display:inline-grid;color:inherit">${ic('x', 16)}</a></div>
 <div class="pan-body">${body}</div>`;
 }
 
@@ -1134,7 +1138,7 @@ function promptHtml(t, summary) {
   const ref = refOf(t);
   if (p.plan) return planDock(p.plan, 'This task', `data-act="approve" data-ref="${esc(ref)}" data-decision="allow"`, `data-act="approve" data-ref="${esc(ref)}" data-decision="deny"`);
   if (p.kind !== 'question') {
-    return `<div class="dock"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>It asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-go data-act="approve" data-ref="${esc(ref)}" data-decision="allow">Allow once</button><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Deny</button></div></div>`;
+    return `<div class="dock"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>It asks to go ahead</span></div><div class="mono" style="background:var(--code);border:1px solid var(--line);border-radius:var(--r-8);padding:8px 11px;font-size:var(--fs-13);white-space:pre-wrap;word-break:break-word">${esc((p.lines ?? []).join('\n'))}</div><div class="btns"><button class="btn pri" data-go data-act="approve" data-ref="${esc(ref)}" data-decision="allow">Allow once</button><button class="btn" data-act="approve" data-ref="${esc(ref)}" data-decision="deny">Deny</button></div></div>`;
   }
   const qs = questionsOf(summary);
   if (!qs.length) return '';
@@ -1195,13 +1199,13 @@ function chatDockHtml(c) {
 
 function taskHtml() {
   const t = taskByRef(S.route.task);
-  if (!t) return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;color:inherit">${ic('left', 17)}</a><span class="ttl">Task</span></div>`;
+  if (!t) return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;color:inherit">${ic('left', 17)}</a><span class="ttl">Task</span></div>`;
   const ref = refOf(t);
   const th = t.session_id ? S.threads.get(t.session_id) : null;
   const local = readable(t);
-  return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('left', 17)}</a>
-<div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
-<span class="sp"></span>${local ? outputsButton(t.session_id) : ''}<button class="ib" data-act="files" data-in="task" aria-label="Files in this task’s folder" title="Files in this task’s folder">${ic('repo', 17)}</button><button class="ib" data-act="task-menu" aria-label="More" aria-haspopup="menu">${ic('more', 17)}</button>${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
+  return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;color:inherit">${ic('left', 17)}</a>
+<div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:var(--fs-12);color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
+<span class="sp"></span>${local ? outputsButton(t.session_id) : ''}<button class="ib" data-act="files" data-in="task" aria-label="Files in this task’s folder" title="Files in this task’s folder">${ic('repo', 17)}</button><button class="ib" data-act="task-menu" aria-label="More" aria-haspopup="menu">${ic('more', 17)}</button>${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:var(--h-24);height:var(--h-24);border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;color:inherit">${ic('x', 16)}</a></div>
 ${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}${local ? factsHtml(th) : ''}`;
 }
 // A task's conversation, as the pieces its column holds.
@@ -1248,6 +1252,9 @@ function overlayHtml() {
 }
 
 // ---------- drawing ----------
+// A popover, dialog or lightbox already open that is drawn again does not come in again (only a new one rises).
+const SHOWN = '.pop,.scrim,.dlg,.lbx';
+const keepShown = (el, open) => { if (open) for (const n of el.querySelectorAll(SHOWN)) n.dataset.shown = ''; };
 // Draws a region, when it changed. The control the keyboard is on is found again in what was drawn.
 function put(id, html) {
   if (S.html[id] === html) return false;
@@ -1256,7 +1263,9 @@ function put(id, html) {
   const active = document.activeElement && el.contains(document.activeElement) ? document.activeElement : null;
   const had = active ? whereIs(active) : null;
   const at = active?.dataset?.typed == null ? null : [active.selectionStart, active.selectionEnd];
+  const open = el.querySelector(SHOWN);
   el.innerHTML = html;
+  keepShown(el, open);
   for (const box of el.querySelectorAll('[data-typed]')) {
     const v = S.typed[box.dataset.typed];
     if (v !== undefined) { if (box.type === 'checkbox') box.checked = v; else box.value = v; }
@@ -2057,7 +2066,9 @@ function drawLightbox() {
   if (!L) { el.innerHTML = ''; return; }
   const f = L.list[L.i];
   const many = L.list.length > 1;
+  const open = el.querySelector(SHOWN);
   el.innerHTML = `<div class="lbx" role="dialog" aria-modal="true" aria-label="${esc(f.name)}${many ? `, ${L.i + 1} of ${L.list.length}` : ''}" data-act="zoom-close"><div class="lbx-hd"><span>${esc(f.name)}</span>${many ? `<span class="n">${L.i + 1} of ${L.list.length}</span>` : ''}<span class="sp"></span>${f.mark ? '<button class="mk-b" data-act="zoom-mark">Mark up</button>' : ''}${many ? `<button class="ib" data-act="zoom-step" data-d="-1" aria-label="Previous" title="Previous (←)">${ic('left', 17)}</button><button class="ib" data-act="zoom-step" data-d="1" aria-label="Next" title="Next (→)">${ic('right', 17)}</button>` : ''}<a class="ib" href="${esc(f.url)}" download="${esc(f.name)}" aria-label="Download" title="Download">${ic('dl', 16)}</a><button class="ib" data-act="zoom-close" data-force aria-label="Close" title="Close (esc)">${ic('x', 17)}</button></div><div class="lbx-bd" data-ground><img src="${esc(f.url)}" alt="${esc(f.name)}"></div></div>`;
+  keepShown(el, open);
   el.querySelector('[data-force]').focus();
 }
 function zoomStep(d) {
@@ -3197,6 +3208,7 @@ const ACTS = {
   fold: (el) => { const id = el.dataset.id; if (S.open.has(id)) S.open.delete(id); else S.open.add(id); render(); },
   pill: (el) => say(el.dataset.text),
   archived: () => { S.archivedOpen = !S.archivedOpen; render(); },
+  theme: (el) => { const v = el.dataset.v; try { if (v === 'system') localStorage.removeItem('theme'); else localStorage.setItem('theme', v); } catch { /* not kept: still shown now */ } window.setTheme?.(v); render(); },
   restore: async () => { const c = current(); if (c) await post('channel-restore', { channel: c.name }); },
   'edit-channel': async () => {
     const c = current();

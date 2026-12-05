@@ -98,10 +98,10 @@ const test = () => run(async () => {
 
 export const pushActs = { 'push-toggle': toggle, 'push-kind': (el) => pick(el.dataset.kind), 'push-test': test };
 
-const row = (act, on, label, help, more = '') => `<div style="display:flex;align-items:center;gap:12px"><span style="flex:1;display:flex;flex-direction:column"><span style="font-size:13px">${label}</span><span class="help">${help}</span></span><button type="button" class="sw${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${label}" data-act="${act}" ${more}></button></div>`;
+const row = (act, on, label, help, more = '') => `<div style="display:flex;align-items:center;gap:12px"><span style="flex:1;display:flex;flex-direction:column"><span style="font-size:var(--fs-13)">${label}</span><span class="help">${help}</span></span><button type="button" class="sw${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${label}" data-act="${act}" ${more}></button></div>`;
 
 export function pushHtml() {
-  const head = '<div class="fld" style="gap:10px"><span style="font-size:13px;font-weight:500">Notifications on this device</span>';
+  const head = '<div class="fld" style="gap:10px"><span style="font-size:var(--fs-13);font-weight:500">Notifications on this device</span>';
   if (push.state === 'checking') return `${head}<span class="help">Looking…</span></div>`;
   if (push.state === 'cant') return `${head}<span class="help">${esc(push.why)}</span></div>`;
   const on = push.state === 'on';

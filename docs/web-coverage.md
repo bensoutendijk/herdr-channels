@@ -267,3 +267,17 @@ they run is pull request 140, so it has no row.
 | 59 | An empty channel | The new-session screen lists what is waiting on you. | New task, and the tasks that need you or are working, each a click away. | closed |
 | 60 | Pinning a message | Pin under the message makes a chapter you can jump to. | Pin on a message puts a heading over it and lists it under "N pinned"; kept in this browser only. Tried pinning in a chat; jumping not tried. | closed |
 | 61 | Hearing a reply | Read aloud under the message. | Read aloud under a reply, in the browser’s own voice. Button seen; sound not tried. | closed |
+
+## Finish
+
+- 13 font sizes (10 to 22, half sizes) and weights up to 900 → one scale in tokens: 11, 12, 13, 14, 15, 16, 20; weights 400, 500, 600.
+- 11 corner radii → 4, 6, 8, 12, 16 and full, each for one kind of thing.
+- Buttons and rows 19 to 38 high → 24, 28, 32 or 36.
+- The page's font was "Inter" (never loaded) and plain body text fell back to Times → each computer's own UI font and monospace, set once on the page.
+- Dark only → light and dark follow the system, through the same tokens, with System / Light / Dark at the foot of the sidebar (kept on this device, applied before the page draws).
+- Colour literals across both stylesheets (overlays in my bubbles, diff tints, syntax colours, tooltip, lightbox) → tokens with a light set.
+- Hover missing on many controls, no pressed state, disabled at four different fades → one hover, pressed, focus and disabled answer for each kind of control.
+- Several fields and boxes dropped the focus ring without a replacement → one focus look for every field and the message box (accent border and soft ring); a 2px ring for everything else.
+- Nothing eased → colours ease over 80 ms; menus, popovers and dialogs fade and rise in over 120 ms, once, not on every redraw; all of it off under reduced motion.
+- Scrollbars thin in some panes and the system's in others → thin everywhere; selected text in the accent tint, readable on my own bubbles.
+- Section labels in five styles, header insets differing pane to pane → one label style; titles start 20 in (16 in side panels), icon buttons end 10 from the edge.
