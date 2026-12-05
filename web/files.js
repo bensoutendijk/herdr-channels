@@ -91,8 +91,12 @@ export function createFiles({ S, render, copy, instead = () => false }) {
       if (sc) { sc.scrollTop = o.line ? Math.max(0, (o.line - 1) * LINE - sc.clientHeight / 3) : 0; o.jump = false; }
     }
   }
+  // What each session's folder held when last looked at: the dialog opens with it, and is brought up to date behind.
+  const seen = new Map(); // session → { root, lists }
   async function loadDir(o, dir) {
-    o.lists.set(dir, await ask(o, 'list', { path: dir }));
+    const d = await ask(o, 'list', { path: dir });
+    o.lists.set(dir, d);
+    if (!d.error) { const had = seen.get(o.session) ?? { root: '', lists: new Map() }; had.root = o.root; had.lists.set(dir, d); seen.set(o.session, had); }
     if (shown(o)) draw();
   }
   async function read(o, path, line = null) {
@@ -110,7 +114,8 @@ export function createFiles({ S, render, copy, instead = () => false }) {
   }
   // `session` is whose folder; `why` says, instead, that there is none to show.
   function open({ session = null, why = null, path = null, line = null }) {
-    const o = { kind: 'files', session, why, root: '', q: '', found: null, lists: new Map(), openDirs: new Set(), file: null, line: null, jump: false };
+    const had = session && !why ? seen.get(session) : null;
+    const o = { kind: 'files', session, why, root: had?.root ?? '', q: '', found: null, lists: new Map(had?.lists ?? []), openDirs: new Set(), file: null, line: null, jump: false };
     S.overlay = o;
     render();
     if (why) return;

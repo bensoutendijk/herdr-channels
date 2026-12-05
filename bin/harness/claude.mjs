@@ -73,16 +73,27 @@ export const alive = (pid) => {
 
 // When each of these processes started (ms), by pid, from one `ps` (in UTC, as Claude Code writes procStart). A pid
 // that isn't running is left out; null when ps can't say at all.
-export function procStarts(pids) {
+// On macOS `ps` takes a tenth of a second, and a process that keeps running (the web app, `worker serve`) lists often:
+// what ps said of a pid is kept for STARTS_MS, and only pids not asked about since are asked. A pid given to another
+// process within that time is found out at the next asking.
+export const STARTS_MS = 30_000;
+const started = new Map(); // pid → { at, start }
+export function procStarts(pids, { run = spawnSync, now = Date.now() } = {}) {
   if (!pids.length) return new Map();
-  const r = spawnSync('ps', ['-o', 'pid=,lstart=', '-p', pids.join(',')], { encoding: 'utf8', env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' }, timeout: 5000 });
-  if (r.error || typeof r.stdout !== 'string') return null;
-  const out = new Map();
-  for (const line of r.stdout.split('\n')) {
-    const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
-    const at = m ? Date.parse(`${m[2]} UTC`) : NaN;
-    if (Number.isFinite(at)) out.set(Number(m[1]), at);
+  const ask = pids.filter((p) => !(now - (started.get(p)?.at ?? -Infinity) < STARTS_MS));
+  if (ask.length) {
+    const r = run('ps', ['-o', 'pid=,lstart=', '-p', ask.join(',')], { encoding: 'utf8', env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' }, timeout: 5000 });
+    if (r.error || typeof r.stdout !== 'string') return null;
+    for (const p of ask) started.delete(p); // one not running now isn't kept: it is asked about again
+    for (const line of r.stdout.split('\n')) {
+      const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+      const at = m ? Date.parse(`${m[2]} UTC`) : NaN;
+      if (Number.isFinite(at)) started.set(Number(m[1]), { at: now, start: at });
+    }
+    for (const [p, s] of started) if (!(now - s.at < STARTS_MS)) started.delete(p);
   }
+  const out = new Map();
+  for (const p of pids) { const s = started.get(p)?.start; if (s != null) out.set(p, s); }
   return out;
 }
 
@@ -383,12 +394,17 @@ export function sessionState(home, sid, { live = null, job = null, now = Date.no
   return stateOf({ job, turnOver: turn.ended, quietMs, since: last ? new Date(last).toISOString() : null });
 }
 
+// Where each session's transcript was found, for the next look: a file stays where Claude Code first wrote it.
+const foundAt = new Map(); // `${home}\n${id}` → file
 export function findTranscript(home, id) {
   const root = join(home, '.claude', 'projects');
-  if (!/^[0-9a-f-]{8,64}$/i.test(id) || !existsSync(root)) return null;
+  if (!/^[0-9a-f-]{8,64}$/i.test(id)) return null;
+  const had = foundAt.get(`${home}\n${id}`);
+  if (had && existsSync(had)) return had;
+  if (!existsSync(root)) return null;
   for (const dir of readdirSync(root)) {
     const file = join(root, dir, `${id}.jsonl`);
-    if (existsSync(file)) return file;
+    if (existsSync(file)) { foundAt.set(`${home}\n${id}`, file); return file; }
   }
   return null;
 }
@@ -475,27 +491,57 @@ export function readTranscript(home, id, file = null) {
   try { return parseTranscript(readFileSync(path, 'utf8')); } catch { return null; }
 }
 
+// What a look found in a transcript, kept for the next look in a process that keeps running (the web app, `worker
+// serve`): how far the file was read and what `fold` made of it. A transcript only grows, so the next look reads
+// only the lines added since; one that shrank, or whose first bytes changed, was written again and is read whole. A
+// last line still being written is looked at but not kept. `fold(was, text)` folds lines into what was found.
+const HEAD = 256;
+const folds = new Map(); // `${kind}\n${file}` → { size, mtimeMs, head, kept, val, answer }
+export function foldTranscript(file, kind, fold, empty) {
+  const key = `${kind}\n${file}`;
+  let st;
+  try { st = statSync(file); } catch { folds.delete(key); return empty; }
+  const had = folds.get(key);
+  if (had && had.size === st.size && had.mtimeMs === st.mtimeMs) return had.answer;
+  let fd;
+  try {
+    fd = openSync(file, 'r');
+    const read = (from, to) => { const buf = Buffer.alloc(Math.max(0, to - from)); let n = 0; while (n < buf.length) { const got = readSync(fd, buf, n, buf.length - n, from + n); if (!got) break; n += got; } return buf.subarray(0, n); };
+    const head = read(0, Math.min(HEAD, st.size)).toString('latin1');
+    const grown = Boolean(had) && st.size > had.size && head.startsWith(had.head);
+    const from = grown ? had.kept : 0;
+    const bytes = read(from, st.size);
+    const cut = bytes.lastIndexOf(0x0a) + 1;
+    const val = fold(grown ? had.val : empty, bytes.subarray(0, cut).toString('utf8'));
+    // A line not ended yet is looked at for this answer only: it is read again, whole, next time.
+    const rest = bytes.subarray(cut).toString('utf8');
+    const answer = rest.trim() ? fold(val, rest) : val;
+    folds.set(key, { size: st.size, mtimeMs: st.mtimeMs, head, kept: from + cut, val, answer });
+    return answer;
+  } catch { return empty; } finally { if (fd !== undefined) closeSync(fd); }
+}
+
+// The last of each kind of line that names a session, as transcriptTitle reads them.
+const TITLES = [['custom-title', 'customTitle'], ['agent-name', 'agentName'], ['ai-title', 'aiTitle']];
+const foldTitles = (was, text) => {
+  if (!TITLES.some(([type]) => text.includes(`"type":"${type}"`))) return was;
+  const out = { ...was };
+  for (const line of text.split('\n')) {
+    for (const [type, field] of TITLES) {
+      if (!line.includes(`"type":"${type}"`)) continue;
+      try { const name = JSON.parse(line)[field]; if (typeof name === 'string' && name.trim()) out[type] = name.trim(); } catch { /* a line being written */ }
+    }
+  }
+  return out;
+};
+
 // A session's current name from its transcript: the last rename, else the title Claude Code gave it. Only those
 // lines are parsed. '' when there's none yet.
 export function transcriptTitle(home, id) {
   const file = findTranscript(home, id);
   if (!file) return '';
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch { return ''; }
-  for (const [type, field] of [['custom-title', 'customTitle'], ['agent-name', 'agentName'], ['ai-title', 'aiTitle']]) {
-    const mark = `"type":"${type}"`;
-    let at = text.lastIndexOf(mark);
-    while (at !== -1) {
-      const start = text.lastIndexOf('\n', at) + 1;
-      const end = text.indexOf('\n', at);
-      try {
-        const name = JSON.parse(text.slice(start, end === -1 ? undefined : end))[field];
-        if (typeof name === 'string' && name.trim()) return name.trim();
-      } catch { /* a line being written */ }
-      at = start > 0 ? text.lastIndexOf(mark, start - 1) : -1;
-    }
-  }
-  return '';
+  const t = foldTranscript(file, 'title', foldTitles, {});
+  return TITLES.map(([type]) => t[type]).find(Boolean) ?? '';
 }
 
 // ---------- Remote Control ----------
@@ -539,7 +585,7 @@ export function remoteUrl(home, { sessionId = null, job = null, live = null, tra
   if (!transcript || !sessionId) return null;
   const path = file && existsSync(file) ? file : findTranscript(home, sessionId);
   if (!path) return null;
-  try { return remoteLink(transcriptBridge(readFileSync(path, 'utf8'))); } catch { return null; }
+  return remoteLink(foldTranscript(path, 'bridge', (was, text) => transcriptBridge(text) ?? was, null));
 }
 
 // ---------- running claude ----------
@@ -716,7 +762,6 @@ export const terminalJob = (home, sessionId, live) => termJobOf({ home, sessionI
 
 // A session the session host runs (bin/host/) has no job, and its transcript doesn't say where a turn ends: the host's
 // record of it does. Answers the { live, job } the rest of this module reads for any session.
-const lastSaid = new Map(); // transcript → { key, last }
 export function hostedView(home, sid, r) {
   const waiting = r.requests?.[0] ?? null;
   // Not under way: given up, dismissed, or a start that failed or has to wait.
@@ -724,16 +769,8 @@ export function hostedView(home, sid, r) {
   const status = waiting ? 'waiting' : r.state !== 'idle' || queued ? 'busy' : r.background?.length ? 'shell' : 'idle';
   const live = { sessionId: sid, status, waitingFor: waiting ? waiting.tool : null, pid: r.child?.pid ?? null, kind: 'hosted', name: r.name, nameSource: 'user', cwd: r.spec?.cwd ?? null };
   const file = findTranscript(home, sid);
-  let last = null;
-  if (file) {
-    try {
-      const st = statSync(file);
-      const key = `${st.size}:${st.mtimeMs}`;
-      const was = lastSaid.get(file);
-      last = was?.key === key ? was.last : parseTranscript(readFileSync(file, 'utf8')).last;
-      lastSaid.set(file, { key, last });
-    } catch { last = null; }
-  }
+  // Its last words: only the lines added since the last look are read (foldTranscript).
+  const last = file ? foldTranscript(file, 'last', (was, text) => parseTranscript(text).last ?? was, null) : null;
   const over = status === 'idle' || status === 'shell';
   let job = termJob({ sessionId: sid, live: { ...live, status: over ? 'idle' : status }, file, turn: { ended: over, at: r.endedAt ?? null, touchedAt: null }, last });
   if (r.failed) job = { ...job, state: 'failed', detail: r.failed };

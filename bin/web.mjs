@@ -865,6 +865,11 @@ export const FAR_WEB = {
   POST: ['task-send', 'task-stop', 'task-model', 'session-set', 'job-stop', 'side', 'chat-answer', 'claude-permission', 'claude-memory', 'claude-plugin', 'queue-take', 'queue-now', 'run-background'],
 };
 
+// Of those, what a page is given at once from the task's computer's last answer, while it is younger than this (ms),
+// and asked again behind (createApp, farGet): its commands and models change only with its folder's settings; what
+// fills its context and what it has used are shown as a menu opens, and are the newer at the next opening.
+export const FAR_KEEP = { commands: 60 * 60_000, mcp: 10 * 60_000, context: 10 * 60_000, 'session-usage': 10 * 60_000 };
+
 // A request this server answers: one addressed to this computer by name, and, when a page sent it, by a page this
 // server served. Anything else is another site reaching in through the browser.
 // `origins` are the other addresses it is reached at, through a forward that only the person's own computers can
@@ -1178,14 +1183,16 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
 
   // The session the page speaks of: a channel's chat, or a task, with the folder it runs in and how a command
   // reaches it: 'full' (the session host runs it: any command), 'words' (only its skills, as words) or 'none'.
-  async function sessionOf({ channel, ref }) {
-    const data = JSON.parse(await knowing((d) => ref != null || (d.channels ?? []).some((x) => x.name === channel)));
+  // `folder: false`: the folder isn't wanted (a stop), so the conversation isn't read for it (cwd is null).
+  async function sessionOf({ channel, ref }, { folder = true } = {}) {
+    const taskIn = (d) => (d.channels ?? []).flatMap((c) => c.tasks ?? []).find((x) => (x.id ?? `${x.machine}/${x.session_id}`) === ref);
+    const data = JSON.parse(await knowing((d) => (ref != null ? Boolean(taskIn(d)) : (d.channels ?? []).some((x) => x.name === channel))));
     if (ref != null) {
       need(ref, REF, 'a task');
-      const t = (data.channels ?? []).flatMap((c) => c.tasks ?? []).find((x) => (x.id ?? `${x.machine}/${x.session_id}`) === ref);
+      const t = taskIn(data);
       if (!t) throw new Error('That task is gone.');
       const local = t.machine === data.machine;
-      const cwd = local && t.session_id ? (await conv(t.session_id)).th?.facts().cwd ?? null : null;
+      const cwd = folder && local && t.session_id ? (await conv(t.session_id)).th?.facts().cwd ?? null : null;
       const mine = Boolean(host) && local && t.runs_on === 'host';
       const how = !local ? 'none' : mine ? 'full' : 'words';
       return { task: t, ref, hosted: mine, cwd: cwd && existsSync(cwd) ? cwd : null, how, why: !local ? `This task runs on ${t.machine}: commands can’t reach it from here.` : null };
@@ -1678,9 +1685,9 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const c = (JSON.parse(await knowing((d) => (d.channels ?? []).some((x) => x.name === channel))).channels ?? []).find((x) => x.name === channel);
     if (!c) return done({ error: 'That channel is gone.' }, 422);
     const mine = c.chat?.runs_on === 'host';
-    await hostNow();
     // Opening a channel starts nothing and moves nothing.
     if (path === 'chat-open') return done({ ok: true, started: false });
+    // A stop goes to the host at once: it says itself when it has no such session.
     if (path === 'chat-stop') {
       // Nothing of it runs, so there is nothing to stop.
       if (!mine) return done({ ok: true });
@@ -1688,6 +1695,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       lookList({ all: true });
       return done({ ok: true });
     }
+    await hostNow();
     let session = mine ? c.chat.session_id : null;
     let moved = false;
     // A chat the host doesn't know (the list is a moment old, or it was given back since) is asked about again.
@@ -1759,9 +1767,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       }
       try { await host.answer(h.id, record.id, result); } catch (err) { return { code: 409, body: { error: err.message } }; }
       // A task's question was news for its channel: the store takes that back.
+      // Behind the answer: the page has it at once.
       const machine = listText ? JSON.parse(listText).machine : null;
-      if (!features && machine && !hostedChats.has(h.id)) await run(['answered', `${machine}/${h.id}`]).catch((err) => log(err.message));
-      lookList({ all: true });
+      const taken = !features && machine && !hostedChats.has(h.id) ? run(['answered', `${machine}/${h.id}`]).catch((err) => log(err.message)) : Promise.resolve();
+      taken.then(() => lookList({ all: true }));
       return { code: 200, body: { ok: true } };
     }
     return null;
@@ -1769,14 +1778,30 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
 
   // The task on another computer a request is about, when that computer can be asked: by its session or ref.
   const farTask = async (named) => (far?.can('task-web') && typeof named === 'string' ? awayOf(named.split('/').pop()) : null);
-  // Asks it there, and answers the page with what it said. What was changed there is read back at once.
+  // What a far task has that changes seldom (its commands and models, its MCP servers) or that a menu shows the moment
+  // it opens (what fills its context, what it has used), as its computer last answered: given at once, and asked
+  // again behind it, so the next opening has the newer answer. One kept longer than FAR_KEEP says is waited for.
+  const farKept = new Map(); // `${ref} ${path} ${query}` → { at, r, going }
+  const keepable = (r) => { if (r.code !== 200 || !r.type.startsWith('application/json')) return false; try { return !JSON.parse(`${r.body}`).error; } catch { return false; } };
+  function farGet(away, path, query) {
+    const ask = () => far.web(away.ref, { method: 'GET', path, query, data: null });
+    if (!FAR_KEEP[path]) return ask();
+    const key = `${away.ref} ${path} ${new URLSearchParams(Object.entries(query).filter(([k]) => k !== 'ref' && k !== 'session').sort()).toString()}`;
+    const had = farKept.get(key) ?? {};
+    if (!had.going) {
+      had.going = ask().then((r) => { if (keepable(r)) farKept.set(key, { at: Date.now(), r }); else if (!had.r) farKept.delete(key); return r; }).finally(() => { had.going = null; });
+      farKept.set(key, had);
+    }
+    if (had.r && Date.now() - had.at < FAR_KEEP[path]) { had.going.catch((err) => log(`far ${path} of ${away.ref}: ${err.message}`)); return Promise.resolve(had.r); }
+    return had.going;
+  }
+  // Asks it there, and answers the page with what it said, as soon as it has. What was changed there is read back
+  // behind the answer: its transcript, then the conversation and the list the pages are told.
   async function onward(res, away, method, path, query, data) {
-    const r = await far.web(away.ref, { method, path, query, data });
+    const r = method === 'GET' ? await farGet(away, path, query) : await far.web(away.ref, { method, path, query, data });
     if (method === 'POST') {
       const session = away.ref.split('/').pop();
-      await far.sync(away.ref, { ms: 0 });
-      look(session);
-      lookList({ all: true });
+      far.caughtUp(away.ref).then(() => { look(session); lookList({ all: true }); }).catch((err) => log(`far ${away.ref}: ${err.message}`));
     }
     let out = r.body;
     // A download over what one answer from there holds is said as that.
@@ -2207,8 +2232,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const data = await body(req);
     if (path === 'mark') {
       try { marks.set(data.key, data); } catch (err) { return send(res, 422, { error: err.message }); }
-      await fresh({ all: true });
-      return send(res, 200, { ok: true });
+      // Kept: the pages are told behind the answer.
+      send(res, 200, { ok: true });
+      lookList({ all: true });
+      return undefined;
     }
     // A new task's files go with its brief, which is read where it starts: on this computer.
     if (path === 'task-start' && data.files?.length && data.machine) return send(res, 422, { error: 'Files can’t go with a task on another computer yet. Remove them, or start it here.' });
@@ -2329,7 +2356,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     }
     if (path === 'task-send' || path === 'task-stop') {
       // A task the session host runs.
-      const s = host ? await sessionOf({ ref: need(data.ref, REF, 'a task') }).catch(() => null) : null;
+      // A stop goes to the host as it is: the conversation isn't read for its folder first.
+      const s = host ? await sessionOf({ ref: need(data.ref, REF, 'a task') }, { folder: path !== 'task-stop' }).catch(() => null) : null;
       if (s?.hosted) {
         if (path === 'task-stop') {
           try { await host.interrupt(s.task.session_id); } catch (err) { return send(res, 502, { error: err.message }); }

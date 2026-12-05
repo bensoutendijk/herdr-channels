@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [4.8.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.7.0...v4.8.0) (2026-12-05)
+
+### Features
+
+* Clicks show at once: picks, answers, task and channel actions, and tasks on another computer answer far sooner ([#165](https://github.com/bensoutendijk/herdr-channels/issues/165)) ([1172a0e](https://github.com/bensoutendijk/herdr-channels/commit/1172a0ef72e391410d5c6b609e797b00ca7556bd))
+
 ## [4.7.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.6.0...v4.7.0) (2026-12-05)
 
 ### Features
