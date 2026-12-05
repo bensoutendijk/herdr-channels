@@ -72,16 +72,27 @@ export const alive = (pid) => {
 
 // When each of these processes started (ms), by pid, from one `ps` (in UTC, as Claude Code writes procStart). A pid
 // that isn't running is left out; null when ps can't say at all.
-export function procStarts(pids) {
+// On macOS `ps` takes a tenth of a second, and a process that keeps running (the web app, `worker serve`) lists often:
+// what ps said of a pid is kept for STARTS_MS, and only pids not asked about since are asked. A pid given to another
+// process within that time is found out at the next asking.
+export const STARTS_MS = 30_000;
+const started = new Map(); // pid → { at, start }
+export function procStarts(pids, { run = spawnSync, now = Date.now() } = {}) {
   if (!pids.length) return new Map();
-  const r = spawnSync('ps', ['-o', 'pid=,lstart=', '-p', pids.join(',')], { encoding: 'utf8', env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' }, timeout: 5000 });
-  if (r.error || typeof r.stdout !== 'string') return null;
-  const out = new Map();
-  for (const line of r.stdout.split('\n')) {
-    const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
-    const at = m ? Date.parse(`${m[2]} UTC`) : NaN;
-    if (Number.isFinite(at)) out.set(Number(m[1]), at);
+  const ask = pids.filter((p) => !(now - (started.get(p)?.at ?? -Infinity) < STARTS_MS));
+  if (ask.length) {
+    const r = run('ps', ['-o', 'pid=,lstart=', '-p', ask.join(',')], { encoding: 'utf8', env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' }, timeout: 5000 });
+    if (r.error || typeof r.stdout !== 'string') return null;
+    for (const p of ask) started.delete(p); // one not running now isn't kept: it is asked about again
+    for (const line of r.stdout.split('\n')) {
+      const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+      const at = m ? Date.parse(`${m[2]} UTC`) : NaN;
+      if (Number.isFinite(at)) started.set(Number(m[1]), { at: now, start: at });
+    }
+    for (const [p, s] of started) if (!(now - s.at < STARTS_MS)) started.delete(p);
   }
+  const out = new Map();
+  for (const p of pids) { const s = started.get(p)?.start; if (s != null) out.set(p, s); }
   return out;
 }
 

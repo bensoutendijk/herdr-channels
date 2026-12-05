@@ -110,6 +110,48 @@ test('a task on another computer is filed, listed where it stands, read, and its
   assert.ok(JSON.parse(readFileSync(join(far.dir, 'channels.json'), 'utf8')).channels[0].tasks[0].dismissed_at);
 });
 
+// The web app and `worker serve` answer the list, a far task's calls and a read in their own process (inProcess): what
+// they get is what the command prints, without a node start or loading the adapter again for each.
+const IN_PROCESS = (cli) => `
+import * as C from ${JSON.stringify(cli)};
+const deps = C.defaultDeps();
+const spawned = [];
+const run = C.inProcess({ dir: C.channelsDir(deps.home), deps, run: async (args) => { spawned.push(args[0]); return { code: 0, out: 'spawned', err: '' }; } });
+const [ref, input] = JSON.parse(process.argv[1]);
+const out = {};
+for (let i = 0; i < 2; i++) out.list = (await run(['list', '--all', '--json'])).out;
+out.read = (await run(['read', ref, '--json'])).out;
+out.transcript = (await run(['transcript', ref, '--from', '0'])).out;
+out.web = (await run(['task-web', ref, '-'], { input })).out;
+out.wrong = await run(['task-web', 'far/not-a-session!', '-'], { input });
+out.other = (await run(['create', 'x'])).out;
+out.spawned = spawned;
+console.log(JSON.stringify(out));
+`;
+test('what the web app asks over and over is answered in its own process, as the command answers it', (t) => {
+  const { hub, far, ok, job, tick } = setup(t);
+  job({ state: 'done', detail: 'counted', output: { result: 'There are 12 files.' } });
+  ok(['create', 'storefront']);
+  ok(['file', 'storefront', `far/${ID}`]);
+  tick();
+  writeFileSync(join(far.home, 'projects', 'notes.txt'), 'twelve\n');
+  const input = JSON.stringify({ method: 'GET', path: 'files/read', query: { session: ID, path: 'notes.txt' } });
+  const adapter = join(hub.home, '..', 'adapter.mjs');
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', IN_PROCESS(cli), JSON.stringify([`far/${ID}`, input])], { encoding: 'utf8', env: { ...process.env, ...hub.env, CHANNELS_ADAPTER: adapter }, timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  const got = JSON.parse(r.stdout.trim().split('\n').pop());
+  const same = (a, b) => assert.deepEqual(JSON.parse(a), JSON.parse(b));
+  same(got.list, ok(['list', '--all', '--json']));
+  same(got.read, ok(['read', `far/${ID}`, '--json']));
+  same(got.transcript, ok(['transcript', `far/${ID}`, '--from', '0']));
+  assert.equal(JSON.parse(gunzipSync(Buffer.from(JSON.parse(got.web).gz, 'base64'))).text, 'twelve\n');
+  // What goes wrong is said as the command says it; anything else is the command, started.
+  assert.equal(got.wrong.code, 1);
+  assert.match(got.wrong.err, /isn't a session id/);
+  assert.equal(got.other, 'spawned');
+  assert.deepEqual(got.spawned, ['create']);
+});
+
 test('the chat hears a far task finish, and not what a store from elsewhere had already shown', (t) => {
   const { hub, ok, job, store, tick, list } = setup(t);
   job({ state: 'working', detail: 'counting' });
@@ -246,7 +288,10 @@ test('what is done to a task on another computer is done by this code there: sto
   assert.equal((await post('job-stop', { session: ID, job: 'b1' })).status, 200);
   assert.equal((await post('session-set', { ref: `far/${ID}`, mode: 'plan' })).status, 200);
   assert.deepEqual(did, [['answer', 'req-1', 'allow', 'session'], ['interrupt', ID], ['stop-job', 'b1'], ['mode', 'plan']]);
-  assert.equal((await get('state')).hosted[ID].mode, 'plan');
+  // The page has its answer before the far end is read back: the list says so a moment later.
+  let mode = null;
+  for (let i = 0; i < 50 && mode !== 'plan'; i++) { mode = (await get('state')).hosted[ID].mode; if (mode !== 'plan') await new Promise((done) => setTimeout(done, 20)); }
+  assert.equal(mode, 'plan');
 
   assert.equal((await get(`context?ref=far/${ID}`)).percentage, 40);
   assert.equal((await get(`commands?ref=far/${ID}`)).how, 'full');
@@ -260,7 +305,9 @@ test('what is done to a task on another computer is done by this code there: sto
   assert.ok(no.status >= 400);
   assert.match((await no.json()).error, /far runs an older channels/);
   assert.match((await get(`files/list?session=${ID}`)).error, /older channels/);
-  assert.match((await get(`commands?ref=far/${ID}`)).why, /older channels/);
+  // What its commands were is kept a while, and given at once; asked again behind, it isn't changed by a refusal.
+  assert.equal((await get(`commands?ref=far/${ID}`)).how, 'full');
+  assert.match((await get(`mcp?ref=far/${ID}`)).why, /older channels/);
   const changes = await get(`changes?session=${ID}`);
   assert.match(changes.git.why, /older channels/);
   assert.deepEqual(changes.edits, []);
