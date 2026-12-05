@@ -30,6 +30,7 @@ import { highlight } from './highlight.js';
 import { ic, st } from './icons.js';
 import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
 import { jobsOf, workHtml as stripHtml } from './work.js';
+import { newerHosted, mergeHosted, STOP, stopShown } from './stop.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
 import { answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
 import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
@@ -52,6 +53,8 @@ const S = {
   pending: new Map(), // channel id, or a task's ref → [{ text, at }] sent and not yet in the transcript
   shells: new Map(), // id → a `!` command the server is running, or has just run: what it printed, as lines
   partials: new Map(), // session id → the words a chat the host runs is writing now
+  stops: new Map(), // session id → a Stop given here (web/stop.js): asked, or answered and not yet borne out by its news
+  jobStops: new Map(), // `${session} ${job}` → when a background job was asked to stop
   doing: new Map(), // session id → what its turn is doing: { phase, tokens, thought }
   links: new Map(), // session id → how links are drawn in what it is writing
   note: null, // { channel, text }: a line about the last message sent to a chat (it moved)
@@ -119,7 +122,72 @@ const HERE = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const farHosted = (t) => (t?.session_id && S.data?.machine && t.machine !== S.data.machine ? S.data.hosted?.[t.session_id] ?? null : null);
 const hostedHere = (t) => t?.runs_on === 'host' && (!S.data?.machine || t.machine === S.data.machine || Boolean(farHosted(t) && !farHosted(t).old));
 // For a task on another computer, its host there says whether it is working, sooner than the list does.
-const taskBusy = (t) => { const h = farHosted(t); return h && !h.old && !h.down ? Boolean(h.working) : t?.standing === 'working'; };
+// One here that the host runs is as its host last said, which comes as it changes; the list's word comes seconds later.
+const taskBusy = (t) => {
+  const h = farHosted(t) ?? (t?.runs_on === 'host' && t.session_id ? S.data?.hosted?.[t.session_id] : null);
+  return (h && !h.old && !h.down ? Boolean(h.working) : t?.standing === 'working') && stopOf(t?.session_id) !== 'stopped';
+};
+// How a Stop given here is drawn now (web/stop.js): 'stopping', 'stopped', or null once the session's news has it.
+function stopOf(sid) {
+  const stop = sid ? S.stops.get(sid) : null;
+  if (!stop) return null;
+  const h = S.data?.hosted?.[sid] ?? null;
+  const busy = Boolean(S.threads.get(sid)?.working) || Boolean(h && !h.down && !h.old && h.working);
+  const shown = stopShown(stop, { busy, hosted: h });
+  if (shown === null && stop.phase === 'done') S.stops.delete(sid);
+  return shown;
+}
+// The Stop button: "Stopping…", not to be pressed again, in its own place while the stop is asked; gone once stopped.
+function drawStop(el, busy, shown) {
+  el.hidden = !busy || shown === 'stopped';
+  el.disabled = shown === 'stopping';
+  const html = shown === 'stopping' ? 'Stopping…' : '<span class="sq"></span>Stop';
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+const LATE_STOP = 'The stop hasn’t been confirmed yet, so it may still be working. Stop again, or wait.';
+// Stop, shown at once and held until the server answers (`path` and `data` say what to post). A stop asked already
+// is left to finish. Answers when the server has.
+function askStop(sid, path, data, { pan = false, next = false } = {}) {
+  if (!sid) return post(path, data);
+  const had = S.stops.get(sid);
+  if (had?.phase === 'asking' && !had.late) return had.going;
+  const stop = { at: Date.now(), phase: 'asking' };
+  S.stops.set(sid, stop);
+  render();
+  const late = setTimeout(() => { if (S.stops.get(sid) === stop && stop.phase === 'asking') { stop.late = true; trouble(LATE_STOP, { pan }); } }, STOP.lateMs);
+  stop.going = post(path, data, { quiet: true }).then((r) => {
+    clearTimeout(late);
+    if (S.stops.get(sid) !== stop) return r;
+    if (stop.late && S.trouble === LATE_STOP) S.trouble = null;
+    if (!r || r.error) { S.stops.delete(sid); trouble(r?.error ?? 'It wasn’t stopped.', { pan }); return null; }
+    // Sent now (a queued message): the next turn is under way, and shows as it comes.
+    if (next) { S.stops.delete(sid); render(); return r; }
+    // Stopped: drawn so from this answer, whatever older news still says, until its own news agrees.
+    Object.assign(stop, { phase: 'done', done: Date.now(), late: false, n: r.hosted?.n ?? null });
+    if (r.hosted && S.data) S.data.hosted = { ...S.data.hosted, [sid]: newerHosted(S.data.hosted?.[sid], r.hosted) };
+    render();
+    return r;
+  });
+  return stop.going;
+}
+// A background job asked to stop: until it is seen to have ended, or for as long as a stop may take.
+function jobStopping(sid, id) {
+  const at = S.jobStops.get(`${sid} ${id}`);
+  if (at == null) return false;
+  const th = S.threads.get(sid);
+  const still = th && jobsOf(th, S.live.get(sid) ?? {}).running.some((j) => j.id === id || (S.live.get(sid)?.[j.id]?.subs ?? []).some((x) => x.id === id));
+  if (still) return true;
+  S.jobStops.delete(`${sid} ${id}`);
+  return false;
+}
+// A message sent after a Stop waits for the stop to be done, so the stop can't end the turn it starts; then the stop
+// is forgotten, and the new turn shows as working.
+async function afterStop(sid) {
+  const stop = sid ? S.stops.get(sid) : null;
+  if (!stop) return;
+  if (stop.phase === 'asking') await stop.going;
+  if (S.stops.get(sid) === stop) S.stops.delete(sid);
+}
 const where = () => (HERE ? 'this computer' : S.data?.machine || 'the server');
 const liveTasks = (c) => (c?.tasks ?? []).filter((t) => !t.dismissed && !t.superseded_by);
 const needs = (t) => t.standing === 'needs';
@@ -242,6 +310,8 @@ function connect() {
   S.source = src;
   src.addEventListener('state', (e) => {
     const next = JSON.parse(e.data);
+    // The list was read a moment ago: what the host has said of a session since is newer.
+    if (next.hosted) next.hosted = mergeHosted(S.data?.hosted, next.hosted);
     for (const name of finished(S.data, next)) if (name !== current()?.name || document.hidden) S.fresh.add(name);
     S.data = next;
     S.hash = e.lastEventId || '';
@@ -263,6 +333,16 @@ function connect() {
     if (!d.text || !had || !document.querySelector(`[data-writing="${d.session}"]`)) render();
   });
   src.addEventListener('progress', (e) => progressed(JSON.parse(e.data)));
+  // How a session the host runs stands, the moment it changes (working or not, its queue).
+  src.addEventListener('hosted', (e) => {
+    const d = JSON.parse(e.data);
+    if (!S.data) return;
+    const had = S.data.hosted?.[d.id];
+    const h = newerHosted(had, d.view);
+    if (h === had) return;
+    S.data.hosted = { ...S.data.hosted, [d.id]: h };
+    render();
+  });
   src.addEventListener('shells', (e) => { S.shells = new Map(); for (const d of JSON.parse(e.data)) takeShell(d); render(); });
   src.addEventListener('shell', (e) => { takeShell(JSON.parse(e.data)); drawShells(); });
   src.addEventListener('shell-gone', (e) => { S.shells.delete(JSON.parse(e.data).id); render(); });
@@ -825,6 +905,9 @@ const planDock = (plan, who, yes, no) => `<div class="dock" role="group" aria-la
 
 // A conversation's items as HTML. `chat` is the channel whose chat this is (null for a task's own view).
 function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
+  // Stopped from here: not working, whatever older news says; what it was writing stays as it was until it is read.
+  const halted = Boolean(th?.working) && stopOf(th.session) === 'stopped';
+  if (halted) th = { ...th, working: false, running: [], turnAt: null };
   const known = chat ? tasksFor(chat) : [];
   const { link, seen } = linker({ tasks: known.map((t) => ({ ...t, ref: refOf(t), live: !t.dismissed && !t.superseded_by })), channels: allChannels().map((c) => c.name), taskHtml: taskLink, channelHtml: channelLink });
   const links = chat ? link : (s) => s;
@@ -942,7 +1025,9 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     }
     // Its reply is done and only what it left running keeps it going: the strip says that, not "Working".
     const behind = !whole && !pending.length && th?.replied && jobsOf(th, S.live.get(sid) ?? {}).running.length;
-    if (!behind) out.push(...liveHtml(th, sid));
+    if (!behind || stopOf(sid) === 'stopping') out.push(...liveHtml(th, sid));
+  } else if (halted && S.partials.get(th.session) && !(last?.t === 'ai' && S.partials.get(th.session).trim().endsWith(last.text))) {
+    out.push(`<div class="writing" data-writing="${esc(th.session)}">${writingHtml(th.session).join('')}</div>`);
   } else if (chat && !asks && last?.t === 'ai') {
     // One question at a time: the task the chat just spoke of when it waits on you, else the one waiting longest.
     const waiting = liveTasks(chat.everything ? { tasks: everyTask() } : chat).filter(needs);
@@ -988,6 +1073,7 @@ function progressed({ session, ...at }) {
   }
 }
 function liveHtml(th, sid) {
+  if (stopOf(sid) === 'stopping') return [`<div class="live" role="status">${st.w}<span>Stopping…</span></div>`];
   const calls = th?.working ? (th.running ?? []).slice(-4) : [];
   const open = S.open.has(`think:${sid}`);
   if (!calls.length) return [turnLine({ sid: sid ?? '', spin: st.w, clock: clock(th?.turnAt), at: S.doing.get(sid), open, chevron: ic(open ? 'down' : 'right', 13) })];
@@ -1314,14 +1400,15 @@ function render() {
   const c = current();
   shellCards($('#shells'), c ? `chat:${c.name}` : null, c?.chat?.session_id);
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
-  const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
+  const halt = stopOf(c?.chat?.session_id);
+  const working = (Boolean(th?.working) && halt !== 'stopped') || (S.pending.get(c?.id)?.length ?? 0) > 0;
   put('above', `${S.trouble && !S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${warnHtml('say')}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}${queueHtml({ sid: c.chat?.session_id, box: 'say', info: S.data?.hosted?.[c.chat?.session_id] })}` : ''}`);
   const box = $('#cmp');
   box.hidden = !c || Boolean(c.archived_at);
   if (c) {
     const held = chatPrompt(c);
     $('#say').placeholder = held && held.kind !== 'elicitation' ? (held.kind === 'question' ? 'Or answer in your own words' : 'Or say what to do instead') : boxWords('say', working) ?? (working ? 'Enter to send into this turn' : `Message ${c.everything ? 'Everything' : `#${c.name}`}`);
-    $('#stop').hidden = !th?.working;
+    drawStop($('#stop'), Boolean(th?.working), halt);
     drawControls('say');
   }
   // A linked message is scrolled to once, when its conversation first holds it. Otherwise a chat read at its end
@@ -1374,7 +1461,7 @@ function render() {
     S.panKey = S.route.task;
     $('#pan-cmp').hidden = !t || !readable(t);
     if (t) drawControls('tsay');
-    $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && taskBusy(t));
+    drawStop($('#tstop'), Boolean(t && hostedHere(t) && !t.dismissed && taskBusy(t)), stopOf(t?.session_id));
     $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && taskBusy(t)));
     if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : taskAsk(t)?.kind === 'permission' || taskAsk(t)?.plan ? 'Or say what to do instead' : needs(t) ? 'Or answer in your own words' : boxWords('tsay', taskBusy(t)) ?? 'Message this task';
   }
@@ -1528,6 +1615,7 @@ async function say(text, files = [], { later = false } = {}) {
   const f = $('#feed');
   f.scrollTop = f.scrollHeight;
   S.note = null;
+  await afterStop(c.chat?.session_id);
   const r = await post('chat-send', { channel: c.name, text: words, files: files.map((f) => f.id), ...(later ? { later } : {}) });
   if (r?.note) { S.note = { channel: c.id, text: r.note }; render(); }
   // A command the server runs shows in a card of its own from here on.
@@ -1550,6 +1638,7 @@ async function tell(ref, text, files = [], { later = false } = {}) {
   render();
   const f = $('#tfeed');
   if (f) f.scrollTop = f.scrollHeight;
+  await afterStop(taskByRef(ref)?.session_id);
   const r = await post('task-send', { ref, text: words, files: files.map((f) => f.id), ...(later ? { later } : {}) });
   if (r?.shell) { S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p !== mine)); render(); }
   if (!r) {
@@ -2160,7 +2249,7 @@ function takeShell(d) {
 // The ones to show under a conversation: all of them, less one the conversation itself now shows.
 const shellsOf = (key, th) => [...S.shells.values()].filter((r) => r.key === key && !(r.state === 'sent' && th?.items?.some((i) => i.t === 'shell' && i.command === r.command.trim() && Date.parse(i.at) >= Date.parse(r.at) - 5000)));
 const shellStatus = (r) => {
-  if (r.state === 'running') return r.stopping ? 'Stopping…' : `<span>Running</span> <span class="mut" data-since="${esc(r.at)}">${elapsed(r.at)}</span>`;
+  if (r.state === 'running') return r.stopping || r.asked ? 'Stopping…' : `<span>Running</span> <span class="mut" data-since="${esc(r.at)}">${elapsed(r.at)}</span>`;
   const how = r.code ? (r.code === 130 || r.code === 137 || r.code === 143 ? 'Stopped' : `Failed (exit ${Number(r.code)})`) : 'Done';
   if (r.state === 'sending') return `${how} · giving it to the session`;
   if (r.state === 'sent') return `${how} · the session takes it when it is free`;
@@ -2193,7 +2282,7 @@ function shellCards(box, key, sid) {
       box.append(el);
     }
     const status = shellStatus(r);
-    const buttons = `${r.lines.some(Boolean) ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}${r.state === 'running' && r.stoppable ? `<button class="code-cp shstop" data-act="shell-stop" data-id="${esc(r.id)}"><span class="sq"></span>Stop</button>` : ''}${r.state === 'unsent' ? `<button class="code-cp" data-act="shell-retry" data-id="${esc(r.id)}">Try again</button>` : ''}${r.state === 'sent' || r.state === 'unsent' ? `<button class="code-cp" data-act="shell-dismiss" data-id="${esc(r.id)}">Dismiss</button>` : ''}`;
+    const buttons = `${r.lines.some(Boolean) ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}${r.state === 'running' && r.stoppable ? `<button class="code-cp shstop" data-act="shell-stop" data-id="${esc(r.id)}"${r.stopping || r.asked ? ' disabled' : ''}><span class="sq"></span>Stop</button>` : ''}${r.state === 'unsent' ? `<button class="code-cp" data-act="shell-retry" data-id="${esc(r.id)}">Try again</button>` : ''}${r.state === 'sent' || r.state === 'unsent' ? `<button class="code-cp" data-act="shell-dismiss" data-id="${esc(r.id)}">Dismiss</button>` : ''}`;
     const st = el.querySelector('.shst');
     if (st.was !== status) { st.was = status; st.innerHTML = status; }
     const bt = el.querySelector('.shbtns');
@@ -2244,7 +2333,7 @@ const clearedAt = (sid) => { try { return Number(localStorage.getItem(`cleared:$
 function workHtml(sid, th) {
   // The host that runs a session can end one of these; one running anywhere else is stopped there.
   const here = S.data?.hosted?.[sid] && !S.data.hosted[sid].down && !S.data.hosted[sid].old;
-  return stripHtml({ sid, th, live: S.live.get(sid) ?? {}, open: S.workOpen, unseen: S.unseen.get(sid) ?? null, cleared: clearedAt(sid), stoppable: (j) => Boolean(here) && !j.fg, md: (text) => bubbles(text, (x) => x).map((b) => b.html).join('') });
+  return stripHtml({ sid, th, live: S.live.get(sid) ?? {}, open: S.workOpen, unseen: S.unseen.get(sid) ?? null, cleared: clearedAt(sid), stoppable: (j) => Boolean(here) && !j.fg, stopping: (id) => jobStopping(sid, id), md: (text) => bubbles(text, (x) => x).map((b) => b.html).join('') });
 }
 // The conversations on screen that have something running are asked how it is going: every second for a command the
 // turn waits on (every few for one on another computer), every three for what runs beside it.
@@ -2477,7 +2566,7 @@ function pageCommandHtml(o) {
   if (o.what === 'tasks') {
     const th = o.sid ? S.threads.get(o.sid) : null;
     const h = S.data?.hosted?.[o.sid];
-    return jobsDialog({ sid: o.sid, jobs: th?.jobs ?? [], running: new Set(jobsOf(th, S.live.get(o.sid) ?? {}).running.map((j) => j.id)), stoppable: Boolean(h && !h.down && !h.old), age });
+    return jobsDialog({ sid: o.sid, jobs: th?.jobs ?? [], running: new Set(jobsOf(th, S.live.get(o.sid) ?? {}).running.map((j) => j.id)), stoppable: Boolean(h && !h.down && !h.old), stopping: (id) => jobStopping(o.sid, id), age });
   }
   const d = S.cmds.get(keyOf(o.box));
   return commandsDialog({ box: o.box, only: o.what, commands: d?.commands ?? [], loading: !d || d.loading, keys: KEYS.filter(([what]) => /Send|new line|commands|shell|Talk|last message|Stop/.test(what)) });
@@ -3098,7 +3187,17 @@ const ACTS = {
     S.overlay = null;
     if (o.box === 'say') say(words); else tell(S.route.task, words);
   },
-  'job-stop': (el) => { el.disabled = true; post('job-stop', { session: el.dataset.sid, job: el.dataset.job }).then((ok) => { if (!ok) el.disabled = false; setTimeout(() => pollWork({ now: true }), 400); }); },
+  // "Stopping" at once, kept through redraws until it has ended (or the server says why it can't).
+  'job-stop': (el) => {
+    const key = `${el.dataset.sid} ${el.dataset.job}`;
+    if (jobStopping(el.dataset.sid, el.dataset.job)) return;
+    const at = Date.now();
+    S.jobStops.set(key, at);
+    render();
+    const pan = Boolean(el.closest('#pan'));
+    setTimeout(() => { if (S.jobStops.get(key) === at) { S.jobStops.delete(key); trouble('It hasn’t stopped yet. Stop it again, or check /tasks.', { pan }); } }, STOP.lateMs);
+    post('job-stop', { session: el.dataset.sid, job: el.dataset.job }).then((ok) => { if (!ok) { S.jobStops.delete(key); render(); } setTimeout(() => pollWork({ now: true }), 400); });
+  },
   'work-toggle': (el) => {
     const { key } = el.dataset;
     const apart = /:(todos|finished)$/;
@@ -3110,7 +3209,14 @@ const ACTS = {
   },
   'work-clear': (el) => { try { localStorage.setItem(`cleared:${el.dataset.sid}`, String(Date.now())); } catch { /* storage is off: it stays */ } render(); },
   think: (el) => { const id = `think:${el.dataset.sid}`; if (S.open.has(id)) S.open.delete(id); else S.open.add(id); render(); },
-  'shell-stop': (el) => post('shell-stop', { id: el.dataset.id }),
+  // "Stopping…" on the card at once; back to running, with the reason, if the server can't.
+  'shell-stop': (el) => {
+    const r = S.shells.get(el.dataset.id);
+    if (!r || r.asked) return;
+    r.asked = true;
+    drawShells();
+    post('shell-stop', { id: el.dataset.id }).then((ok) => { if (!ok && S.shells.get(r.id)) { S.shells.get(r.id).asked = false; drawShells(); } });
+  },
   'shell-retry': (el) => post('shell-retry', { id: el.dataset.id }),
   'shell-dismiss': (el) => post('shell-dismiss', { id: el.dataset.id }),
   'shell-key': (el) => post('shell-input', { id: el.dataset.id, key: el.dataset.key }),
@@ -3261,9 +3367,16 @@ const ACTS = {
   'task-menu': (el) => menuUnder(el, taskItems(S.route.task, { head: true })),
   'task-rename': (el) => { const t = taskByRef(el.dataset.ref); S.overlay = { kind: 'rename-task', ref: el.dataset.ref, name: t?.name ?? '' }; render(); const i = $('#rt-name'); i?.focus(); i?.select(); },
   'task-move': async (el) => { const ref = el.dataset.ref; S.overlay = null; if (await post('task-move', { ref, channel: el.dataset.channel })) go({ channel: el.dataset.channel, pane: 'tasks', task: ref }, { replace: true }); },
-  'task-stop': () => { if (S.route.task) post('task-stop', { ref: S.route.task }); },
-  stop: () => { const c = current(); if (c) post('chat-stop', { channel: c.name }); },
-  'q-now': (el) => { el.disabled = true; post('queue-now', { session: el.dataset.sid, uuid: el.dataset.uuid }).then((ok) => { if (!ok) el.disabled = false; }); },
+  'task-stop': () => { if (S.route.task) askStop(taskByRef(S.route.task)?.session_id, 'task-stop', { ref: S.route.task }, { pan: true }); },
+  stop: () => { const c = current(); if (c) askStop(c.chat?.session_id, 'chat-stop', { channel: c.name }); },
+  // Send now: the turn under way stops ("Stopping…" at once), and the message is the next.
+  'q-now': (el) => {
+    el.disabled = true;
+    const sid = el.dataset.sid;
+    const data = { session: sid, uuid: el.dataset.uuid };
+    const busy = (S.data?.hosted?.[sid]?.state ?? 'idle') !== 'idle';
+    (busy ? askStop(sid, 'queue-now', data, { pan: Boolean(el.closest('#pan')), next: true }) : post('queue-now', data)).then((ok) => { if (!ok) el.disabled = false; });
+  },
   'q-edit': (el) => takeBack(el, true),
   'q-remove': (el) => takeBack(el, false),
   'run-bg': (el) => { el.disabled = true; post('run-background', { session: el.dataset.sid, use: el.dataset.use }).then((ok) => { el.disabled = false; if (ok) setTimeout(() => pollWork({ now: true }), 500); }); },

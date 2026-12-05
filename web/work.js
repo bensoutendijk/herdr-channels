@@ -68,8 +68,9 @@ function openHtml(j, f, { unseen, md }) {
   return `<div class="work-open">${phases || line(none ?? (done ? j.summary || 'Nothing more is recorded.' : 'Starting.'))}</div>`;
 }
 
-// `open` is what the person opened or shut, by `<session>:<key>`; `stoppable(job)` whether it can be stopped here.
-export function workHtml({ sid, th, live = {}, open = {}, unseen = null, cleared = 0, stoppable = () => false, md = (s) => `<p>${esc(s)}</p>`, now = Date.now() }) {
+// `open` is what the person opened or shut, by `<session>:<key>`; `stoppable(job)` whether it can be stopped here;
+// `stopping(id)` whether it was asked to stop and hasn't yet.
+export function workHtml({ sid, th, live = {}, open = {}, unseen = null, cleared = 0, stoppable = () => false, stopping = () => false, md = (s) => `<p>${esc(s)}</p>`, now = Date.now() }) {
   if (!sid || !th) return '';
   const todos = th.todos ?? [];
   const left = todos.filter((t) => t.state !== 'completed');
@@ -77,6 +78,7 @@ export function workHtml({ sid, th, live = {}, open = {}, unseen = null, cleared
   if (!left.length && !going.length && !finished.length) return '';
   const key = (id) => `${sid}:${id}`;
   const isOpen = (id, otherwise = false) => open[key(id)] ?? otherwise;
+  const stopBtn = (id, name) => (stopping(id) ? `<button type="button" class="ib work-stop" disabled aria-label="Stopping ${esc(name)}" title="Stopping…">${st.w}</button>` : `<button type="button" class="ib work-stop" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(id)}" aria-label="Stop ${esc(name)}" title="Stop this"><span class="sq"></span></button>`);
   const toggle = (id, shown, cls, inner) => `<button type="button" class="work-row${cls}" data-act="work-toggle" data-key="${esc(key(id))}" aria-expanded="${shown}">${inner}${ic(shown ? 'down' : 'right', 13)}</button>`;
   const out = [];
   if (left.length) {
@@ -94,12 +96,12 @@ export function workHtml({ sid, th, live = {}, open = {}, unseen = null, cleared
     const mark = !done ? st.w : j.state === 'failed' ? st.f : j.state === 'stopped' ? st.d : st.r;
     const time = done ? `<span class="e">${esc(lasted(j))}</span>` : j.at ? `<span class="e" data-since="${esc(j.at)}">${running(j.at, now)}</span>` : '';
     const row = toggle(j.id, shown, ' job', `${mark}<span class="who"><span class="top"><span class="n">${esc(j.name)}</span><span class="k">${KINDS[j.kind] ?? 'Job'}</span></span>${doing ? `<span class="d">${esc(doing)}</span>` : ''}</span>${time}`);
-    out.push(!done && stoppable(j) ? `<div class="work-line">${row}<button type="button" class="ib work-stop" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(j.id)}" aria-label="Stop ${esc(j.name)}" title="Stop this"><span class="sq"></span></button></div>` : row);
+    out.push(!done && stoppable(j) ? `<div class="work-line">${row}${stopBtn(j.id, j.name)}</div>` : row);
     if (shown) out.push(openHtml(j, f, { unseen, md }));
     // A helper's own background commands, under it.
     if (!done) for (const s of f.subs ?? []) {
       const sub = `<div class="work-row job sub">${st.w}<span class="who"><span class="top"><span class="n" title="${esc(s.command ?? s.name)}">${esc(s.name)}</span><span class="k">${KINDS.command}</span></span>${s.doing ? `<span class="d">${esc(s.doing)}</span>` : ''}</span>${s.at ? `<span class="e" data-since="${esc(s.at)}">${running(s.at, now)}</span>` : ''}</div>`;
-      out.push(`<div class="work-line sub">${sub}${stoppable(j) ? `<button type="button" class="ib work-stop" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(s.id)}" aria-label="Stop ${esc(s.name)}" title="Stop this"><span class="sq"></span></button>` : ''}</div>`);
+      out.push(`<div class="work-line sub">${sub}${stoppable(j) ? stopBtn(s.id, s.name) : ''}</div>`);
     }
   };
   if (going.length) {

@@ -1062,12 +1062,23 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     try {
       const st = await host.status();
       hosted.clear();
-      for (const h of st.sessions ?? []) hosted.set(h.id, h);
+      for (const h of st.sessions ?? []) keepHosted(h);
       hostProtocol = st.protocol ?? null;
       hostUp = true;
     } catch { hosted.clear(); hostUp = false; }
   }
-  const viewHere = (h) => queueView(h, hostProtocol);
+  // Each summary is stamped as it comes, by whichever road (the host's status, or its events): a page keeps the newest
+  // it was told of a session, so news from before a Stop can't put the stopped turn back on its screen.
+  let hostStamp = 0;
+  const keepHosted = (h) => { hostStamp = Math.max(Date.now(), hostStamp + 1); hosted.set(h.id, { ...h, n: hostStamp }); };
+  const viewHere = (h) => (h ? { ...queueView(h, hostProtocol), n: h.n ?? null } : queueView(h, hostProtocol));
+  // The pages are told at once how a session the host runs stands (working or not, its queue): not at the next list,
+  // which is a spawned command away.
+  const tellHosted = (id) => {
+    if (!hosted.has(id) && !hostedIds.has(id)) return;
+    const view = viewHere(hosted.get(id));
+    for (const c of clients) event(c.res, 'hosted', { id, view });
+  };
   const hostChanged = (session) => {
     if (session) look(session);
     listSoon ??= setTimeout(() => { listSoon = null; if (clients.size || pushes?.watching()) lookList(); }, 60);
@@ -1130,7 +1141,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       sayProgress(id);
       return;
     }
-    if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) hosted.set(h.id, h); hostProtocol = e.protocol ?? null; hostUp = true; for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
+    if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) keepHosted(h); hostProtocol = e.protocol ?? null; hostUp = true; for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
     if (e.type === 'partial') {
       if (e.text) { partials.set(e.id, e.text); sayPartial(e.id); return; }
       partials.delete(e.id);
@@ -1140,8 +1151,9 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     }
     if (e.type === 'session') {
       const h = e.session;
-      if (h.gone) hosted.delete(h.id); else hosted.set(h.id, h);
+      if (h.gone) hosted.delete(h.id); else keepHosted(h);
       if ((h.gone || !h.live || h.state === 'idle') && doing.delete(h.id)) sayProgress(h.id);
+      tellHosted(h.id);
       hostChanged(h.id);
     }
   }
@@ -1667,16 +1679,11 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const c = (JSON.parse(await knowing((d) => (d.channels ?? []).some((x) => x.name === channel))).channels ?? []).find((x) => x.name === channel);
     if (!c) return done({ error: 'That channel is gone.' }, 422);
     const mine = c.chat?.runs_on === 'host';
+    // Stopped first, with nothing asked before it: nothing of it runs (so there is nothing to stop), or the host stops it.
+    if (path === 'chat-stop') return mine ? stopHosted(c.chat.session_id) : done({ ok: true });
     await hostNow();
     // Opening a channel starts nothing and moves nothing.
     if (path === 'chat-open') return done({ ok: true, started: false });
-    if (path === 'chat-stop') {
-      // Nothing of it runs, so there is nothing to stop.
-      if (!mine) return done({ ok: true });
-      try { await host.interrupt(c.chat.session_id); } catch (err) { return done({ error: err.message }, 502); }
-      lookList({ all: true });
-      return done({ ok: true });
-    }
     let session = mine ? c.chat.session_id : null;
     let moved = false;
     // A chat the host doesn't know (the list is a moment old, or it was given back since) is asked about again.
@@ -1712,6 +1719,15 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (sl) text = text.trim();
     try { await give(text); } catch (err) { return done({ error: err.message }, 502); }
     return done({ ok: true, hosted: true, ...note });
+  }
+  // Stop, as Esc. Answered once Claude Code has taken it, with the session as its host has it now: the page draws the
+  // stopped turn from the answer, not from the next event or list. Answers { code, body }.
+  async function stopHosted(session) {
+    let h;
+    try { h = await host.interrupt(session); } catch (err) { return { code: 502, body: { error: err.message } }; }
+    if (h?.id && !h.gone) { keepHosted(h); tellHosted(h.id); }
+    lookList({ all: true });
+    return { code: 200, body: { ok: true, ...(h?.id && hosted.has(h.id) ? { hosted: viewHere(hosted.get(h.id)) } : {}) } };
   }
   // The page's answer to what a hosted chat asks, or null when no such request is the host's.
   async function answerHosted(data) {
@@ -2301,14 +2317,14 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       return send(res, own.code, own.body);
     }
     if (path === 'task-send' || path === 'task-stop') {
-      // A task the session host runs.
+      // A task the session host runs. Stopping one needs nothing read first: the list already said the host runs it.
+      if (path === 'task-stop' && host && hostedTaskRef(need(data.ref, REF, 'a task'))) {
+        const r = await stopHosted(data.ref.split('/').pop());
+        return send(res, r.code, r.body);
+      }
       const s = host ? await sessionOf({ ref: need(data.ref, REF, 'a task') }).catch(() => null) : null;
       if (s?.hosted) {
-        if (path === 'task-stop') {
-          try { await host.interrupt(s.task.session_id); } catch (err) { return send(res, 502, { error: err.message }); }
-          lookList({ all: true });
-          return send(res, 200, { ok: true });
-        }
+        if (path === 'task-stop') { const r = await stopHosted(s.task.session_id); return send(res, r.code, r.body); }
         const typed = `${data.text ?? ''}`.trim();
         const command = commandOf(typed);
         const give = giveTask(s.ref, ['--as-typed', ...(data.later === true && !command ? ['--later'] : [])]);

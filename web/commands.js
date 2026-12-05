@@ -69,10 +69,10 @@ export function commandsDialog({ box, only, commands = [], loading = false, keys
 const KIND = { agent: 'Helper', command: 'Command', workflow: 'Workflow' };
 const STATE = { running: 'Running', done: 'Finished', failed: 'Failed', stopped: 'Stopped' };
 // /tasks and /bashes: the session's background work, running first, then what has ended, newest first.
-export function jobsDialog({ sid, jobs = [], running = new Set(), stoppable = false, age = () => '' }) {
+export function jobsDialog({ sid, jobs = [], running = new Set(), stoppable = false, stopping = () => false, age = () => '' }) {
   const live = jobs.filter((j) => running.has(j.id));
   const done = jobs.filter((j) => !running.has(j.id)).reverse();
-  const row = (j, on) => `<div class="cmds-job"><span class="tag">${KIND[j.kind] ?? 'Job'}</span><span class="n" title="${esc(j.command ?? j.name)}">${esc(j.name)}</span><span class="d">${on ? 'Running' : STATE[j.state === 'running' ? 'stopped' : j.state] ?? 'Ended'} · ${esc(age(j.at))}</span>${on && stoppable && !j.fg ? `<button type="button" class="lk" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(j.id)}">Stop</button>` : ''}</div>`;
+  const row = (j, on) => `<div class="cmds-job"><span class="tag">${KIND[j.kind] ?? 'Job'}</span><span class="n" title="${esc(j.command ?? j.name)}">${esc(j.name)}</span><span class="d">${on ? 'Running' : STATE[j.state === 'running' ? 'stopped' : j.state] ?? 'Ended'} · ${esc(age(j.at))}</span>${on && stoppable && !j.fg ? (stopping(j.id) ? '<button type="button" class="lk" disabled>Stopping…</button>' : `<button type="button" class="lk" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(j.id)}">Stop</button>`) : ''}</div>`;
   const body = jobs.length ? `${live.length ? `<div class="cmds-h">Running</div>${live.map((j) => row(j, true)).join('')}` : ''}${done.length ? `<div class="cmds-h">Ended</div>${done.map((j) => row(j, false)).join('')}` : ''}` : '<span class="help">No background work in this conversation.</span>';
   return dialog('Background tasks', `${body}<span class="help">The channel’s own tasks are in the tasks panel.</span>`);
 }

@@ -465,6 +465,9 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
       const r = record(id);
       const x = rt(id);
       r.state = 'idle';
+      // What the stopped turn had read goes with it now, not when Claude Code says it is idle: until then the session
+      // would still count as working (bin/hosted.mjs workingOf), and a page told so would show the Stop undone.
+      drop(id, new Set(x.started));
       save();
       if (x.runner) await x.runner.interrupt();
       changed(id);

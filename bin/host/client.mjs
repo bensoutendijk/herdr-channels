@@ -19,7 +19,7 @@ export function hostClient(dir, { socket = socketPath(dir), timeout = 30_000 } =
       });
     });
     req.on('timeout', () => req.destroy(new Error('The session host didn’t answer.')));
-    req.on('error', (err) => fail(['ENOENT', 'ECONNREFUSED'].includes(err.code) ? new HostGone('The session host isn’t running on this computer.') : err));
+    req.on('error', (err) => fail(['ENOENT', 'ECONNREFUSED'].includes(err.code) ? new HostGone('The session host isn’t running on this computer.') : err.code === 'ECONNRESET' ? new Error('The session host stopped before it answered. It starts again by itself: try again in a moment.') : err));
     req.end(body ?? undefined);
   });
 

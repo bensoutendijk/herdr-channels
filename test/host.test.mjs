@@ -12,6 +12,7 @@ import { hostClient, HostGone } from '../bin/host/client.mjs';
 import { killLeft, startedAt, alive } from '../bin/host/procs.mjs';
 import { serveHost } from '../bin/host/server.mjs';
 import { readJournal, socketPath } from '../bin/host/store.mjs';
+import { workingOf } from '../bin/hosted.mjs';
 
 const ID = '7d1f3c2a-5b6e-4f80-9a1b-2c3d4e5f6a7b';
 const until = async (test_, ms = 3000) => {
@@ -194,6 +195,34 @@ test('a host that starts again resumes a turn that was under way, says what happ
   assert.equal(again.options.resume, ID);
   assert.deepEqual(again.pushed.map((m) => m.message.content), [RESUMED, lostWords([{ description: 'dev server' }]), 'Also say PLUM.']);
   assert.equal(again.pushed[0].origin, undefined, 'the host’s words are never labelled the person’s');
+});
+
+test('Stop answers with the session no longer working: what the stopped turn read goes with it, what waits stays', async (t) => {
+  const { sdk, make, spec } = setup(t);
+  const host = make();
+  host.register(ID, { name: 'chat', spec: spec() });
+  host.send(ID, { uuid: 'u1', text: 'Run it.' });
+  const s = await until(() => sdk.last()?.pushed.length && sdk.last());
+  s.take();
+  await until(() => host.summary(ID).state === 'running');
+  const told = [];
+  const off = host.on((e) => { if (e.type === 'session') told.push(e.session); });
+  // Before Claude Code says it is idle, the host already says it isn't working.
+  let stopped = await host.interrupt(ID);
+  off();
+  assert.equal(workingOf(stopped), false);
+  assert.deepEqual(stopped.queue, []);
+  assert.equal(workingOf(told.at(-1)), false, 'and the pages are told so before the answer');
+  // A message sent behind the turn and not read yet is the next one: still working.
+  host.send(ID, { uuid: 'u2', text: 'Next.' });
+  await until(() => s.pushed.length === 2);
+  s.state('running');
+  s.say({ type: 'command_lifecycle', command_uuid: 'u2', state: 'started' });
+  await until(() => host.summary(ID).state === 'running');
+  host.send(ID, { uuid: 'u3', text: 'After that.', later: true });
+  stopped = await host.interrupt(ID);
+  assert.deepEqual(stopped.queue.map((i) => i.uuid), ['u3']);
+  assert.equal(workingOf(stopped), true);
 });
 
 test('a turn the person stopped is not brought back, and an idle session isn’t opened at start', async (t) => {

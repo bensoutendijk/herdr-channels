@@ -71,7 +71,8 @@ function fakeHost(id) {
     takeBack: did('takeBack', () => ({ text: 'held words' })),
     sendNow: did('sendNow'),
     background: did('background'),
-    interrupt: did('interrupt'),
+    // Stopped, as the real host does it: idle at once, told, and answered with how it stands.
+    interrupt: did('interrupt', () => { state.session.state = 'idle'; emit({ type: 'session', session: state.session }); return state.session; }),
     answer: did('answer'),
     setModel: did('setModel'),
     setMode: did('setMode'),
@@ -434,7 +435,7 @@ async function watching(session) {
     }
   })().catch(() => {});
   const last = (name) => got.filter((e) => e.name === name && e.data.session === session).at(-1)?.data;
-  return { last, close: () => stop.abort() };
+  return { last, got, close: () => stop.abort() };
 }
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const writing = (partial) => ({ partial, progress: { phase: 'writing', tokens: 1, thought: '', since: 1 } });
@@ -516,4 +517,29 @@ test('a computer or a session host that hasn’t updated is answered with a line
   // A computer whose channels doesn't know a request says so, naming it.
   const far = createFar({ dir: tmpdir(), features: ['task-web'], run: async () => ({ code: 1, out: '', err: 'This computer’s channels is too old to web.' }) });
   await assert.rejects(() => far.web(`desk/${AWAY}`, { method: 'POST', path: 'queue-take' }), /desk runs an older channels, so this can’t be done from here until it updates\./);
+});
+
+test('a task here that the host runs: whether it works reaches a page as it changes, and Stop answers with it stopped', async () => {
+  const k = rig.kinds[0];
+  const page = await watching(k.id);
+  const hosted = () => page.got.filter((e) => e.name === 'hosted' && e.data.id === k.id).at(-1)?.data.view;
+  try {
+    await pause(300);
+    // Told by event, not by the list two seconds later.
+    const from = Date.now();
+    k.h.work(writing('Going'));
+    await until(async () => hosted()?.working === true, 1500);
+    assert.ok(Date.now() - from < 1000, `${Date.now() - from} ms`);
+    const told = hosted().n;
+    assert.equal(typeof told, 'number');
+    // Stopped: the answer says so, with a stamp newer than anything the page was told before it.
+    const r = await rig.post('task-stop', { ref: k.ref });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.hosted.working, false);
+    assert.ok(r.body.hosted.n > told);
+    await until(async () => hosted()?.working === false, 1500);
+    // The list the page reads next carries the stamps too: it can't put an older view over a newer one.
+    const state = (await rig.get('state')).body;
+    assert.equal(typeof state.hosted[k.id].n, 'number');
+  } finally { page.close(); k.h.idle(); }
 });
