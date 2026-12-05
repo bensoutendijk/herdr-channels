@@ -1678,7 +1678,8 @@ test('in a team only the lead reports: a teammate’s finish is the panel’s, i
   assert.equal(task(BUILDER).asking, null);
   assert.equal(task(BUILDER).gate.why, 'a teammate reports to its lead');
 
-  // The lead ends a turn waiting on its team: quiet too.
+  // The lead ends a turn waiting on its team: quiet too, even when the chat asked to be told of everything it does.
+  ok(['watch', SID, '--wake-on', 'any']);
   transcript(SID, said('Waiting on the builder for the round mark.'));
   job('dddd0001', { sessionId: SID, state: 'done', name: 'logo lead', updatedAt: LATER }, 2);
   assert.match(ok(['listen', 'design', '--once']), /Tells the chat nothing \(the lead is waiting on its team\)/);
@@ -1693,12 +1694,12 @@ test('in a team only the lead reports: a teammate’s finish is the panel’s, i
 
   // The lead's report, in a turn a teammate's message started (no ask of the chat's is open): told, under the job's name.
   const st = store();
-  st.channels[0].tasks.find((x) => x.session_id === SID).asked = null;
-  st.channels[0].notify = 'all';
+  Object.assign(st.channels[0].tasks.find((x) => x.session_id === SID), { asked: null, wake: null });
   writeFileSync(join(home, 'store', 'channels.json'), JSON.stringify(st));
   transcript(SID, said('Done: the logo is drawn and the reviewer checked it.'));
   job('dddd0001', { sessionId: SID, state: 'done', name: 'logo lead', updatedAt: LATER }, 3);
-  assert.match(ok(['listen', 'design', '--once']), /Tells the chat, in one line[^\n]*:\nTask "Draw the logo" \(testmac\/dddd0001[^)]*\) finished: Done: the logo is drawn/);
+  assert.match(ok(['listen', 'design', '--once']), /Tells the chat, in one line[^\n]*\(the team’s lead reports\):\nTask "Draw the logo" \(testmac\/dddd0001[^)]*\) finished: Done: the logo is drawn/);
+  assert.ok(task(SID).team.reported, 'the report is told by rule once');
   assert.deepEqual(list().channels[0].tasks.map((x) => x.team.role).sort(), ['builder', 'lead']);
 
   // Resolving any member resolves the team.

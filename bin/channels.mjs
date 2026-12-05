@@ -2363,8 +2363,11 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     if (now.st?.stale && now.st.state === 'failed') now.mark.last = lastMark(`cut off ${now.st.since ?? ''}\n${now.mark.last ?? ''}`);
     now.mark.key = eventKey(now.kind, now.mark.last ?? lastMark(now.result), waiting);
     const repeat = isRepeat(t.told, now.kind, now.mark);
-    const reg = !repeat && wakes(t.wake, now.kind) ? t.wake : null;
+    let reg = !repeat && wakes(t.wake, now.kind) ? t.wake : null;
     const team = T.teamOf(c, t);
+    // A lead that only waits for its team, and a teammate that reports to it, are no news whatever the chat asked to
+    // be told of: what it asked for is the team's report and what the team needs.
+    if (reg && T.gateFor(t, { kind: now.kind === 'needs' && now.prompt ? 'prompt' : now.kind, failed: now.kind === 'done' && now.st?.state === 'failed', last: now.last || now.result })?.do === 'quiet') reg = null;
     // A team's member is named to the chat by the job and its part in it; any other task as list names it.
     const name = team ? T.labelOf(team, t.team.role) : (now.kept || now.agentName || t.name || now.title) || '';
     // A turn found to have ended only after the fact (its process died while its records said working, issue #65)
@@ -3021,9 +3024,11 @@ The brief goes to the whole team; write it as for a task: what to do and why, wh
 Say which roles you picked in one line to the user ("Putting a team of three on it: lead, builder, reviewer").
 
 Afterwards the team is its lead to you: \`channels send <lead>\` reaches it, and only the lead reports here, once,
-when it decides the job is done. Teammates ask the lead; the lead asks the user (a "needs you") only for a real
-decision. A teammate's permission prompt also comes as a "needs you" that names the teammate: it is the user's alone
-to answer, in the web app or by \`channels approve\`. \`channels dismiss <lead>\` resolves the whole team.`;
+when it decides the job is done. That report comes by itself: no --wake-on, and no looking in on the team while it
+works. Teammates ask the lead; the lead asks the user (a "needs you") only for a real decision. A teammate's
+permission prompt also comes as a "needs you" that names the teammate: put it to the user, whose answer it is alone
+(in the web app, or \`channels approve\` with their words to that prompt; what the brief said is not that answer).
+\`channels dismiss <lead>\` resolves the whole team.`;
 
 async function routineCommand({ dir, deps, pos, opts }) {
   const [verb, ...rest] = pos;

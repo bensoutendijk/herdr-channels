@@ -78,7 +78,7 @@ before the terminal parts were removed.
 | Stop one background command, helper or workflow | works | works | A stop button on its line in the strip (tried on a command in a chat; helpers and workflows not tried). Also for a task on another computer; a host from before an update says so. |
 | Claude’s own commands: output while one runs | works | works | Under the working line as it is printed, and in the strip for one left running. A task on another computer once its store has `task-output`. |
 | Workflows | partly | partly | Progress shown; no pause, stop or save (/workflows). |
-| Agent teams and messages between sessions | partly | partly | Not tried; teammates have no view of their own. |
+| Agent teams and messages between sessions | partly | partly | Claude Code's own agent teams don't run in a session the host runs (a named teammate there is a helper, shown as one). A channel's own teams do ([teams.md](teams.md)): the chat starts one, it is one row in the task list, its members are tabs that each open a full conversation with its own message box, the shared work list sits above the box, and a message between sessions is drawn in place with who sent it or whom it is to (tried in a sandbox: a lead, a builder and a reviewer on one computer). In a chat a message from another session is drawn the same way (not tried). A team on another computer: its row, tabs and work list come with that computer's tasks (covered by a test, not tried live). |
 | Scheduled wake-ups and /loop | partly | partly | Their turns show; nothing lists what is scheduled. |
 | Pull request links and branch | works | works | Shown for the conversation. |
 | Artifacts | works | works | Opened in the app. |
