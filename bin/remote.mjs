@@ -228,7 +228,8 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
     const env = { ...process.env, CHANNELS_DIR: dir, CHANNELS_PROJECTS: deps.projects };
     return createApp({
       dir, home: deps.home, host: client, log,
-      run: (args, o = {}) => deps.run(self[0], [...self.slice(1), ...args], { ...o, env }),
+      // The list it reads for each request is read in this process, which keeps running (C.inProcess).
+      run: C.inProcess({ dir, deps, run: (args, o = {}) => deps.run(self[0], [...self.slice(1), ...args], { ...o, env }) }),
       ask: (cwd, wants) => askClaude(deps.claude, cwd, wants, { env: C.cleanEnv(process.env) }),
     });
   })();
