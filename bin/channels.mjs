@@ -2813,7 +2813,7 @@ function listenLine(e, judged = () => null) {
 }
 
 const REPEATED = new Set(['--env', '--claude-arg']);
-const VALUED = new Set(['--machine', '--from', '--label', '--port', '--listen', '--command', '--store', '--prompts', '--origin', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run', '--effort']);
+const VALUED = new Set(['--machine', '--from', '--label', '--port', '--listen', '--command', '--store', '--prompts', '--origin', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run', '--effort', '--age']);
 export function parseArgs(args) {
   const opts = {};
   const pos = [];
@@ -2840,7 +2840,7 @@ export function parseArgs(args) {
 
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] | answered <session> | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start-options [<channel>] --json | start <channel> [--machine <name>] [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--effort <level>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | listen <channel> --once | pending <channel> [--hook] | host [status|move <channel>] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | look-far | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] | answered <session> | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start-options [<channel>] --json | start <channel> [--machine <name>] [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--effort <level>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | listen <channel> --once | pending <channel> [--hook] | host [status|move <channel>] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | look-far [--age <ms>] | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
 
 async function routineCommand({ dir, deps, pos, opts }) {
@@ -3012,9 +3012,11 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
     if (sub === 'look-far') {
       // Where the tasks on other computers stand, looked at again when the last look is older than a few seconds:
       // the web app asks while a page is open, more often than the tick does.
-      if (pos.length) fail('channels look-far');
+      // --age: how old the last look may be before another is taken (ms; a few seconds at least).
+      const age = opts.age == null ? remote.REMOTE.staleMs : Number(opts.age);
+      if (pos.length || !Number.isInteger(age) || age < 2000) fail('channels look-far [--age <ms>, 2000 or more]');
       const far = readStore(dir).channels.some((c) => c.tasks.some((t) => t.machine !== LOCAL && !isCloud(t) && !t.dismissed_at));
-      const got = far ? await remote.refreshRemote({ dir, deps }) : remote.readRemoteCache(dir);
+      const got = far ? await remote.refreshRemote({ dir, deps, maxAgeMs: age }) : remote.readRemoteCache(dir);
       console.log(JSON.stringify({ looked_at: got.looked_at, machines: got.machines }));
       return 0;
     }

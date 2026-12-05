@@ -52,7 +52,7 @@ import { FAR } from './far.mjs';
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
 // what isn't ready yet before it goes without; `window` how much of a conversation a page is first given.
-export const WEB = { farMs: 10_000, commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, pushMs: 5000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
+export const WEB = { farMs: 10_000, farDownMs: 3000, commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, pushMs: 5000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const CODE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(CODE, 'web');
 // What a server exits with to be started again on the code that is installed now (see `web` below).
@@ -1388,9 +1388,11 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   let farLook = null;
   let farLookAt = 0;
   function lookFar() {
-    if (farLook || !clients.size || !far?.reads || !elsewhere.size || !can('look-far') || Date.now() - farLookAt < WEB.farMs) return;
+    // One that can't be reached is looked for more often: the page says it is back as soon as it is.
+    const every = downs.size ? WEB.farDownMs : WEB.farMs;
+    if (farLook || !clients.size || !far?.reads || !elsewhere.size || !can('look-far') || Date.now() - farLookAt < every) return;
     farLookAt = Date.now();
-    farLook = run(['look-far']).then((r) => { if (r.code === 0) lookList(); else log(`look-far: ${oneLine(r.err || r.out, 200)}`); }, (err) => log(`look-far: ${err.message}`)).finally(() => { farLook = null; farLookAt = Date.now(); });
+    farLook = run(['look-far', '--age', `${every - 500}`]).then((r) => { if (r.code === 0) lookList(); else log(`look-far: ${oneLine(r.err || r.out, 200)}`); }, (err) => log(`look-far: ${err.message}`)).finally(() => { farLook = null; farLookAt = Date.now(); });
   }
   let indexed = false;
   const index = (data) => {

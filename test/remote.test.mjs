@@ -86,7 +86,7 @@ test('a task on another computer is filed, listed where it stands, read, and its
   assert.equal(row.reach.connected, true);
   assert.ok(Date.now() - Date.parse(row.reach.heard_at) < 60_000);
   // The web app's own look, more often than the tick: an answer of when it was taken.
-  const looked = JSON.parse(ok(['look-far']));
+  const looked = JSON.parse(ok(['look-far', '--age', '2500']));
   assert.ok(looked.looked_at);
   assert.deepEqual(looked.machines, [{ name: 'far', connected: true }, { name: 'off', connected: false }]);
 

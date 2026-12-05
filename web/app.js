@@ -2264,12 +2264,13 @@ function workHtml(sid, th) {
   // A task's whose computer can't be reached is drawn as it was last seen, with no clocks running.
   const t = th?.away ? everyTask().find((x) => x.session_id === sid) : null;
   const k = t ? knownTask(t) : null;
-  const away = k?.down ? { machine: k.machine, heard: k.heard } : th?.away && th.unreached ? { machine: th.away, heard: null } : null;
+  const away = k?.down || (th?.away && th.unreached) ? { machine: k?.machine ?? th.away, heard: liveAt.get(sid) ?? k?.heard ?? null } : null;
   return stripHtml({ sid, th, live: S.live.get(sid) ?? {}, open: S.workOpen, unseen: S.unseen.get(sid) ?? null, away, cleared: clearedAt(sid), stoppable: (j) => Boolean(here) && !j.fg && !away, md: (text) => bubbles(text, (x) => x).map((b) => b.html).join('') });
 }
 // The conversations on screen that have something running are asked how it is going: every second for a command the
 // turn waits on (every few for one on another computer), every three for what runs beside it.
 const polled = new Map(); // session → when it was last asked
+const liveAt = new Map(); // session → when what runs beside it was last told (for one on another computer: by it)
 async function pollWork({ now = false } = {}) {
   if (document.hidden || S.offline) return;
   const c = current();
@@ -2297,6 +2298,7 @@ async function pollWork({ now = false } = {}) {
       if (d.unseen) S.unseen.set(sid, d.unseen); else S.unseen.delete(sid);
       // Its computer didn't answer: what was last seen of each stays, as last seen.
       if (d.unseen) d.jobs = { ...(S.live.get(sid) ?? {}), ...d.jobs };
+      else liveAt.set(sid, new Date().toISOString());
       if (old && unread) d.jobs[open] = d.jobs[open]?.items || d.jobs[open]?.phases || d.jobs[open]?.command !== undefined ? d.jobs[open] : { ...d.jobs[open], gone: true };
       else if (had) d.jobs[open] = had;
       if (!jobs && !old) { if (S.live.delete(sid)) changed = true; return; }
