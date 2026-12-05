@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { artifactsOffBySettings, hasArtifactTool, OFF, publishesIn, refusalOf } from '../bin/artifacts.mjs';
-import { codeOf, createApp, parseThread, RESTART, serveAgain } from '../bin/web.mjs';
+import { codeOf, createApp, parseThread, RESTART, serveAgain, WEB } from '../bin/web.mjs';
 import { restartOldWeb, webServers } from '../install.mjs';
 
 const SID = 'e350c233-7594-4135-b290-406b603cb84b';
@@ -83,35 +83,138 @@ test('the server says which version it runs: to a page as it connects, to anyone
   assert.equal(ev.got[0].name, 'hello'); // before anything else, so the page knows at once
 });
 
-test('newer code under the server: it starts again once the code has stopped changing, and never mid-answer', async (t) => {
-  let disk = { server: 'aaa111', page: 'bbb222' };
-  let asked = 0;
+// A `channels describe` that answers only when let go: a read (describe) or a change (describe --set) still being
+// answered when the update lands.
+function slowDescribe() {
   let free = null;
   const held = new Promise((done) => { free = done; });
-  const list = JSON.stringify({ machine: 'studio', channels: [] });
-  // `channels describe` is slow here: a request that is still being answered when the update lands.
+  const list = JSON.stringify({ machine: 'studio', channels: [{ id: 'ch_1', name: 'storefront', chat: { session_id: SID }, tasks: [] }] });
   const run = async (args) => { if (args[0] === 'describe') await held; return { code: 0, out: args[0] === 'describe' ? 'words' : list, err: '' }; };
-  const { app, at } = await serve(t, { run, app: { running: { version: '2.22.0', ...disk }, code: () => disk, restart: () => { asked += 1; } } });
+  return { run, free: () => free() };
+}
+const later = (ms) => new Promise((done) => setTimeout(done, ms));
+
+test('newer code under the server: it starts again once the code has stopped changing, and the pages are told what is installed meanwhile', async (t) => {
+  let disk = { server: 'aaa111', page: 'bbb222', version: '2.22.0' };
+  let asked = 0;
+  const { app, at } = await serve(t, { app: { running: { version: '2.22.0', server: 'aaa111', page: 'bbb222' }, code: () => disk, restart: () => { asked += 1; } } });
   const ev = await events(at, t);
-  await ev.next('hello');
+  assert.equal((await ev.next('hello')).behind, null);
   app.lookCode();
   assert.equal(asked, 0); // nothing changed
-  disk = { server: 'ccc333', page: 'ddd444' };
+  disk = { server: 'ccc333', page: 'ddd444', version: '2.22.1' };
   app.lookCode();
   assert.equal(asked, 0); // seen once: an update may still be writing
-  disk = { server: 'eee555', page: 'ddd444' };
+  const first = await ev.next('hello', 1);
+  // The version it runs is still the old one, and it says what is installed: never the old number alone.
+  assert.deepEqual([first.version, first.behind], ['2.22.0', { version: '2.22.1', why: 'moving' }]);
+  assert.deepEqual((await (await fetch(`${at}/api/version`)).json()).behind, { version: '2.22.1', why: 'moving' });
+  disk = { server: 'eee555', page: 'ddd444', version: '2.22.1' };
   app.lookCode();
   assert.equal(asked, 0); // and it was: other code again
-  const slow = fetch(`${at}/api/describe?channel=storefront`);
-  await new Promise((done) => setTimeout(done, 50));
   app.lookCode();
-  assert.equal(asked, 0); // the same code twice, but a request is being answered
-  free();
-  assert.equal((await slow).status, 200);
-  await ev.next('restarting');
-  assert.equal(asked, 1);
+  assert.equal(asked, 1); // the same code twice
+  assert.deepEqual(await ev.next('restarting'), { version: '2.22.1' });
+  assert.equal(ev.got.filter((e) => e.name === 'hello').pop().data.behind.why, 'restarting');
   app.lookCode();
   assert.equal(asked, 1); // asked once
+});
+
+test('what is only being read never holds an update back: a poll, a long poll, one a phone stopped reading', async (t) => {
+  let disk = { server: 'aaa111', page: 'bbb222' };
+  let asked = 0;
+  const slow = slowDescribe();
+  t.after(slow.free);
+  const { app, at } = await serve(t, { run: slow.run, app: { running: { version: '2.22.0', ...disk }, code: () => disk, restart: () => { asked += 1; } } });
+  const reading = fetch(`${at}/api/describe?channel=storefront`).catch(() => null);
+  await later(50);
+  disk = { server: 'ccc333', page: 'bbb222' };
+  app.lookCode();
+  app.lookCode();
+  assert.equal(asked, 1); // the read still being answered didn't keep it
+  slow.free();
+  await reading;
+});
+
+test('a change on its way is waited for, a while: then the server starts again, and the pages are told why meanwhile', async (t) => {
+  let disk = { server: 'aaa111', page: 'bbb222', version: '2.22.0' };
+  let asked = 0;
+  const slow = slowDescribe();
+  t.after(slow.free);
+  const { app, at } = await serve(t, { run: slow.run, app: { running: { version: '2.22.0', server: 'aaa111', page: 'bbb222' }, code: () => disk, restart: () => { asked += 1; } } });
+  const ev = await events(at, t);
+  await ev.next('hello');
+  const saving = fetch(`${at}/api/channel-describe`, { method: 'POST', headers: { 'content-type': 'application/json', origin: at }, body: JSON.stringify({ channel: 'storefront', text: 'new words' }) });
+  await later(50);
+  disk = { server: 'ccc333', page: 'bbb222', version: '2.22.1' };
+  app.lookCode();
+  app.lookCode();
+  assert.equal(asked, 0); // the change isn't cut off
+  assert.deepEqual((await (await fetch(`${at}/api/version`)).json()).behind, { version: '2.22.1', why: 'saving' });
+  slow.free();
+  assert.equal((await saving).status, 200);
+  await ev.next('restarting'); // as soon as it was saved
+  assert.equal(asked, 1);
+});
+
+test('a change that never ends holds an update back no longer than WEB.drainMs', async (t) => {
+  let disk = { server: 'aaa111', page: 'bbb222' };
+  let asked = 0;
+  const slow = slowDescribe();
+  t.after(slow.free);
+  const was = WEB.drainMs;
+  WEB.drainMs = 60;
+  t.after(() => { WEB.drainMs = was; });
+  const { app, at } = await serve(t, { run: slow.run, app: { running: { version: '2.22.0', ...disk }, code: () => disk, restart: () => { asked += 1; } } });
+  fetch(`${at}/api/channel-describe`, { method: 'POST', headers: { 'content-type': 'application/json', origin: at }, body: JSON.stringify({ channel: 'storefront', text: 'x' }) }).catch(() => null);
+  await later(30);
+  disk = { server: 'ccc333', page: 'bbb222' };
+  app.lookCode();
+  app.lookCode();
+  assert.equal(asked, 0);
+  await later(80);
+  app.lookCode();
+  assert.equal(asked, 1);
+});
+
+test('a `!` command someone is running holds an update back for as long as it runs, and the pages say so', async (t) => {
+  let disk = { server: 'aaa111', page: 'bbb222', version: '2.22.0' };
+  let asked = 0;
+  const s = await serve(t, { app: { running: { version: '2.22.0', server: 'aaa111', page: 'bbb222' }, code: () => disk, restart: () => { asked += 1; } } });
+  // A task working in a folder of this computer.
+  s.transcript([line({ type: 'user', uuid: 'u1', timestamp: stamp(), cwd: s.home, message: { content: 'hi' } })]);
+  const ev = await events(s.at, t);
+  await ev.next('hello');
+  const r = await fetch(`${s.at}/api/task-send`, { method: 'POST', headers: { 'content-type': 'application/json', origin: s.at }, body: JSON.stringify({ ref: `studio/${SID}`, text: '! sleep 0.6' }) });
+  assert.equal(r.status, 200, await r.clone().text());
+  disk = { server: 'ccc333', page: 'bbb222', version: '2.22.1' };
+  s.app.lookCode();
+  s.app.lookCode();
+  assert.equal(asked, 0);
+  assert.deepEqual((await (await fetch(`${s.at}/api/version`)).json()).behind, { version: '2.22.1', why: 'command' });
+  // Once it has ended, the next look starts the server again.
+  for (let i = 0; i < 60 && !asked; i++) { await later(50); s.app.lookCode(); }
+  assert.equal(asked, 1);
+});
+
+test('only the page\'s code changed: the server runs the version installed, and says so', async (t) => {
+  // An update that changed only web/ (4.5.0 to 4.5.1 did): nothing restarts, the pages reload, and the version told is the new one.
+  let disk = { server: 'aaa111', page: 'bbb222', version: '4.5.0' };
+  const { app, at } = await serve(t, { app: { running: { version: '4.5.0', server: 'aaa111', page: 'bbb222' }, code: () => disk, restart: () => assert.fail('nothing to restart') } });
+  const ev = await events(at, t);
+  await ev.next('hello');
+  disk = { server: 'aaa111', page: 'fff666', version: '4.5.1' };
+  app.lookCode();
+  const h = await ev.next('hello', 1);
+  assert.deepEqual([h.version, h.page, h.behind], ['4.5.1', 'fff666', null]);
+  assert.equal((await (await fetch(`${at}/api/version`)).json()).version, '4.5.1');
+  app.lookCode();
+  assert.equal(ev.got.filter((e) => e.name === 'hello').length, 2); // told once
+  // Then one that changes the server: until it starts again it runs 4.5.1, not the 4.5.0 it started with.
+  disk = { server: 'ccc333', page: 'fff777', version: '4.5.2' };
+  app.lookCode();
+  const v = await (await fetch(`${at}/api/version`)).json();
+  assert.deepEqual([v.version, v.behind], ['4.5.1', { version: '4.5.2', why: 'moving' }]);
 });
 
 test('only the page\'s code changed: the open pages are told, and nothing restarts', async (t) => {
@@ -185,6 +288,26 @@ test('a release that is out is installed from the open app, once for each versio
   await again.next('hello');
   await new Promise((done) => setTimeout(done, 50));
   assert.equal(calls.filter((c) => c === 'update --bg --json').length, 1);
+});
+
+test('a session host still on older code than is installed: the state says which, and how many of its sessions keep it there', async (t) => {
+  const sessions = [{ id: SID, state: 'working', background: [] }, { id: 'other', state: 'idle', background: [{ id: 'b1' }] }, { id: 'idle', state: 'idle', background: [] }];
+  const told = { type: 'hello', code: 'h-old', version: '4.6.0', protocol: 9, sessions };
+  const host = {
+    status: async () => told,
+    watch: (on, { up } = {}) => { setImmediate(() => { up?.(true); on(told); }); return () => {}; },
+  };
+  let hostDisk = 'h-old';
+  const disk = { server: 'aaa111', page: 'bbb222', version: '4.6.1' };
+  const { app, at } = await serve(t, { app: { host, hostCode: () => hostDisk, running: { version: '4.6.1', server: 'aaa111', page: 'bbb222' }, code: () => disk, restart: () => {} } });
+  const ev = await events(at, t);
+  await ev.next('hello');
+  await later(30);
+  app.lookCode();
+  assert.equal((await (await fetch(`${at}/api/state`)).json()).host, undefined); // the same code: nothing to say
+  hostDisk = 'h-new';
+  app.lookCode();
+  assert.deepEqual((await (await fetch(`${at}/api/state`)).json()).host, { version: '4.6.0', installed: '4.6.1', busy: 2 });
 });
 
 test('without it (another command\'s store) the app installs nothing', async (t) => {

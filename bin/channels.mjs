@@ -3501,7 +3501,7 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       }
       try {
         const code = await web({ dir: store, origins, ...more, ...(opts.listen ? { listen: opts.listen } : {}),
-          home: deps.home, port, open: Boolean(opts.open), again: process.env.CHANNELS_WEB_SERVE === 'again', version: opts.command != null ? null : readBuild(dir)?.version ?? null,
+          home: deps.home, port, open: Boolean(opts.open), again: process.env.CHANNELS_WEB_SERVE === 'again', version: opts.command != null ? null : readBuild(dir)?.version ?? null, installed: opts.command != null ? null : () => readBuild(dir)?.version ?? null,
           // What a session can run (its slash commands, models, MCP servers): a headless Claude Code says.
           ask: (cwd, wants) => askClaude(deps.claude, cwd, wants, { env: cleanEnv(process.env) }),
           chatCwd: opts.command != null ? null : deps.projects,

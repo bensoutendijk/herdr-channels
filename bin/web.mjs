@@ -41,6 +41,7 @@ import { createDictation, DICTATE, OFF as DICTATION_OFF } from './dictate.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
 import { hostClient } from './host/client.mjs';
+import { hostCode } from './host/main.mjs';
 import { OLD_HOST, workingOf } from './hosted.mjs';
 import { mentionList } from './web-mention.mjs';
 import { QUEUE_ACTIONS, QUEUE_PROTOCOL, queueAction, queuedView } from './web-queue.mjs';
@@ -52,7 +53,7 @@ import { FAR } from './far.mjs';
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
 // what isn't ready yet before it goes without; `window` how much of a conversation a page is first given.
-export const WEB = { commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, pushMs: 5000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
+export const WEB = { commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, drainMs: 60_000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, pushMs: 5000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const CODE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(CODE, 'web');
 // What a server exits with to be started again on the code that is installed now (see `web` below).
@@ -1021,13 +1022,15 @@ export const denyWords = (said) => `The user doesn't want to proceed with this t
 // that command said it can do (null for this repo's own, which does everything the page offers); `promptDir` is
 // where the chats' held prompts are kept, when that isn't the store's folder.
 // `running` is the code this server runs ({ version, server, page }, as it was on disk when it started) and `code()`
-// reads what is on disk now: when an update has changed the server's code, `restart()` is called once nothing is
-// being answered, and when it has changed the page's, the open pages are told (they reload themselves). `managed`
+// reads what is on disk now ({ server, page, version }): when an update has changed the server's code, `restart()` is
+// called once nothing would be lost (WEB.drainMs at most for a change being saved; a `!` command, for as long as it
+// runs, and the pages say so), and when it has changed only the page's, the server runs the installed version all
+// the same and the open pages are told (they reload themselves). `hostCode()` is the session host's code on disk. `managed`
 // is where an organization's Claude Code settings are looked for (tests pass their own).
 // `ask(cwd, wants)` asks a headless Claude Code started in `cwd` (bin/slash.mjs, askClaude); `chatCwd` is the folder
 // a chat runs in before it has said anything. `warm` keeps the list, and the open channels' chats, ready while no page
 // is open, so the first page to open waits for neither (what `channels web` runs with).
-export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null, startCommand = startShell, pushing = null, dictation = null }) {
+export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, hostCode = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null, startCommand = startShell, pushing = null, dictation = null }) {
   // Notifications with no page open (bin/web-push.mjs), kept in the store: a server without one sends none.
   const pushes = dir ? createPush({ dir, log, ...pushing }) : null;
   const can = (f) => !features || features.includes(f);
@@ -1056,6 +1059,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const doing = new Map(); // session id → what its turn is doing: thinking, writing, compacting, tokens so far
   let hostUp = false;
   let hostProtocol = null; // what the running host speaks: one from before an update can do less
+  let hostRuns = null; // { code, version }: the code the running host started with
   let stopWatch = null;
   let listSoon = null;
   async function hostNow() {
@@ -1065,10 +1069,18 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       hosted.clear();
       for (const h of st.sessions ?? []) hosted.set(h.id, h);
       hostProtocol = st.protocol ?? null;
+      hostRuns = { code: st.code ?? null, version: st.version ?? null };
       hostUp = true;
     } catch { hosted.clear(); hostUp = false; }
   }
   const viewHere = (h) => queueView(h, hostProtocol);
+  // This computer's session host still on code older than what is installed: { version it runs (null from a host too
+  // old to say), installed, busy: its sessions that keep it there (working, or with something running beside them) }.
+  const hostAhead = () => {
+    if (!hostUp || !hostRuns?.code || !hostOnDisk || hostRuns.code === hostOnDisk) return null;
+    const busy = [...hosted.values()].filter((h) => h.state !== 'idle' || h.background?.length).length;
+    return { version: hostRuns.version, installed: onDisk?.version ?? running?.version ?? null, busy };
+  };
   const hostChanged = (session) => {
     if (session) look(session);
     listSoon ??= setTimeout(() => { listSoon = null; if (clients.size || pushes?.watching()) lookList(); }, 60);
@@ -1131,7 +1143,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       sayProgress(id);
       return;
     }
-    if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) hosted.set(h.id, h); hostProtocol = e.protocol ?? null; hostUp = true; for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
+    if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) hosted.set(h.id, h); hostProtocol = e.protocol ?? null; hostRuns = { code: e.code ?? null, version: e.version ?? null }; hostUp = true; for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
     if (e.type === 'partial') {
       if (e.text) { partials.set(e.id, e.text); sayPartial(e.id); return; }
       partials.delete(e.id);
@@ -1264,30 +1276,55 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const clients = new Set(); // { res, threads: Map<session, { epoch, v, where }>: what each page holds of a conversation }
   const since = new Date().toISOString();
   let pageNow = running?.page ?? null; // the page's code on disk, as last looked
-  let moved = null; // the server's code on disk when it isn't what runs: restart once it has stopped changing
+  let onDisk = running ? { server: running.server, version: running.version ?? null } : null; // the server's code on disk, and the version installed
+  let moved = null; // { server, at }: the server's code on disk when it isn't what runs, and since when: restart once it has stopped changing
   let leaving = false;
-  let active = 0; // requests being answered (the pages' open event streams aside)
-  // What every page is told when it connects, and again when the page's code changes: what is running.
-  const hello = () => ({ version: running?.version ?? null, build: running?.server ?? null, page: pageNow, since, dictation: talking?.state() ?? { on: false, why: DICTATION_OFF.nowhere } });
+  let writing = 0; // requests being answered that change something (a message, an upload): an update waits for them a while
+  let holdBy = null; // what the update waits for: 'command' (a `!` command running) or 'saving' (a change on its way)
+  // What it runs. The server's own code unchanged (an update that changed only the page, or nothing either reads),
+  // it runs the version installed: the page it serves is read from disk. And when the server's code did change and
+  // it hasn't started again on it yet, what is installed and why it waits (`behind`), so no page shows only the old number.
+  // (`served`: the version installed when the server's code on disk last was its own.)
+  let served = running?.version ?? null;
+  const versionNow = () => served;
+  const behind = () => (moved ? { version: onDisk?.version ?? null, why: leaving ? 'restarting' : holdBy ?? 'moving' } : null);
+  // What every page is told when it connects, and again whenever any of it changes.
+  const hello = () => ({ version: versionNow(), build: running?.server ?? null, page: pageNow, since, behind: behind(), dictation: talking?.state() ?? { on: false, why: DICTATION_OFF.nowhere } });
+  let told = '';
+  const sayVersion = () => {
+    const h = hello();
+    const k = JSON.stringify({ ...h, since: null });
+    if (k === told) return;
+    told = k;
+    for (const c of clients) event(c.res, 'hello', h);
+  };
   // Dictation through this computer's Claude Code; a page is told when it turns on or off.
-  const talking = dictation ? createDictation({ ...dictation, log, onChange: () => { for (const c of clients) event(c.res, 'hello', hello()); } }) : null;
+  const talking = dictation ? createDictation({ ...dictation, log, onChange: () => sayVersion() }) : null;
+  told = JSON.stringify({ ...hello(), since: null });
   const leave = () => {
-    // A command still running would die with the server: the update waits for it.
-    if (leaving || !restart || active > 0 || shells.busy()) return;
+    if (leaving || !restart) return;
+    // A `!` command would die with the server: it is waited for as long as it runs, and the pages say so. A change
+    // being sent or saved is waited for a while (WEB.drainMs). What is only read is not: the polls, a long poll, or
+    // one a phone put away mid-answer never all end at once while pages are open, and a page asks again by itself.
+    const why = shells.busy() ? 'command' : writing > 0 && Date.now() - moved.at < WEB.drainMs ? 'saving' : null;
+    if (why) { holdBy = why; sayVersion(); return; }
     leaving = true;
-    log('The code under this server changed (an update): starting again on it.');
-    for (const c of clients) event(c.res, 'restarting', {});
+    log(`The code under this server changed (an update${onDisk?.version ? ` to ${onDisk.version}` : ''}): starting again on it.`);
+    sayVersion();
+    for (const c of clients) event(c.res, 'restarting', { version: onDisk?.version ?? null });
     restart();
   };
+  let hostOnDisk = null; // the session host's code on disk, as last looked
   function lookCode() {
     if (!running || !code || leaving) return;
     let now;
     try { now = code(); } catch { return; }
-    if (now.page !== pageNow) { pageNow = now.page; if (now.server === running.server) for (const c of clients) event(c.res, 'hello', hello()); }
+    if (hostCode) { try { hostOnDisk = hostCode(); } catch { /* being replaced */ } }
+    pageNow = now.page;
+    onDisk = { server: now.server, version: now.version ?? null };
     // An update moves the clone and then installs: the server restarts once two looks in a row find the same code.
-    if (now.server === running.server) moved = null;
-    else if (moved !== now.server) moved = now.server;
-    else leave();
+    if (now.server === running.server) { moved = null; holdBy = null; served = now.version ?? served; } else if (moved?.server !== now.server) { moved = { server: now.server, at: Date.now() }; holdBy = null; } else leave();
+    sayVersion();
   }
   // A newer release is installed as soon as it is seen, as the herdr sidebar does: once for each version (again
   // after a while, should the start have been lost), and never one whose install failed until it is asked for by hand.
@@ -1509,7 +1546,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (waits.size) data.limit_waits = waits.view();
     const marked = marks.read();
     if (Object.keys(marked).length) data.marks = marked;
-    if (!held.length && !features && !far?.reads && !Object.keys(stuck).length && !hostedIds.size && !waits.size && !data.marks) return text;
+    // The session host takes up new code only once every session it runs is idle: while it hasn't, the page says so.
+    const hostBehind = hostAhead();
+    if (hostBehind) data.host = hostBehind;
+    if (!held.length && !features && !far?.reads && !Object.keys(stuck).length && !hostedIds.size && !waits.size && !data.marks && !data.host) return text;
     if (Object.keys(stuck).length) data.stuck = stuck;
     if (held.length) {
       const chats = new Set((data.channels ?? []).map((c) => c.chat?.session_id).filter(Boolean));
@@ -2510,7 +2550,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const waitTimer = setInterval(() => { if (waits.size) waits.tick(); }, WAIT.everyMs);
   waitTimer.unref?.();
   const app = createServer(async (req, res) => {
-    if (!req.url.startsWith('/api/events')) { active += 1; res.once('close', () => { active -= 1; if (moved && !active) setImmediate(lookCode); }); }
+    if (req.method !== 'GET' && req.method !== 'HEAD') { writing += 1; res.once('close', () => { writing -= 1; if (moved && !writing) setImmediate(lookCode); }); }
     try {
       const url = new URL(req.url, `http://127.0.0.1:${port}`);
       const framed = url.pathname.startsWith('/artifact/');
@@ -2563,11 +2603,22 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
 // with RESTART once nothing is being answered. The first then starts it again, on the new code, at the same address.
 // The open pages see the address answer again a moment later and, when the page's own code changed, reload
 // themselves (web/app.js: what is typed is kept).
-export async function web({ dir = null, run, home, port = WEB.port, open = false, opener = null, origins = [], far = null, features = null, promptDir = dir, listen = '127.0.0.1', again = false, version = null, ask = null, chatCwd = null, dictation = null }) {
+// `installed()` reads the version installed now (the store's build record), as `version` was when it started.
+export async function web({ dir = null, run, home, port = WEB.port, open = false, opener = null, origins = [], far = null, features = null, promptDir = dir, listen = '127.0.0.1', again = false, version = null, installed = null, ask = null, chatCwd = null, dictation = null }) {
   const running = { version: cloneVersion(CODE) ?? version, ...codeOf() };
+  // The code on disk with the version it is: the clone is asked (git) only when the code changed.
+  let seen = { key: `${running.server}:${running.page}`, version: running.version };
+  const onDisk = () => {
+    const now = codeOf();
+    const key = `${now.server}:${now.page}`;
+    if (key !== seen.key) seen = { key, version: cloneVersion(CODE) };
+    let v = null;
+    try { v = installed?.() ?? null; } catch { /* being written */ }
+    return { ...now, version: v ?? seen.version ?? null };
+  };
   let restart = null;
   const asked = new Promise((done) => { restart = () => done(RESTART); });
-  const app = createApp({ dir, run, home, port, origins, far, features, promptDir, ask, chatCwd, dictation, warm: true, host: (!features || features.includes('session-host')) && dir ? hostClient(dir) : null, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir), keepUpdating: Boolean(process.env.CHANNELS_WEB_SERVICE) });
+  const app = createApp({ dir, run, home, port, origins, far, features, promptDir, ask, chatCwd, dictation, warm: true, host: (!features || features.includes('session-host')) && dir ? hostClient(dir) : null, log: (m) => console.error(m), running, code: onDisk, hostCode: dir && (!features || features.includes('session-host')) ? hostCode : null, restart, selfUpdate: !features && Boolean(dir), keepUpdating: Boolean(process.env.CHANNELS_WEB_SERVICE) });
   await new Promise((done, fail) => { app.once('error', fail); app.listen(port, listen, done); });
   const at = `http://${listen === '127.0.0.1' ? 'localhost' : listen}:${port}`;
   const v = running.version ? ` ${running.version}` : '';
