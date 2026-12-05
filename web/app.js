@@ -16,6 +16,7 @@ import { commandRank, commandsDialog, exportName, jobsDialog, pageCommand, reply
 import * as C from './controls.js';
 import { channelKey, finished, hitRows, markOf, neighbour, pinnedFirst, taskKey } from './finding.js';
 import * as NT from './newtask.js';
+import { createKept, OFF_LINE } from './kept.js';
 import { createFiles, dialogHtml, rawSrc } from './files.js';
 import { createFind } from './find.js';
 import { copyReport, sessionHtml, statusHtml, statusSections } from './info.js';
@@ -245,6 +246,7 @@ function connect() {
     for (const name of finished(S.data, next)) if (name !== current()?.name || document.hidden) S.fresh.add(name);
     S.data = next;
     S.hash = e.lastEventId || '';
+    K.prune(keptAlive);
     tellOutside();
     settle();
     connect();
@@ -252,6 +254,7 @@ function connect() {
     settlePending();
     // The address is acted on once what it names is known: after a reload that is now, not at the first draw.
     if (routeKey() !== S.routedKey) routed(); else render();
+    reopenNt();
   });
   src.addEventListener('thread', (e) => { const d = JSON.parse(e.data); const was = S.threads.get(d.session)?.working; const t = takeThread(d); if (!t) return; tellDone(was, t); settlePending(); sawArts(t, true); render(); });
   src.addEventListener('partial', (e) => {
@@ -267,7 +270,7 @@ function connect() {
   src.addEventListener('shell', (e) => { takeShell(JSON.parse(e.data)); drawShells(); });
   src.addEventListener('shell-gone', (e) => { S.shells.delete(JSON.parse(e.data).id); render(); });
   src.addEventListener('trouble', (e) => trouble(JSON.parse(e.data).text));
-  src.addEventListener('hello', (e) => { S.ver = JSON.parse(e.data); freshen(); render(); });
+  src.addEventListener('hello', (e) => { S.ver = JSON.parse(e.data); K.kick(); freshen(); render(); });
   // The server is starting again on a new version: it answers again in a moment, which isn't "not answering".
   src.addEventListener('restarting', () => {
     S.grace = Date.now() + RESTART_MS;
@@ -364,8 +367,9 @@ const routeKey = () => `${current()?.id ?? ''}|${S.route.task && taskByRef(S.rou
 // An update installs by itself, and the server starts again on it by itself. The page then holds code older than
 // the server's (the server says which code it serves; this page carries the id of the code it was drawn from), so it
 // loads itself again: at a moment when nothing would be lost. What is typed in a message box is kept as that box's
-// draft and is back, with the cursor where it was, after the load; anything else half done (a dialog, a menu, a file
-// on its way, a question half answered, a message not yet in the conversation) makes it wait, as does typing.
+// draft and is back, with the cursor where it was, after the load, as are the files and reply going with it and the
+// New task dialog (web/kept.js); anything else half done (a menu, a file on its way whose bytes couldn't be put away,
+// a question half answered, a message not yet in the conversation) makes it wait, as does typing.
 const RESTART_MS = 15_000;
 const PAGE = document.querySelector('meta[name="channels-page"]')?.content ?? null;
 const RESUME = 'channels:resume';
@@ -373,9 +377,10 @@ const stale = () => Boolean(PAGE && S.ver?.page && S.ver.page !== PAGE);
 function quiet() {
   if (S.overlay || S.layer || S.lightbox || S.menu || S.voice || S.picks.size) return false;
   if (Object.values(S.data?.chat_prompts ?? {}).some((p) => S.asks.has(p.id) || Object.entries(S.typed).some(([k, v]) => v && k.startsWith(`${p.id}:`)))) return false;
-  if ([...S.atts.values()].some((l) => l.length) || S.reply.size || [...S.pending.values()].some((l) => l.length)) return false;
+  // Files that arrived or whose bytes are put away, and the reply strip, come back after it (web/kept.js).
+  if (!K.safe() || [...S.pending.values()].some((l) => l.length)) return false;
   const el = document.activeElement;
-  if (el?.matches?.('input, textarea, [contenteditable]') && !el.matches('#say, #tsay') && el.value) return false;
+  if (el?.matches?.('input, textarea, [contenteditable]') && !el.matches('#say, #tsay, #nsay, #addbox input') && el.value) return false;
   return document.hidden || Date.now() - S.typedAt > 3000;
 }
 function freshen() {
@@ -383,9 +388,11 @@ function freshen() {
   clearTimeout(freshen.timer);
   if (!quiet()) { freshen.timer = setTimeout(freshen, 1000); return; }
   const el = document.activeElement;
-  for (const box of ['say', 'tsay']) saveDraft(box);
+  for (const box of ['say', 'tsay', 'nsay']) saveDraft(box);
   try { sessionStorage.setItem(RESUME, JSON.stringify({ at: Date.now(), box: el?.matches?.('#say, #tsay') ? el.id : null, from: el?.selectionStart ?? null, to: el?.selectionEnd ?? null })); } catch { /* the draft is kept all the same */ }
-  location.reload();
+  if (freshen.going) return;
+  freshen.going = true;
+  K.flush().then(() => location.reload()); // a file's bytes being put away are, first
 }
 // After such a load: the cursor back where it was, once the box has its draft again.
 function resume() {
@@ -1432,10 +1439,12 @@ function routed() {
     say.dataset.channel = c?.id ?? '';
     say.value = c ? localStorage.getItem(`draft:${c.id}`) ?? '' : '';
     grow(say);
+    K.open('say', keyOf('say'));
+    $('#addbox input').value = (c && K.get(`draft:add:${c.id}`)) ?? '';
   }
   const t = S.route.task ? taskByRef(S.route.task) : null;
   const tsay = $('#tsay');
-  if (tsay.dataset.task !== (S.route.task ?? '')) { tsay.dataset.task = S.route.task ?? ''; tsay.value = S.route.task ? localStorage.getItem(`draft:t:${S.route.task}`) ?? '' : ''; grow(tsay); }
+  if (tsay.dataset.task !== (S.route.task ?? '')) { tsay.dataset.task = S.route.task ?? ''; tsay.value = S.route.task ? localStorage.getItem(`draft:t:${S.route.task}`) ?? '' : ''; grow(tsay); K.open('tsay', keyOf('tsay')); }
   if (t?.unread) post('task-seen', { ref: refOf(t) });
   // What each conversation's session can run, for the / menu and the model button.
   if (S.data) { loadCommands('say'); loadCommands('tsay'); }
@@ -1508,13 +1517,13 @@ async function say(text, files = [], { later = false } = {}) {
   const c = current();
   const words = text.trim();
   if (!c || (!words && !files.length)) return;
-  localStorage.removeItem(`draft:${c.id}`);
+  K.put(`draft:${c.id}`, null);
   // What didn't go is put back: in the box when it is empty and still this channel's, and as the channel's draft.
   const back = () => {
     const ta = $('#say');
     if (current()?.id === c.id && !ta.value) { ta.value = words; grow(ta); }
-    if (words && !localStorage.getItem(`draft:${c.id}`)) localStorage.setItem(`draft:${c.id}`, words);
-    if (files.length) S.atts.set(`c:${c.id}`, [...files.map((f) => ({ ...f, key: f.id, sub: 'Not sent yet' })), ...(S.atts.get(`c:${c.id}`) ?? [])]);
+    if (words && !localStorage.getItem(`draft:${c.id}`)) K.put(`draft:${c.id}`, words);
+    if (files.length) K.setAtts(`c:${c.id}`, [...files.map((f) => ({ ...f, key: f.id, sub: 'Not sent yet' })), ...(S.atts.get(`c:${c.id}`) ?? [])]);
   };
   const held = chatPrompt(c);
   // A tool server's request is answered by its own buttons: words typed meanwhile are a message like any other.
@@ -1553,7 +1562,7 @@ async function tell(ref, text, files = [], { later = false } = {}) {
   const r = await post('task-send', { ref, text: words, files: files.map((f) => f.id), ...(later ? { later } : {}) });
   if (r?.shell) { S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p !== mine)); render(); }
   if (!r) {
-    if (files.length) S.atts.set(`t:${ref}`, [...files.map((f) => ({ ...f, key: f.id, sub: 'Not sent yet' })), ...(S.atts.get(`t:${ref}`) ?? [])]);
+    if (files.length) K.setAtts(`t:${ref}`, [...files.map((f) => ({ ...f, key: f.id, sub: 'Not sent yet' })), ...(S.atts.get(`t:${ref}`) ?? [])]);
     S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p !== mine));
     const ta = $('#tsay');
     if (S.route.task === ref && !ta.value) { ta.value = words; grow(ta); }
@@ -1568,6 +1577,12 @@ const boxOpen = (box) => { if (box === 'nsay') return Boolean(S.nt); if (S.nt) r
 const sizeWords = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 const fileUrl = (f) => f.url ?? (f.id ? `/api/file/${encodeURIComponent(f.id)}` : null);
 function note(box, text) { if (text) S.notes[box] = text; else delete S.notes[box]; render(); }
+// What goes with a message survives a reload (web/kept.js): S.atts and S.reply are written only through it.
+const K = createKept({ S, render: () => render(), note, boxShowing: (key) => ['nsay', 'say', 'tsay'].find((b) => boxOpen(b) && keyOf(b) === key) ?? null });
+// A kept box whose channel or task is no more goes. A task can be missing from a list for a moment: one is kept an hour.
+const keptAlive = (key, e) => (key === 'new' ? true : key.startsWith('c:') ? allChannels().some((c) => c.id === key.slice(2)) : key.startsWith('t:') ? Boolean(taskByRef(key.slice(2))) || Date.now() - e.at < 3_600_000 : false);
+// The quick add box's words, kept for each channel.
+function addDraft(v, c = current()) { if (c) K.put(`draft:add:${c.id}`, v || null); }
 
 // Above the words in a message box: what it replies to, the files going with it, and anything it has to say.
 function topHtml(box) {
@@ -1575,7 +1590,7 @@ function topHtml(box) {
   const r = key ? S.reply.get(key) : null;
   const list = key ? S.atts.get(key) ?? [] : [];
   const says = S.notes[box];
-  return `${r ? `<div class="rstrip">${ic('reply', 14)}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Replying to <b>${esc(r.who)}</b> · ${esc(r.text)}</span><span class="sp"></span><button type="button" class="ib sm" data-act="reply-cancel" data-box="${box}" aria-label="Cancel reply">${ic('x', 14)}</button></div>` : ''}${list.length ? `<div class="atts">${list.map((a) => `<div class="att${a.error ? ' bad' : ''}"><button type="button" class="att-open" data-act="att-open" data-box="${box}" data-key="${esc(a.key)}" aria-label="Look at ${esc(a.name)}" title="Look at it"><span class="th">${a.kind === 'image' && fileUrl(a) ? `<img src="${esc(fileUrl(a))}" alt="">` : ic('file', 16)}</span><span class="an">${esc(a.name)}<small>${esc(a.error ?? (a.busy ? 'Sending…' : a.sub))}</small></span></button><button type="button" class="ib sm" data-act="att-remove" data-box="${box}" data-key="${esc(a.key)}" aria-label="Remove ${esc(a.name)}">${ic('x', 13)}</button></div>`).join('')}</div>` : ''}${says ? `<div class="cmp-note" role="status">${ic('mic', 15)}<span>${esc(says)}</span></div>` : ''}`;
+  return `${r ? `<div class="rstrip">${ic('reply', 14)}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Replying to <b>${esc(r.who)}</b> · ${esc(r.text)}</span><span class="sp"></span><button type="button" class="ib sm" data-act="reply-cancel" data-box="${box}" aria-label="Cancel reply">${ic('x', 14)}</button></div>` : ''}${list.length ? `<div class="atts">${list.map((a) => `<div class="att${a.error ? ' bad' : ''}"><button type="button" class="att-open" data-act="att-open" data-box="${box}" data-key="${esc(a.key)}" aria-label="Look at ${esc(a.name)}" title="Look at it"><span class="th">${a.kind === 'image' && fileUrl(a) ? `<img src="${esc(fileUrl(a))}" alt="">` : ic('file', 16)}</span><span class="an">${esc(a.name)}<small>${esc(a.error ?? (a.busy ? 'Sending…' : a.sub))}</small></span></button><button type="button" class="ib sm" data-act="att-remove" data-box="${box}" data-key="${esc(a.key)}" aria-label="Remove ${esc(a.name)}">${ic('x', 13)}</button></div>`).join('')}</div>` : ''}${says ? `<div class="cmp-note" role="status">${ic('mic', 15)}<span>${esc(says)}</span></div>` : ''}${K.off ? `<div class="cmp-note" role="status">${ic('warn', 15)}<span>${OFF_LINE}</span></div>` : ''}`;
 }
 
 const ATTACH_MAX = 12; // as the server has it
@@ -1590,27 +1605,16 @@ async function addFiles(box, files, { label = null, sub = null } = {}) {
   const made = [...files].slice(0, room).map((f, i) => {
     const image = /^image\/(png|jpeg|gif|webp)$/.test(f.type);
     const pasted = image && /^image\.\w+$/.test(f.name ?? '');
-    return { f, a: { key: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}`, name: label ?? (pasted ? 'Pasted image' : f.name || 'file'), kind: image ? 'image' : 'file', url: image ? URL.createObjectURL(f) : null, blob: f, sub: sub ?? sizeWords(f.size), busy: true } };
+    return { key: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 8)}`, name: label ?? (pasted ? 'Pasted image' : f.name || 'file'), kind: image ? 'image' : 'file', url: image ? URL.createObjectURL(f) : null, blob: f, up: label && !f.name ? label : f.name || 'file', sub: sub ?? sizeWords(f.size), busy: true };
   });
-  S.atts.set(key, [...(S.atts.get(key) ?? []), ...made.map((m) => m.a)]);
-  render();
-  await Promise.all(made.map(async ({ f, a }) => {
-    try {
-      const r = await fetch(`/api/upload?name=${encodeURIComponent(label && !f.name ? label : f.name || 'file')}`, { method: 'POST', headers: { 'content-type': f.type || 'application/octet-stream' }, body: f });
-      const out = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(out.error || 'That file didn\'t go.');
-      a.id = out.id;
-    } catch (err) { a.error = err instanceof TypeError ? 'Not sent: no answer' : err.message; }
-    a.busy = false;
-    render();
-  }));
+  K.add(key, made); // sent from there, and tried again by itself while the server doesn't answer
 }
 
 function replyTo(box, who, text) {
   const key = keyOf(box);
   if (!key) return;
   const words = `${text}`.replace(/\s+/g, ' ').trim();
-  S.reply.set(key, { who, text: words.length > 280 ? `${words.slice(0, 279).trimEnd()}…` : words });
+  K.setReply(key, { who, text: words.length > 280 ? `${words.slice(0, 279).trimEnd()}…` : words });
   render();
   $(`#${box}`).focus();
 }
@@ -1625,9 +1629,9 @@ function editAgain(box, text) {
 const draftKey = (box) => (box === 'nsay' ? 'draft:new' : box === 'say' ? (current() ? `draft:${current().id}` : null) : S.route.task ? `draft:t:${S.route.task}` : null);
 function saveDraft(box) {
   const k = draftKey(box);
-  if (!k) return;
-  const v = $(`#${box}`).value;
-  if (v) localStorage.setItem(k, v); else localStorage.removeItem(k);
+  const el = $(`#${box}`);
+  if (!k || !el) return; // the New task dialog's box is there only while it is open
+  K.put(k, el.value || null); // with storage full or off, the boxes say so
 }
 
 // Enter, or the send button: the words, with the reply they answer and the files that arrived.
@@ -1666,10 +1670,10 @@ function submit(box, { later = false } = {}) {
   const text = `${r ? `${quoteOf(r.text)}\n\n` : ''}${words}`;
   ta.value = '';
   grow(ta);
-  if (!answering) { S.atts.delete(key); S.reply.delete(key); }
+  if (!answering) { K.setAtts(key, []); K.setReply(key, null); }
   delete S.notes[box];
   const k = draftKey(box);
-  if (k) localStorage.removeItem(k);
+  if (k) K.put(k, null);
   if (box === 'say') say(text, files, { later }); else tell(S.route.task, text, files, { later });
 }
 
@@ -1702,7 +1706,7 @@ async function takeBack(el, keep) {
   const at = pending.findIndex((p) => p.text.trim() === `${q?.text ?? r.text}`.trim());
   if (at >= 0) S.pending.set(key, pending.filter((_, i) => i !== at));
   if (keep) {
-    if (r.files?.length) S.atts.set(keyOf(box), [...(S.atts.get(keyOf(box)) ?? []), ...r.files.map((f) => ({ ...f, key: f.id, url: f.kind === 'image' ? fileUrl(f) : null, sub: 'Not sent yet' }))]);
+    if (r.files?.length) K.setAtts(keyOf(box), [...(S.atts.get(keyOf(box)) ?? []), ...r.files.map((f) => ({ ...f, key: f.id, url: f.kind === 'image' ? fileUrl(f) : null, sub: 'Not sent yet' }))]);
     const ta = $(`#${box}`);
     editAgain(box, [r.text, ta.value.trim()].filter(Boolean).join('\n\n'));
   }
@@ -1890,7 +1894,7 @@ function menuUnder(el, items) {
 }
 
 // ---------- the New task dialog (web/newtask.js) ----------
-function openNewTask({ channel = null, text = null, talk = false } = {}) {
+function openNewTask({ channel = null, text = null, talk = false, picks = null } = {}) {
   const here = current();
   const name = channel ?? (here && !here.archived_at ? here.name : (everything() ?? openChannels()[0])?.name);
   if (!name) { trouble('Make a channel first: a task belongs to one.'); return; }
@@ -1902,7 +1906,9 @@ function openNewTask({ channel = null, text = null, talk = false } = {}) {
     $('#newtask').innerHTML = NT.shellHtml();
     for (const id of ['nt-opts', 'nt-note', 'nsay-top', 'nsay-pop', 'nsay-arg']) delete S.html[id];
   }
-  S.nt = { channel: name, machine: '', folder: '', model: '', mode: '', effort: '', ...NT.lastPicks(localStorage, name), opts: null, loading: true, busy: false, error: null, started: null };
+  S.nt = { channel: name, machine: '', folder: '', model: '', mode: '', effort: '', ...NT.lastPicks(localStorage, name), ...picks, opts: null, loading: true, busy: false, error: null, started: null };
+  K.keepNt(S.nt); // open again after a reload, with what is picked in it
+  K.open('nsay', 'new');
   const ta = $('#nsay');
   ta.value = text ?? localStorage.getItem('draft:new') ?? '';
   saveDraft('nsay');
@@ -1916,12 +1922,24 @@ function openNewTask({ channel = null, text = null, talk = false } = {}) {
   slashInput('nsay');
   if (talk) startVoice('nsay');
 }
+// A New task dialog open when the page went is open again, once the channels are known, with what was picked in it.
+function reopenNt() {
+  if (reopenNt.done || !S.data) return;
+  reopenNt.done = true;
+  const nt = K.ntSaved();
+  if (!nt) return;
+  if (S.nt || !channelNamed(nt.channel) || channelNamed(nt.channel).archived_at) { if (!S.nt) K.keepNt(null); return; }
+  const from = document.activeElement;
+  openNewTask({ channel: nt.channel, picks: nt });
+  S.ntFrom = from;
+}
 function closeNewTask() {
   if (!S.nt) return;
   if (S.voice?.box === 'nsay') S.voice.cancel();
   if (S.slash?.box === 'nsay') S.slash = null;
   if (S.mention?.box === 'nsay') S.mention = null;
   S.nt = null;
+  K.keepNt(null);
   $('#newtask').innerHTML = '';
   render();
   (S.ntFrom?.isConnected ? S.ntFrom : $('#say'))?.focus?.();
@@ -1953,6 +1971,7 @@ function pickNewTask(name, value) {
   const picks = name === 'channel' ? NT.lastPicks(localStorage, value) : {};
   S.nt = { ...S.nt, ...picks, [name]: value, error: null };
   if (S.nt.opts) S.nt = NT.settled(S.nt);
+  K.keepNt(S.nt);
   if (name === 'channel' || name === 'folder' || name === 'machine') loadStartOptions();
   render();
 }
@@ -1974,9 +1993,9 @@ async function startNewTask({ stay = false } = {}) {
   const r = await post('task-start', NT.startData(S.nt, { channel: nt.channel, brief, files }), { quiet: true });
   if (r.error) { say(r.error); return; }
   NT.keepPicks(localStorage, nt.channel, nt);
-  S.atts.delete('new');
+  K.setAtts('new', []);
   delete S.notes.nsay;
-  localStorage.removeItem('draft:new');
+  K.put('draft:new', null);
   const made = NT.startedRef(r.said);
   S.data = await fetch('/api/state').then((x) => x.json()).catch(() => S.data);
   const to = { channel: nt.channel, pane: 'tasks', task: made?.ref ?? null };
@@ -3152,15 +3171,15 @@ const ACTS = {
         const list = S.atts.get(k) ?? [];
         const at = list.findIndex((x) => x.key === key);
         if (at < 0 || !blob) return;
-        S.atts.set(k, list.filter((x) => x.key !== key));
+        K.setAtts(k, list.filter((x) => x.key !== key));
         addFiles(box, [new File([blob], markedName(f.name), { type: 'image/png' })]);
       },
       close: () => { S.lightbox = null; drawLightbox(); from?.focus?.(); },
     });
   },
   outputs: (el) => { S.overlay = { kind: 'outputs', session: el.dataset.session }; render(); },
-  'att-remove': (el) => { const key = keyOf(el.dataset.box); const list = (S.atts.get(key) ?? []).filter((a) => a.key !== el.dataset.key); if (list.length) S.atts.set(key, list); else S.atts.delete(key); render(); },
-  'reply-cancel': (el) => { S.reply.delete(keyOf(el.dataset.box)); render(); $(`#${el.dataset.box}`).focus(); },
+  'att-remove': (el) => { const key = keyOf(el.dataset.box); K.setAtts(key, (S.atts.get(key) ?? []).filter((a) => a.key !== el.dataset.key)); render(); },
+  'reply-cancel': (el) => { K.setReply(keyOf(el.dataset.box), null); render(); $(`#${el.dataset.box}`).focus(); },
   mic: (el) => { if (S.voice) S.voice.stop(); else startVoice(el.dataset.box); },
   mics: (el) => micMenu(el),
   'msg-reply': (el) => { const msg = el.closest('.msg'); msgItems(msg, msg).find((i) => i && i.label === 'Reply to this message')?.run(); },
@@ -3200,8 +3219,8 @@ const ACTS = {
   'new-channel': () => { S.overlay = { kind: 'new-channel' }; render(); $('#nc-name')?.focus(); },
   'channel-menu': (el) => { const c = current(); if (c) menuUnder(el, channelItems(c.name, { head: true })); },
   'new-task': () => openNewTask(),
-  'new-task-more': () => { const i = $('#addbox input'); const text = i.value.trim(); i.value = ''; openNewTask({ text: text || null }); },
-  'new-task-talk': () => { const i = $('#addbox input'); const text = i.value.trim(); i.value = ''; openNewTask({ text: text || null, talk: true }); },
+  'new-task-more': () => { const i = $('#addbox input'); const text = i.value.trim(); i.value = ''; addDraft(''); openNewTask({ text: text || null }); },
+  'new-task-talk': () => { const i = $('#addbox input'); const text = i.value.trim(); i.value = ''; addDraft(''); openNewTask({ text: text || null, talk: true }); },
   'nt-close': (el, e) => { if (el.dataset.force != null || (e.target === el && S.pressedGround)) closeNewTask(); },
   'nt-went': (el) => { const to = el.dataset.href; closeNewTask(); go(to); },
   pages: () => { S.overlay = S.overlay?.kind === 'pages' ? null : { kind: 'pages' }; render(); if (S.overlay) loadArts(); },
@@ -3346,7 +3365,7 @@ function start() {
       inp.disabled = true; // one task for one Enter, and the words stay until it has started
       const r = await post('task-start', { channel: c.name, brief: v });
       inp.disabled = false;
-      if (r) inp.value = '';
+      if (r) { inp.value = ''; addDraft('', c); }
       inp.focus();
     }
     if (form === 'rename-task') { const ref = S.overlay?.ref; const name = e.target.elements.name.value.trim(); S.overlay = null; render(); if (ref && name) await post('task-rename', { ref, name }); }
@@ -3444,6 +3463,7 @@ function start() {
   app.addEventListener('change', (e) => { if (e.target.dataset?.nt) pickNewTask(e.target.dataset.nt, e.target.value); });
   // "/" first in the quick add box is a skill: it carries on in the dialog, which lists them.
   app.addEventListener('input', (e) => { if (e.target.matches('#addbox input') && e.target.value === '/') { e.target.value = ''; openNewTask({ text: '/' }); } });
+  app.addEventListener('input', (e) => { if (e.target.matches('#addbox input')) addDraft(e.target.value); });
   app.addEventListener('input', (e) => {
     if (!e.target.matches('#say, #tsay, #nsay')) return;
     if (e.target.id === 'nsay' && S.nt && (S.nt.error || S.nt.started)) { S.nt = { ...S.nt, error: null, started: null }; drawNewTask(); }
@@ -3708,8 +3728,11 @@ function start() {
   }
   const tsid = S.route.task ? taskByRef(S.route.task)?.session_id : null;
   try { const at = tsid ? JSON.parse(sessionStorage.getItem(`at:${tsid}`) ?? 'null') : null; if (at?.id) S.tanchor = { sid: tsid, id: at.id, off: Number(at.off) || 0 }; } catch { /* it opens at its end */ }
+  K.load(); // what went with each message box before the page went: files, a reply
+  if (S.data) K.prune(keptAlive);
   connect();
   routed();
+  reopenNt();
   loadUsage();
   setInterval(() => { if (!document.hidden) loadUsage(); }, 120_000);
   setInterval(pollWork, 1000);
