@@ -292,12 +292,37 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 //   { t: 'relay', id, at, via, text }          the person's words, passed on to a task by a chat or the panel
 //   { t: 'asked', id, at, questions }          a question the session put with its question tool
 //   { t: 'stopped', id, at }                   the person stopped the turn here
+//   { t: 'peer', id, at, from, text }          a message another Claude Code session sent this one (peerOf)
+//   { t: 'peer', id, at, out: true, to, text } a message this session sent another (its SendMessage call); `failed`
+//                                              when it wasn't taken
+//   { t: 'peer', id, at, idle: true, from }    a notice that a session this one asked about has gone idle
 //   { t: 'me', …, cmd: { name, args } }        a slash command the person ran ("/compact", "/release-notes v2")
 //   { t: 'out', id, at, name, text, md }       what a command printed (`md`: it is markdown)
 //   { t: 'info', id, at, text }                a line from Claude Code itself ("Conversation compacted")
 //   { t: 'artifact', id, at, art, url, title, n, page, call }   a page it published to claude.ai (bin/artifacts.mjs):
 //                                              once for each artifact, where it was last published, `n` times so far
 // and `working`: whether a turn is under way (something was said to it after its last turn ended).
+// ---------- messages between sessions (Claude Code's cross-session messaging) ----------
+// The one place a message from another session is read out of a transcript. It arrives as a line Claude Code wrote
+// (never the person's), wrapped <cross-session-message from-name="…">…</cross-session-message>, with
+// origin { kind: 'peer', name, body, msg_id }; an idle notice is a line that opens "[Cross-session idle notice]".
+// Answers { from, text, key } or { idle: true, from, key }, or null for anything else (a helper's own report to its
+// session carries a peer origin too, with no such wrapper: it stays out of the conversation).
+const PEER = /<cross-session-message\b([^>]*)>([\s\S]*?)<\/cross-session-message>/;
+const PEER_IDLE = /^\s*\[Cross-session idle notice\]\s*"([^"]+)"/;
+const unescaped = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+export function peerOf(words, origin = null) {
+  const s = `${words ?? ''}`;
+  const idle = PEER_IDLE.exec(s);
+  if (idle) return { idle: true, from: oneLine(idle[1], 80), key: null };
+  const m = PEER.exec(s);
+  if (!m) return null;
+  const a = Object.fromEntries([...m[1].matchAll(/([a-z-]+)="([^"]*)"/g)].map((x) => [x[1], x[2]]));
+  const text = (typeof origin?.body === 'string' && origin.body.trim() ? origin.body : unescaped(m[2])).trim();
+  if (!text) return null;
+  return { from: oneLine(origin?.name || unescaped(a['from-name'] ?? '') || 'another session', 80), text: cutTo(text, 40_000), key: origin?.msg_id ?? null };
+}
+
 // The tools a session keeps its own list of things to do with: the list is drawn as a list, never as steps.
 const TODO_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
 const LEFT_RUNNING = /^Command running in background with ID: ([\w-]+)\. Output is being written to: (\S+?\.output)\./;
@@ -435,6 +460,16 @@ export function threadReader({ detail = false, side = false } = {}) {
   const tracker = publishTracker();
   const arts = []; // every publish, with what it sent, for the server to keep a copy from
   const seePrs = (s) => { for (const m of `${s ?? ''}`.matchAll(PR)) { prs.delete(m[0]); prs.set(m[0], { url: m[0], repo: m[1], number: Number(m[2]) }); } };
+  const peers = new Set(); // the messages from other sessions already shown, by their id: one is recorded twice
+  const sends = new Map(); // tool_use id → the message this session sent another
+  const heard = (words, origin, id, at) => {
+    const p = peerOf(words, origin);
+    if (!p || (p.key && peers.has(p.key))) return Boolean(p);
+    if (p.key) peers.add(p.key);
+    working = true;
+    push(p.idle ? { t: 'peer', id, at, idle: true, from: p.from } : { t: 'peer', id, at, from: p.from, text: p.text });
+    return true;
+  };
   const push = (it) => {
     steps = null;
     if (it.t === 'me' || it.t === 'relay') { const a = attachments(it.text); if (a.files.length) { it.text = a.text; it.files = a.files; } }
@@ -554,6 +589,7 @@ export function threadReader({ detail = false, side = false } = {}) {
       const kind = a.origin?.kind;
       if (a.commandMode === 'task-notification') noted(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt), a.timestamp ?? r.timestamp);
       const words = typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt);
+      if (kind === 'peer' || a.isMeta) heard(words, a.origin, r.uuid || `${items.length}`, a.timestamp ?? r.timestamp ?? null);
       if (a.commandMode === 'prompt' && !a.isMeta && (kind === 'human' || kind === 'channel' || (!kind && (TASK_NOTICE.test(words) || words.startsWith(FROM_CHANNELS))))) said(clean(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt)), kind, r.uuid || `${items.length}`, a.timestamp ?? r.timestamp ?? null);
     }
     if ((r.type !== 'user' && r.type !== 'assistant') || (r.isSidechain && !side)) continue;
@@ -603,6 +639,7 @@ export function threadReader({ detail = false, side = false } = {}) {
           }
           const step = calls.get(b.tool_use_id);
           if (step && b.is_error) step.failed = true;
+          if (b.is_error && sends.has(b.tool_use_id)) sends.get(b.tool_use_id).failed = oneLine(answerText(said), 300) || true;
           const group = step ? groups.get(b.tool_use_id) : null;
           if (group) for (const [n] of imagesOf(b).entries()) group.pics = [...(group.pics ?? []), { use: b.tool_use_id, n, name: step.what || 'picture' }].slice(-PICS);
           if (step?.kind === 'command') seePrs(said);
@@ -617,6 +654,7 @@ export function threadReader({ detail = false, side = false } = {}) {
       if (kind !== 'channel' && ran(textOf(content), id, at, r)) continue;
       const raw = clean(textOf(content));
       if (kind === 'channel' || raw.startsWith('<channel ')) { said(raw, 'channel', id, at); continue; }
+      if ((kind === 'peer' || r.isMeta) && heard(textOf(content), r.origin, id, at)) continue;
       if (r.isMeta || r.isCompactSummary || r.isVisibleInTranscriptOnly || (kind && kind !== 'human')) continue;
       said(raw, kind, id, at);
       continue;
@@ -658,6 +696,13 @@ export function threadReader({ detail = false, side = false } = {}) {
           continue;
         }
         if (TODO_TOOLS.has(b.name)) { todoUse(b); continue; }
+        // What it said to another session is part of the conversation, in place: not a step of its work.
+        if (b.name === 'SendMessage' && typeof b.input?.message === 'string' && b.input.message.trim()) {
+          const sent = { t: 'peer', id: `${id}-${i}`, at, out: true, to: oneLine(b.input.to ?? b.input.recipient, 80) || 'another session', text: cutTo(b.input.message.trim(), 40_000) };
+          sends.set(b.id, sent);
+          push(sent);
+          continue;
+        }
         const step = stepOf(b.name, b.input ?? {});
         if (step.kind === 'edit' || (step.kind === 'write' && step.verb === 'Wrote')) step.path = `${b.input?.file_path ?? b.input?.notebook_path ?? ''}`;
         if (step.kind === 'agent') { if (typeof b.input?.subagent_type === 'string') step.agent = b.input.subagent_type; if (typeof b.input?.model === 'string') step.model = b.input.model; }

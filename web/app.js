@@ -30,6 +30,7 @@ import { highlight } from './highlight.js';
 import { ic, st } from './icons.js';
 import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
 import { jobsOf, workHtml as stripHtml } from './work.js';
+import { membersHtml, messageTo, peerHtml, roleLabel, teamMeta, teamRows, teamsOf, workListHtml } from './teams.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
 import { answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
 import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
@@ -125,11 +126,21 @@ const liveTasks = (c) => (c?.tasks ?? []).filter((t) => !t.dismissed && !t.super
 const needs = (t) => t.standing === 'needs';
 // What the channel's chat itself waits on: a question of its own, or a permission prompt (null when nothing).
 const chatPrompt = (c) => (c?.chat?.session_id ? S.data?.chat_prompts?.[c.chat.session_id] ?? null : null);
-const needCount = (c) => liveTasks(c).filter(needs).length + (chatPrompt(c) ? 1 : 0);
-const everyTask = () => allChannels().flatMap((c) => (c.tasks ?? []).map((t) => ({ ...t, channel: c.name })));
+// Teams (web/teams.js): every team the list knows, and a member's task by the name its team gives it (the lead is
+// the team; a teammate is its part in it). `session_name` keeps what its session is called.
+const teams = () => teamsOf(S.data?.channels);
+// A team's record names a member's task by where its session is (`machine/session id`); the list by its own id.
+const memberTask = (ref) => everyTask().find((t) => `${t.machine}/${t.session_id}` === ref || refOf(t) === ref) ?? null;
+const teamOf = (t) => (t?.team ? teams().get(t.team.id) ?? null : null);
+const teamName = (t) => { const team = teamOf(t); return team ? (t.team.role === 'lead' ? team.name : `${team.name}: ${t.team.role.replace(/-/g, ' ')}`) : t.name; };
+const named = (t, channel) => (t.team ? { ...t, channel, session_name: t.name, name: teamName(t) } : { ...t, channel });
+// A list of tasks as its rows: each team once, standing where the team stands.
+const rowsOf = (tasks) => teamRows(tasks, teams(), { needs, working: (t) => t.standing === 'working', refOf });
+const needCount = (c) => rowsOf(liveTasks(c)).filter(needs).length + (chatPrompt(c) ? 1 : 0);
+const everyTask = () => allChannels().flatMap((c) => (c.tasks ?? []).map((t) => named(t, c.name)));
 const taskByRef = (ref) => everyTask().find((t) => refOf(t) === ref) ?? null;
 // The tasks a channel's chat can speak of: its own, and every channel's for Everything.
-const tasksFor = (c) => (c?.everything ? everyTask() : (c?.tasks ?? []).map((t) => ({ ...t, channel: c.name })));
+const tasksFor = (c) => (c?.everything ? everyTask() : (c?.tasks ?? []).map((t) => named(t, c.name)));
 const ringOf = (t) => (t.dismissed ? st.d : needs(t) ? st.n : t.standing === 'working' ? st.w : t.state === 'failed' ? st.f : st.r);
 const stateWords = (t) => (t.dismissed ? 'Resolved' : needs(t) ? 'Needs you' : t.standing === 'working' ? 'Working' : t.state === 'failed' ? 'Stopped' : t.unread ? 'New replies' : t.standing === 'ready' ? 'Ready for review' : 'Idle');
 const stateClass = (t) => (t.dismissed ? '' : needs(t) ? 'need-tx' : t.standing === 'working' ? 'acc-tx' : t.state === 'failed' ? 'warn-tx' : t.unread ? 'acc-tx' : t.standing === 'ready' ? 'ok-tx' : '');
@@ -882,6 +893,9 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'started' || it.t === 'notice') {
       const t = it.t === 'started' ? taskByRef(it.ref) : it.task ? taskByRef(it.task) : null;
       if (t) out.push(labelFor({ ...t, channel: t.channel }));
+    } else if (it.t === 'peer') {
+      // A message between sessions, in place: who sent it, and a teammate by its part in the team.
+      out.push(peerHtml(it, { team: teamOf(task), attrs: mark, body: (s) => bubbles(s, links).map((b) => b.html).join('') }));
     } else if (it.t === 'artifact') {
       out.push(artCard(it, task));
     } else if (it.t === 'files') {
@@ -945,10 +959,11 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     if (!behind) out.push(...liveHtml(th, sid));
   } else if (chat && !asks && last?.t === 'ai') {
     // One question at a time: the task the chat just spoke of when it waits on you, else the one waiting longest.
-    const waiting = liveTasks(chat.everything ? { tasks: everyTask() } : chat).filter(needs);
+    const waiting = rowsOf(liveTasks(chat.everything ? { tasks: everyTask() } : chat)).filter(needs);
     const pick = waiting.find((t) => lastSeen.includes(refOf(t))) ?? waiting[0];
-    const qs = pick ? questionsOf(S.reads.get(refOf(pick))?.summary) : [];
-    const isPermission = pick && S.reads.get(refOf(pick))?.summary?.prompt && S.reads.get(refOf(pick)).summary.prompt.kind !== 'question';
+    const asked = pick ? S.reads.get(pick.teamRow?.open ?? refOf(pick))?.summary : null; // a team's question is its asking member's
+    const qs = pick ? questionsOf(asked) : [];
+    const isPermission = pick && asked?.prompt && asked.prompt.kind !== 'question';
     const opts = isPermission ? [{ label: 'Allow it' }, { label: 'Deny it' }] : qs.length === 1 ? qs[0].options : [];
     if (opts.length) out.push(`<div class="chips">${opts.slice(0, 4).map((o) => `<button class="sug" data-act="pill" data-text="${esc(o.label)}">${esc(o.label)}</button>`).join('')}</div>`);
   }
@@ -1082,24 +1097,30 @@ function chatParts() {
     if (shellsOf(`chat:${c.name}`, th).length) return [];
     // A conversation not read yet isn't an empty channel.
     if (c.chat?.session_id && !th) return ['<div class="hero"><p role="status">Opening the conversation…</p></div>'];
-    const waiting = c.archived_at ? [] : tasksFor(c).filter((t) => !t.dismissed && !t.superseded_by && (needs(t) || t.standing === 'working')).sort((x, y) => Number(needs(y)) - Number(needs(x))).slice(0, 5);
-    return [`<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.archived_at ? 'This channel is archived. Restore it to carry on here.' : c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p>${c.archived_at ? (can('restore') ? '<button class="btn" data-act="restore">Restore</button>' : '') : `<button type="button" class="btn" data-act="new-task">New task</button>${waiting.map((t) => `<a class="hero-task" href="${esc(href({ channel: c.everything ? c.name : t.channel, pane: 'tasks', task: refOf(t) }))}" data-nav>${ringOf(t)}<span class="${stateClass(t)}">${stateWords(t)}</span><span class="n">${esc(t.name || 'Task')}</span></a>`).join('')}`}</div>`];
+    const waiting = c.archived_at ? [] : rowsOf(tasksFor(c)).filter((t) => !t.dismissed && !t.superseded_by && (needs(t) || t.standing === 'working')).sort((x, y) => Number(needs(y)) - Number(needs(x))).slice(0, 5);
+    return [`<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.archived_at ? 'This channel is archived. Restore it to carry on here.' : c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p>${c.archived_at ? (can('restore') ? '<button class="btn" data-act="restore">Restore</button>' : '') : `<button type="button" class="btn" data-act="new-task">New task</button>${waiting.map((t) => `<a class="hero-task" href="${esc(href({ channel: c.everything ? c.name : t.channel, pane: 'tasks', task: t.teamRow?.open ?? refOf(t) }))}" data-nav>${ringOf(t)}<span class="${stateClass(t)}">${stateWords(t)}</span><span class="n">${esc(t.name || 'Task')}</span></a>`).join('')}`}</div>`];
   }
   return feedHtml(th, { chat: c, pending });
 }
 
 function taskRow(t, { showChannel = false } = {}) {
-  const ref = refOf(t);
-  const sub = t.dismissed ? '' : `<span class="${stateClass(t)}">${stateWords(t)}</span>${t.said?.text ? ` · ${esc(t.said.text.replace(/^asks: /, ''))}` : t.doing && t.standing === 'working' ? ` · ${esc(t.doing)}` : ''}`;
-  const mark = markOf(S.data, taskKey(ref));
-  return `<a class="task${t.dismissed ? ' dim' : ''}" href="${esc(href({ pane: 'tasks', task: ref }))}" data-nav data-ref="${esc(ref)}" style="color:inherit;text-decoration:none">${ringOf(t)}
-<div class="bd"><span class="t">${esc(t.name || 'Task')}${(t.unread && !t.dismissed) || mark.unread ? '<span class="dot" aria-label="Not seen yet"></span>' : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned">${ic('pin', 12)}</span>` : ''}</span>${sub ? `<span class="s">${sub}</span>` : ''}<span class="m">${ic(machineIcon(t.machine), 12)}${esc(t.machine)}${showChannel ? ` · #${esc(t.channel)}` : ''}</span></div>
+  // A team's row (web/teams.js) is its lead's, and opens the member that needs you, else the lead.
+  const row = t.teamRow ?? null;
+  const ref = row?.open ?? refOf(t);
+  // Whose words its second line is: the member that asks, and the lead's while the team works.
+  const who = row?.asking ? `${roleLabel(row.asking)}: ` : row && t.standing === 'working' ? 'Lead: ' : '';
+  const sub = t.dismissed ? '' : `<span class="${stateClass(t)}">${stateWords(t)}</span>${t.said?.text ? ` · ${who}${esc(t.said.text.replace(/^asks: /, ''))}` : t.doing && t.standing === 'working' ? ` · ${esc(t.doing)}` : ''}`;
+  // The row is the lead's for what is done to it (pin, resolve), wherever it opens.
+  const own = refOf(t);
+  const mark = markOf(S.data, taskKey(own));
+  return `<a class="task${t.dismissed ? ' dim' : ''}" href="${esc(href({ pane: 'tasks', task: ref }))}" data-nav data-ref="${esc(own)}" style="color:inherit;text-decoration:none">${ringOf(t)}
+<div class="bd"><span class="t">${esc(t.name || 'Task')}${(t.unread && !t.dismissed) || mark.unread ? '<span class="dot" aria-label="Not seen yet"></span>' : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned">${ic('pin', 12)}</span>` : ''}</span>${sub ? `<span class="s">${sub}</span>` : ''}${row ? `<span class="m team-m">${teamMeta(row.team)}</span>` : ''}<span class="m">${ic(machineIcon(t.machine), 12)}${esc(t.machine)}${showChannel ? ` · #${esc(t.channel)}` : ''}</span></div>
 <span class="age">${esc(age(t.said?.at ?? t.added_at))}</span></a>`;
 }
 
 function listHtml() {
   const c = current();
-  const all = tasksFor(c);
+  const all = rowsOf(tasksFor(c));
   const isPinned = (t) => markOf(S.data, taskKey(refOf(t))).pinned;
   const open = all.filter((t) => !t.dismissed && !t.superseded_by);
   const pinned = open.filter(isPinned);
@@ -1194,10 +1215,13 @@ function taskHtml() {
   const ref = refOf(t);
   const th = t.session_id ? S.threads.get(t.session_id) : null;
   const local = readable(t);
+  // A member of a team: the header is the team's, and its members sit across the top, each a conversation to open.
+  const team = teamOf(t);
+  const strip = team ? membersHtml(team, t.team.role, { rowOf: memberTask, ring: ringOf, words: stateWords, model: (m) => modelName(m) || m, href: (r) => href({ pane: 'tasks', task: refOf(memberTask(r)) }) }) : '';
   return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('left', 17)}</a>
-<div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
-<span class="sp"></span>${local ? outputsButton(t.session_id) : ''}<button class="ib" data-act="files" data-in="task" aria-label="Files in this task’s folder" title="Files in this task’s folder">${ic('repo', 17)}</button><button class="ib" data-act="task-menu" aria-label="More" aria-haspopup="menu">${ic('more', 17)}</button>${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
-${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}${local ? factsHtml(th) : ''}`;
+<div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(team ? team.name : t.name || 'Task')}</span><span style="font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center;white-space:nowrap"><span class="${stateClass(t)}">${stateWords(t)}</span>·${team ? `${ic('team', 12)}Team of ${team.members.length} ·` : ''}${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
+<span class="sp"></span>${local ? outputsButton(t.session_id) : ''}<button class="ib" data-act="files" data-in="task" aria-label="Files in this task’s folder" title="Files in this task’s folder">${ic('repo', 17)}</button><button class="ib" data-act="task-menu" aria-label="More" aria-haspopup="menu">${ic('more', 17)}</button>${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="${team ? 'Resolve the team' : 'Resolve'}" title="${team ? 'Resolve the team' : 'Resolve'}">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
+${strip}${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</div>` : ''}${local ? factsHtml(th) : ''}`;
 }
 // A task's conversation, as the pieces its column holds.
 function taskParts(t) {
@@ -1362,7 +1386,7 @@ function render() {
     tfeed.hidden = !inTask;
     if (inTask) patch($('#tcol'), taskParts(t));
     shellCards($('#tshells'), inTask && t ? `task:${refOf(t)}` : null, t?.session_id);
-    put('pan-dock', inTask && t ? `${S.trouble && S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
+    put('pan-dock', inTask && t ? `${S.trouble && S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${teamOf(t) ? workListHtml(teamOf(t), { open: S.workOpen[`${t.team.id}:todos`] ?? true }) : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     // After a reload, a task that was being read further back opens where it was.
@@ -1376,7 +1400,7 @@ function render() {
     if (t) drawControls('tsay');
     $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && taskBusy(t));
     $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && taskBusy(t)));
-    if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : taskAsk(t)?.kind === 'permission' || taskAsk(t)?.plan ? 'Or say what to do instead' : needs(t) ? 'Or answer in your own words' : boxWords('tsay', taskBusy(t)) ?? 'Message this task';
+    if (t) $('#tsay').placeholder = t.dismissed ? 'Reply to reopen this task' : taskAsk(t)?.kind === 'permission' || taskAsk(t)?.plan ? 'Or say what to do instead' : needs(t) ? 'Or answer in your own words' : boxWords('tsay', taskBusy(t)) ?? (teamOf(t) ? messageTo(t.team.role) : 'Message this task');
   }
   for (const box of ['say', 'tsay', ...(S.nt ? ['nsay'] : [])]) {
     put(`${box}-top`, topHtml(box));
@@ -1480,7 +1504,7 @@ function badge(n) {
 // system's: pressing it brings the page to it. Leave to send them is asked once, at the first message sent.
 let waited = null;
 function tellOutside() {
-  const now = waitsOf(S.data, { chatPrompt, needs, refOf });
+  const now = waitsOf(S.data, { chatPrompt, needs, refOf, nameOf: teamName });
   const fresh = waited ? [...now].filter(([key]) => !waited.has(key)) : [];
   waited = now;
   for (const [key, w] of fresh.slice(0, 3)) notify(key, w);
@@ -1872,9 +1896,10 @@ function taskItems(ref, { head = false } = {}) {
   const others = can('move-task') ? openChannels().filter((c) => c.name !== t.channel) : [];
   return [
     !head && { icon: 'out', label: 'Open in a new tab', run: () => window.open(url, '_blank', 'noopener') },
-    !t.dismissed && { icon: 'check', label: 'Resolve', key: 'A', run: () => post('task-dismiss', { ref }) },
+    !t.dismissed && { icon: 'check', label: t.team ? 'Resolve the team' : 'Resolve', key: 'A', run: () => post('task-dismiss', { ref }) },
     ...markItems(taskKey(ref)),
-    { icon: 'pencil', label: 'Rename', key: 'R', run: () => ACTS['task-rename']({ dataset: { ref } }) },
+    // A team's member keeps its name: its teammates reach it by that name.
+    !t.team && { icon: 'pencil', label: 'Rename', key: 'R', run: () => ACTS['task-rename']({ dataset: { ref } }) },
     { icon: 'link', label: 'Copy link', key: 'C', run: () => copy(location.origin + url, 'Link copied') },
     t.session_id && { icon: 'copy', label: 'Copy session ID', run: () => copy(t.session_id, 'Session ID copied') },
     can('claude-config') && readable(t) && { icon: 'term', label: 'Status', run: () => openClaude({ ref }, 'status') },
@@ -1998,7 +2023,7 @@ async function startNewTask({ stay = false } = {}) {
 // ---------- moving by key ----------
 // The channels as the sidebar lists them, and the tasks as the panel does.
 const channelOrder = () => [everything(), ...pinnedFirst(openChannels(), (c) => markOf(S.data, channelKey(c)).pinned)].filter(Boolean).map((c) => c.name);
-const taskOrder = () => { const seen = [...document.querySelectorAll('#pan-top a.task[data-ref]')].map((el) => el.dataset.ref); return seen.length ? seen : tasksFor(current()).filter((t) => !t.dismissed && !t.superseded_by).sort((a, b) => Number(needs(b)) - Number(needs(a))).map(refOf); };
+const taskOrder = () => { const seen = [...document.querySelectorAll('#pan-top a.task[data-ref]')].map((el) => el.dataset.ref); return seen.length ? seen : rowsOf(tasksFor(current())).filter((t) => !t.dismissed && !t.superseded_by).sort((a, b) => Number(needs(b)) - Number(needs(a))).map((t) => t.teamRow?.open ?? refOf(t)); };
 function moveKey(e) {
   const mod = cmdKey(e);
   const t = e.target;
@@ -2455,6 +2480,7 @@ async function pageDo(box, { what, args }) {
     return;
   }
   if (what === 'rename') {
+    if (inTask && taskByRef(S.route.task)?.team) { boxTip(box, 'A team member keeps its name: its teammates reach it by that name.'); return; }
     if (inTask) {
       if (args) await post('task-rename', { ref: S.route.task, name: args });
       else ACTS['task-rename']({ dataset: { ref: S.route.task } });
@@ -2761,7 +2787,7 @@ function places(q) {
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const all = [
     ...[everything(), ...openChannels()].filter(Boolean).map((c) => ({ kind: 'channel', name: c.everything ? 'Everything' : c.name, c, to: { channel: c.name }, rank: needCount(c) ? 0 : 2 })),
-    ...everyTask().filter((t) => !t.superseded_by && (!t.dismissed || words.length)).map((t) => ({ kind: 'task', name: t.name || 'Task', t, to: { channel: t.channel, pane: 'tasks', task: refOf(t) }, rank: t.dismissed ? 5 : needs(t) ? 1 : 3 })),
+    ...rowsOf(everyTask()).filter((t) => !t.superseded_by && (!t.dismissed || words.length)).map((t) => ({ kind: 'task', name: t.name || 'Task', t, to: { channel: t.channel, pane: 'tasks', task: t.teamRow?.open ?? refOf(t) }, rank: t.dismissed ? 5 : needs(t) ? 1 : 3 })),
     ...(words.length ? allChannels().filter((c) => c.archived_at && !c.everything).map((c) => ({ kind: 'channel', name: c.name, c, to: { channel: c.name }, rank: 5, gone: true })) : []),
     ...(words.length ? S.pg.list : []).map((a) => ({ kind: 'page', name: a.title, a, to: pagesHref({ inn: null, art: a.art }), rank: 4 })),
   ];
@@ -3259,7 +3285,7 @@ const ACTS = {
   'ask-skip': async (el) => { const p = askOf(el.dataset.id); if (!p) return; const state = askStateOf(p.id); state.skipped[state.step] = true; await stepOn(p, state); },
   'ask-next': async (el) => { const p = askOf(el.dataset.id); if (!p) return; const state = askStateOf(p.id); if (!answerOf(p, state, S.typed, state.step)) return; state.skipped[state.step] = false; await stepOn(p, state); },
   'task-menu': (el) => menuUnder(el, taskItems(S.route.task, { head: true })),
-  'task-rename': (el) => { const t = taskByRef(el.dataset.ref); S.overlay = { kind: 'rename-task', ref: el.dataset.ref, name: t?.name ?? '' }; render(); const i = $('#rt-name'); i?.focus(); i?.select(); },
+  'task-rename': (el) => { const t = taskByRef(el.dataset.ref); if (t?.team) { note('tsay', 'A team member keeps its name: its teammates reach it by that name.'); return; } S.overlay = { kind: 'rename-task', ref: el.dataset.ref, name: t?.name ?? '' }; render(); const i = $('#rt-name'); i?.focus(); i?.select(); },
   'task-move': async (el) => { const ref = el.dataset.ref; S.overlay = null; if (await post('task-move', { ref, channel: el.dataset.channel })) go({ channel: el.dataset.channel, pane: 'tasks', task: ref }, { replace: true }); },
   'task-stop': () => { if (S.route.task) post('task-stop', { ref: S.route.task }); },
   stop: () => { const c = current(); if (c) post('chat-stop', { channel: c.name }); },
