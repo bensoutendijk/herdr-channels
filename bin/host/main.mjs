@@ -15,6 +15,7 @@ import { appendFileSync, readdirSync, readFileSync, renameSync, statSync } from 
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cloneVersion } from '../release.mjs';
 import { createHost } from './host.mjs';
 import { hostClient } from './client.mjs';
 import { loadSdk } from './runner.mjs';
@@ -84,7 +85,7 @@ export async function main(argv = process.argv.slice(2)) {
   };
   const code = hostCode();
   const host = createHost({ dir, home, env: currentEnv, query: loadSdk, log });
-  const server = serveHost({ host, socket, about: { code, node: process.version }, log });
+  const server = serveHost({ host, socket, about: { code, version: cloneVersion(CODE), node: process.version }, log });
   await server.listen();
   log(`listening at ${socket}`);
   await host.start();

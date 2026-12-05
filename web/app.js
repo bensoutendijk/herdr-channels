@@ -380,7 +380,8 @@ function quiet() {
   return document.hidden || Date.now() - S.typedAt > 3000;
 }
 function freshen() {
-  if (!stale()) return;
+  // Not while the server is still on older code than the page's: it starts again first, and says so.
+  if (!stale() || S.ver?.behind) return;
   clearTimeout(freshen.timer);
   if (!quiet()) { freshen.timer = setTimeout(freshen, 1000); return; }
   const el = document.activeElement;
@@ -1044,18 +1045,35 @@ function sideHtml() {
     const draft = c.name !== sel && localStorage.getItem(`draft:${c.id}`);
     return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}" title="${esc(c.everything ? 'Everything' : c.name)}" aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned">${ic('pin', 12)}</span>` : ''}${busy ? `<span class="busy" role="img" aria-label="Working" title="Working">${st.w}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
   };
-  // The version the server runs (not the one installed: they differ for a moment while an update lands).
+  // The version the server runs (not the one installed: they differ for a moment while an update lands, and then
+  // the line under it says what is installed and what it waits for).
   const v = S.ver?.version ?? (S.ver ? null : S.data?.updates?.build?.version);
   const to = S.data?.updates?.release?.update?.state === 'running' ? S.data.updates.release.update.to ?? S.data.updates.release.latest : null;
   const vs = (x) => `${x}`.split('+')[0];
-  const moving = to && vs(to) !== vs(v ?? '') ? `updating to ${vs(to)}…` : stale() ? 'updating…' : '';
+  const moving = to && vs(to) !== vs(v ?? '') ? `updating to ${vs(to)}…` : S.ver?.behind ? '' : stale() ? 'updating…' : '';
+  const waits = versionWaits(vs);
   const fresh = S.pg.list.filter(isNew).length;
   return `<div class="side-top"><span class="brand">Channels</span></div>
 <div class="nav">${ev ? row(ev) : ''}<a class="row${S.route.pages ? ' sel' : ''}" href="/pages" data-nav title="Pages" aria-label="Pages${fresh ? `, ${fresh} new` : ''}"><span class="chi">${ic('pages', 16)}</span><span class="nm">Pages</span>${fresh ? '<span class="nd"></span>' : ''}</a></div>
 <div class="sect">Channels</div>
 <div class="nav grow">${pinnedFirst(openChannels(), (c) => markOf(S.data, channelKey(c)).pinned).map(row).join('')}
 <button class="row" data-act="new-channel" title="New channel" aria-label="New channel"><span class="chi">${ic('plus', 15)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
-<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : HERE ? 'this computer' : 'connected'}</span></div>${v || moving ? `<div class="mach ver" style="margin-top:4px" title="${esc(`Channels ${v ?? ''}${S.ver?.since ? `, running since ${new Date(S.ver.since).toLocaleString()}` : ''}. New versions install by themselves.`)}"><span>${v ? `Channels ${esc(vs(v))}` : 'Channels'}</span><span class="sp"></span>${moving ? `<span>${esc(moving)}</span>` : ''}</div>` : ''}${updateFailedHtml()}</div>`;
+<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 14)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'not answering' : HERE ? 'this computer' : 'connected'}</span></div>${v || moving ? `<div class="mach ver" style="margin-top:4px" title="${esc(`Channels ${v ?? ''}${S.ver?.since ? `, running since ${new Date(S.ver.since).toLocaleString()}` : ''}. New versions install by themselves.`)}"><span>${v ? `Channels ${esc(vs(v))}` : 'Channels'}</span><span class="sp"></span>${moving ? `<span>${esc(moving)}</span>` : ''}</div>` : ''}${waits.map((w) => `<div class="mach ver ver-why" role="status">${esc(w)}</div>`).join('')}${updateFailedHtml()}</div>`;
+}
+
+// What is installed and not yet running, in words, with what it waits for: the server's own code (it starts again on
+// it) and this computer's session host (it takes it up once every session it runs is idle).
+function versionWaits(vs) {
+  const out = [];
+  const b = S.ver?.behind;
+  if (b) {
+    const it = b.version ? vs(b.version) : 'A newer version';
+    out.push(b.why === 'restarting' ? `Restarting on ${it}…` : `${it} is installed, starts ${b.why === 'command' ? 'when the command you’re running ends' : b.why === 'saving' ? 'once what you sent is saved' : 'in a moment'}`);
+  }
+  const h = S.data?.host;
+  const now = h?.installed ? vs(h.installed) : 'the new version';
+  if (h) out.push(h.busy ? `Session host still on ${h.version ? vs(h.version) : 'older code'} until its ${h.busy === 1 ? 'session is' : `${h.busy} sessions are`} idle (${now} is installed)` : `Session host moves to ${now} in a moment`);
+  return out;
 }
 
 // An update that didn't go through is said at the foot, with why, and can be asked for again.
