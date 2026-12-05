@@ -2180,7 +2180,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const data = await body(req);
     if (path === 'mark') {
       try { marks.set(data.key, data); } catch (err) { return send(res, 422, { error: err.message }); }
-      await fresh({ all: true });
+      // The mark is kept: the answer says so now, and the list that shows it follows to every page.
+      lookList({ all: true });
       return send(res, 200, { ok: true });
     }
     // A new task's files go with its brief, which is read where it starts: on this computer.
