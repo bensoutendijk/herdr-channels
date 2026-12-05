@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_HARNESS, HARNESSES, harnessId, harnessOf } from '../bin/harness/index.mjs';
 import { bgOptions, codeMode, launchKey, mergeSettings, respawnWith,remoteFor, remoteOffWhy, withOwn, withSettings } from '../bin/harness/claude.mjs';
-import claude, { holders, procStarts, readLive, sessionState, standingOf, stateOf, turnEnded, turnStartedSince } from '../bin/harness/claude.mjs';
+import claude, { foldTranscript, holders, parseTranscript, procStarts, readLive, remoteUrl, sessionState, standingOf, STARTS_MS, stateOf, transcriptTitle, turnEnded, turnStartedSince } from '../bin/harness/claude.mjs';
 
 const SHAPE = ['installed', 'start', 'scan', 'look', 'startedSince', 'withLast', 'row', 'find', 'read', 'send', 'rename'];
 
@@ -331,4 +331,55 @@ test('launch keys compare the options channels owns, parsed; the rest is the tas
   assert.equal(launchKey(['--remote-control', 'Name', '-n', 'x']), launchKey(['--remote-control', '-n', 'y']), 'Remote Control with or without its name');
   assert.equal(launchKey(['--', '--settings', '{}']), launchKey([]), 'nothing after --');
   assert.deepEqual(respawnWith(['--remote-control', '-n', 'T', '--permission-mode', 'auto', '--settings', '{}', '--channels', 'plugin:x'], ['--settings', '{"outputStyle":"Proactive"}']), ['-n', 'T', '--permission-mode', 'auto', '--settings', '{"outputStyle":"Proactive"}']);
+});
+
+test('a transcript is read again only from where the last look stopped, and whole when it was written again', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'folds-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const sid = 'abcdef01-2345-4678-9abc-def012345678';
+  const dir = join(home, '.claude', 'projects', 'p');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${sid}.jsonl`);
+  const l = (o) => `${JSON.stringify(o)}\n`;
+  const said = (text) => l({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  writeFileSync(file, l({ type: 'ai-title', aiTitle: 'Count files' }) + said('Counting.') + l({ type: 'bridge-session', bridgeSessionId: 'cse_aaaaaaaa11' }));
+  assert.equal(transcriptTitle(home, sid), 'Count files');
+  assert.equal(remoteUrl(home, { sessionId: sid }), 'https://claude.ai/code/session_aaaaaaaa11');
+  let seen = [];
+  const fold = (was, text) => { seen.push(text); return parseTranscript(text).last?.text ?? was; };
+  assert.equal(foldTranscript(file, 'test-last', fold, null), 'Counting.');
+  // It grew: only the new lines are read, and what they say wins.
+  seen = [];
+  writeFileSync(file, l({ type: 'custom-title', customTitle: 'Renamed' }) + said('Twelve files.') + l({ type: 'bridge-session', bridgeSessionId: 'cse_bbbbbbbb22' }), { flag: 'a' });
+  assert.equal(foldTranscript(file, 'test-last', fold, null), 'Twelve files.');
+  assert.equal(seen.length, 1);
+  assert.doesNotMatch(seen[0], /Counting/);
+  assert.equal(transcriptTitle(home, sid), 'Renamed');
+  assert.equal(remoteUrl(home, { sessionId: sid }), 'https://claude.ai/code/session_bbbbbbbb22');
+  // A line still being written is looked at, then read again whole once it ends.
+  const half = said('Thirteen files.');
+  writeFileSync(file, half.slice(0, 20), { flag: 'a' });
+  assert.equal(foldTranscript(file, 'test-last', fold, null), 'Twelve files.');
+  writeFileSync(file, half.slice(20), { flag: 'a' });
+  assert.equal(foldTranscript(file, 'test-last', fold, null), 'Thirteen files.');
+  // Written again (shorter, or other first bytes): read whole.
+  writeFileSync(file, l({ type: 'ai-title', aiTitle: 'Fresh' }) + said('Started over.'));
+  assert.equal(foldTranscript(file, 'test-last', fold, null), 'Started over.');
+  assert.equal(transcriptTitle(home, sid), 'Fresh');
+  assert.equal(remoteUrl(home, { sessionId: sid }), null);
+  rmSync(file);
+  assert.equal(foldTranscript(file, 'test-last', fold, null), null);
+  assert.equal(transcriptTitle(home, sid), '');
+});
+
+test('when a process started is asked of ps once a while, and only for pids not asked about lately', () => {
+  const asked = [];
+  const run = (_cmd, args) => { asked.push(args[3]); return { stdout: args[3].split(',').map((p) => `${p} Wed Nov 25 09:58:00 2026`).join('\n') }; };
+  const now = 5_000_000_000_000;
+  assert.deepEqual([...procStarts([91001, 91002], { run, now }).keys()], [91001, 91002]);
+  assert.deepEqual([...procStarts([91001, 91002, 91003], { run, now: now + 1000 }).keys()], [91001, 91002, 91003]);
+  assert.deepEqual(asked, ['91001,91002', '91003']);
+  // Once the time is up, each is asked about again.
+  procStarts([91001], { run, now: now + STARTS_MS + 1 });
+  assert.equal(asked.at(-1), '91001');
 });

@@ -188,3 +188,63 @@ test('behind a forward of the person\'s own, the app answers under that address 
   // The standard port needs no number in the name.
   assert.equal(allowed(req('server.example.ts.net'), 4780, { origins: ['https://server.example.ts.net'] }), true);
 });
+
+const webAnswer = (o) => ok({ code: 200, type: 'application/json', gz: gz(JSON.stringify(o)) });
+const until = async (ok, what) => { for (let i = 0; i < 100 && !(await ok()); i++) await new Promise((done) => setTimeout(done, 10)); assert.ok(await ok(), what); };
+
+test('a change to a far task is answered as soon as its machine has, and its transcript is read back behind the answer', async (t) => {
+  const h = hub({ list: LIST });
+  h.transcript = `${user('The brief.')}\n`;
+  let release = null;
+  let changed = false;
+  const run = h.run;
+  h.run = async (args, o) => {
+    if (args[0] === 'task-web') { changed = true; return webAnswer({ ok: true }); }
+    // Reading it back is slow: the page doesn't wait for that.
+    if (args[0] === 'transcript' && changed) await new Promise((done) => { release = done; });
+    return run(args, o);
+  };
+  const { at, post } = await serving(t, h);
+  await (await fetch(`${at}/api/thread?session=${SID}`)).json();
+  const r = await Promise.race([post('task-stop', { ref: REF }), new Promise((done) => setTimeout(() => done('waited'), 2000))]);
+  assert.notEqual(r, 'waited', 'the stop is answered without waiting for the transcript');
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { ok: true });
+  await until(() => Boolean(release), 'the transcript is read back behind the answer');
+  release();
+});
+
+test('a far task’s commands are given at once from its last answer and asked again behind it; a failed answer isn’t kept', async (t) => {
+  const h = hub({ list: LIST });
+  h.transcript = `${user('The brief.')}\n`;
+  let n = 0;
+  let hold = null;
+  const run = h.run;
+  h.run = async (args, o) => {
+    if (args[0] !== 'task-web') return run(args, o);
+    const { path } = JSON.parse(o.input);
+    n += 1;
+    const mine = n;
+    if (hold) await hold;
+    if (path === 'commands') return webAnswer({ how: 'full', commands: [{ name: `c${mine}` }], models: [] });
+    return webAnswer({ error: 'The host is busy.' });
+  };
+  const { at } = await serving(t, h);
+  const get = async (path) => (await fetch(`${at}/api/${path}`)).json();
+  const name = async () => (await get(`commands?ref=${REF}`)).commands[0].name;
+  assert.equal(await name(), 'c1', 'the first is waited for');
+  // Its machine is slow now: the kept answer comes at once, and the newer one is asked for behind it.
+  let go;
+  hold = new Promise((done) => { go = done; });
+  const t0 = Date.now();
+  assert.equal(await name(), 'c1');
+  assert.ok(Date.now() - t0 < 1000, 'not waited for');
+  hold = null;
+  go();
+  await until(async () => (await name()) !== 'c1', 'the next opening has the newer answer');
+  // What says something went wrong is asked again each time.
+  const before = n;
+  assert.equal((await get(`context?ref=${REF}`)).error, 'The host is busy.');
+  assert.equal((await get(`context?ref=${REF}`)).error, 'The host is busy.');
+  assert.equal(n, before + 2);
+});
