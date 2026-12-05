@@ -77,6 +77,7 @@ A store, a command, and background services that run the sessions and watch them
 | `bin/codex-rpc.mjs` | [Codex tasks](#codex-tasks): every call to Codex's app-server (its background service), standalone |
 | `bin/cloud.mjs` | [Cloud tasks](#cloud-tasks): every call to Claude Code's private sessions API, standalone |
 | `bin/release.mjs` | [Versions and updates](#updating): the installed version, the check against GitHub Releases, `channels update` |
+| `bin/teams.mjs` | [Teams](#teams): who is on one, what each member is told and may do, whose events reach the chat, the shared work list |
 | `bin/host/`, `bin/hosted.mjs` | [The session host](#the-session-host), and what it is told to run |
 | `bin/web.mjs`, `web/` | [The web app](#the-web-app): the server behind `channels web`, and the page it serves (plain JavaScript and CSS, no build step) |
 | `bin/claude-config.mjs` | The web app’s views of what only a terminal drew: permission rules, instruction files, hooks and plugins, read from Claude Code’s own files |
@@ -968,6 +969,47 @@ call works again.
 
 `channels read cloud/<id>` shows its state, summary, cost and link; `channels link cloud/<id> --open` opens it.
 
+## Teams
+
+A piece of work can run as a small team instead of one task: a lead and up to three teammates, each a full Claude
+Code session of its own, that message each other directly, share a work list, and work in one copy of the code on one
+branch. The point is a better result. A builder whose work a reviewer reads as it is written, or two investigators
+with rival theories of a bug, catch what one session alone would ship. The design is in
+[docs/teams.md](docs/teams.md).
+
+![A team open in the web app's task panel. The header names the job, "Cart total with left-pad", with "Ready for review", "Team of 3" and the computer, studio. Under it three tabs, Lead on Fable, Builder on Opus and Reviewer on Fable, each with a green tick; Builder is open. Its conversation shows a message in a dashed box captioned "Lead, a teammate · not your words", then the builder's own words. Above the box that says "Message the builder" the work list reads "2 of 2 done", each item struck through with whose it was.](docs/web-team.png)
+
+The channel's chat decides when work becomes a team and who is on it, and says so in one line. Tell it "use a team"
+or "no team" and that settles it. It starts one with:
+
+```
+channels team start storefront --repo shop --name "Cart badge across tabs" --member builder --member reviewer -
+```
+
+with the brief on stdin, as for a task.
+
+| | |
+|---|---|
+| Members | The lead, always, and one to three teammates named with `--member`. A role that builds (`builder`) edits the files the lead gives it. Any other role (`reviewer`, `tester`) reads and runs and can't edit. `--member docs=build` makes a role of another name a builder |
+| Models | The lead and the checkers run on Fable, builders on Opus |
+| Talking | Teammates message the lead and each other with Claude Code's own messaging between sessions. Only the lead reports to the chat, once, when it decides the job is done |
+| Questions | A teammate asks the lead. The lead asks you only for a real decision, and that reaches the chat as one "needs you", like a task's |
+| Permission prompts | Every one reaches you, naming the teammate. No teammate can answer another's, and no teammate's word counts as your consent |
+| The code | One worktree and branch for the team, `<projects>/.teams/<project>-<name>` on `team/<name>`. A project that isn't a git repository is shared as it is |
+| The work list | The lead writes it, teammates claim items and mark them done, and an item that comes after others waits for them (`channels work`). You see it when you open the team |
+| Where | A team lives on one computer, which runs the session host. `--machine <name>` starts the whole team on another of yours |
+
+In the web app a team is one row in the channel's task list, named for the job. Opening it shows the lead's
+conversation, with the members as tabs above it and the work list above the message box. Each member is a full
+conversation you can open and message, and what members say to each other shows in place, marked with who sent it.
+Resolving the team resolves every member; its folder and branch stay, since the work in them is the result.
+
+`channels team show <team>` prints the members, where each stands and the work list. `channels team wake <team>`
+brings back teammates whose session was let go (after an update, say): a session takes messages from another only
+while it runs.
+
+Not yet: a team across computers, a team inside a team, a team that outlives its job, Codex members.
+
 ## Codex tasks
 
 A task can run on OpenAI's [Codex CLI](https://github.com/openai/codex) instead of Claude Code. Claude Code stays the
@@ -1157,6 +1199,11 @@ channels icon <channel> <text>
 channels describe <name> [--set <text> | --set -]
 channels start <channel> [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file | json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] <brief | ->
 channels start <channel> --cloud --repo <project> [--name <name>] [--wake-on <on>] <brief | ->
+channels team start <channel> [--machine <name>] [--repo <project>] [--name <the job>] --member <role> [--member <role>]... <brief | ->
+channels team show [<team>] [--json]
+channels team wake [<team>]
+channels team help
+channels work [add "<item>" [--for <role>] [--after <n,n>] | claim <n> | done <n> | give <n> <role> | drop <n>] [--team <team>]
 channels start <channel> --harness codex [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--wake-on <on>] <brief | ->
 channels harness <channel> [--tasks claude|codex]
 channels approve <session> allow|deny [--note <text>]

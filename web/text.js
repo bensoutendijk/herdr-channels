@@ -411,7 +411,8 @@ export function gained(had, d) {
 
 // What a list of channels has waiting on the person, each under a key that stays the same while it waits: a chat's
 // held prompt, a task that needs them, a task with new replies. Each with the words and the place for a notification.
-export function waitsOf(data, { chatPrompt, needs, refOf }) {
+// `nameOf(task, channel)` is what a task is called there (a team's member by its team: web/teams.js).
+export function waitsOf(data, { chatPrompt, needs, refOf, nameOf = (t) => t.name }) {
   const out = new Map();
   for (const c of data?.channels ?? []) {
     if (c.archived_at || c.everything) continue;
@@ -421,8 +422,10 @@ export function waitsOf(data, { chatPrompt, needs, refOf }) {
       if (t.dismissed || t.superseded_by) continue;
       const ref = refOf(t);
       const to = { channel: c.name, pane: 'tasks', task: ref };
-      if (needs(t)) out.set(`needs:${ref}`, { title: `${t.name || 'A task'} needs you`, body: `#${c.name}`, to });
-      else if (t.unread) out.set(`new:${ref}`, { title: `${t.name || 'A task'} has new replies`, body: `#${c.name}`, to });
+      const name = nameOf(t, c) || 'A task';
+      if (needs(t)) out.set(`needs:${ref}`, { title: `${name} needs you`, body: `#${c.name}`, to });
+      // A teammate's replies are its lead's to read: only the lead's are news.
+      else if (t.unread && (!t.team || t.team.role === 'lead')) out.set(`new:${ref}`, { title: `${name} has new replies`, body: `#${c.name}`, to });
     }
   }
   return out;

@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { promptSettings } from '../prompts.mjs';
 import { NATIVE_SETTINGS } from '../relay.mjs';
 import { feedFlags } from '../feed.mjs';
+import { isWaiting } from '../teams.mjs';
 import { termJob, termJobOf } from './leftover.mjs';
 
 // A refusal the user can act on: bin/channels.mjs prints its message and exits 1, as for its own.
@@ -829,7 +830,7 @@ export function look(sc, t) {
     waiting: kind === 'needs' ? (prompt ? (job?.state === 'working' && job.needs) || l?.waitingFor || 'a prompt' : st.doing) : null,
     needs: job?.needs ?? null, result: job?.result ?? null, detail: job?.detail ?? null, at: job?.updatedAt ?? null,
     kept: keptName(t, t.job ? jobState(home, t.job) : null), agentName: job?.name || l?.name || '', liveWaiting: l?.waitingFor ?? null,
-    transcript: null, last: null, title: '',
+    transcript: null, last: null, title: '', lead: t.team?.kind === 'lead',
   };
 }
 
@@ -842,11 +843,41 @@ export function startedSince(sc, t, since) {
   return turnStartedSince(file, Date.parse(since ?? ''));
 }
 
+// What a team's lead said in the turns that ended since it last only waited for its team, or since a message that
+// wasn't a teammate's: usually one report, sometimes a report and a late word after it. Oldest first.
+export function leadSaid(home, sid, file = null) {
+  const path = file && existsSync(file) ? file : findTranscript(home, sid);
+  if (!path) return null;
+  let lines;
+  try { lines = readFileSync(path, 'utf8').split('\n'); } catch { return null; }
+  const said = [];
+  for (let i = lines.length - 1; i >= 0 && said.length < 4; i--) {
+    if (!lines[i].includes('"type":"assistant"') && !lines[i].includes('"type":"user"')) continue;
+    let r;
+    try { r = JSON.parse(lines[i]); } catch { continue; }
+    if (r.isSidechain) continue;
+    const content = r.message?.content;
+    if (r.type === 'user') {
+      if (r.isMeta || (Array.isArray(content) && content.some((b) => b.type === 'tool_result'))) continue;
+      break;
+    }
+    if (r.type !== 'assistant' || r.message?.stop_reason !== 'end_turn' || !Array.isArray(content)) continue;
+    const text = content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+    if (!text) continue;
+    if (isWaiting(text)) break;
+    said.unshift(text);
+  }
+  return said.length ? said.join('\n\n') : null;
+}
+
 // Reads the session's own words for what look saw: its last message and its title. Only done when there is something
 // to say, as a transcript can be large. Answers the same snap.
 export function withLast(now, lastMark) {
   now.transcript = now.sid ? readTranscript(now.home, now.sid, now.job?.transcript) : null;
   now.last = now.transcript?.last?.text ?? null;
+  // A team's lead (bin/teams.mjs): what it said since it last only waited, as its turns can end faster than they
+  // are looked at, and a late word after its report must not stand in for the report.
+  if (now.lead && now.last && !isWaiting(now.last)) now.last = leadSaid(now.home, now.sid, now.job?.transcript) ?? now.last;
   now.title = now.transcript?.title ?? '';
   now.mark.last = lastMark(now.last);
   return now;

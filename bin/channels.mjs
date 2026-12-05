@@ -97,6 +97,7 @@ import * as claude from './harness/claude.mjs';
 import { askClaude } from './slash.mjs';
 import * as hosted from './hosted.mjs';
 import * as remote from './remote.mjs';
+import * as T from './teams.mjs';
 import { fromOf, kindOf, NATIVE_SETTINGS, relayLine, viaLine } from './relay.mjs';
 import { hostClient } from './host/client.mjs';
 import { readJournal } from './host/store.mjs';
@@ -490,13 +491,15 @@ function taskRow(t, sessionId, name, remote = null) {
     ...(t.seen_at ? { seen_at: t.seen_at } : {}),
     // Set when the session host runs it (bin/hosted.mjs).
     ...(t.runs_on ? { runs_on: t.runs_on } : {}),
+    // Its part in a team (bin/teams.mjs): { id, role, kind }.
+    ...(t.team ? { team: t.team } : {}),
     remote_url: remote,
   };
 }
 
 // Channels in the user's order. A channel's position (1 is the top) counts the channels that aren't archived; an
 // archived channel has none. The herdr mod moves a channel with that number.
-export const FEATURES = ['seen', 'routines', 'rename-task', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'send-by', 'gate', 'move-task', 'everything', 'start-options'];
+export const FEATURES = ['seen', 'routines', 'rename-task', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'send-by', 'gate', 'move-task', 'everything', 'start-options', 'teams'];
 
 // The harnesses this command can run tasks on, for the mod and the chat: each one's id, label, whether it is on here,
 // its version when installed, and what it offers (caps). Claude Code first.
@@ -559,6 +562,8 @@ export function listChannels({ dir, home = homedir(), all = false, only = null, 
       ...(c.chat_was ? { other_chats: Object.values(c.chat_was).filter(Boolean).map((x) => ({ machine: x.machine, session_id: x.session_id })) } : {}),
       // The gate: the channel's notification rules.
       notify: c.notify ?? '',
+      // Teams (bin/teams.mjs): who is on each and its shared work list. One on another computer keeps its list there.
+      ...(c.teams?.length ? { teams: c.teams.map((x) => T.teamView(x.machine && x.machine !== LOCAL && far.teams?.[`${x.machine}/${x.id}`] ? { ...x, work: far.teams[`${x.machine}/${x.id}`] } : x, c.tasks)) } : {}),
       tasks: c.tasks.map((t) => showTask(scans, t, cache, far)).sort((a, b) => `${b.added_at}`.localeCompare(`${a.added_at}`)),
     })),
   };
@@ -791,9 +796,9 @@ export async function start({ dir, deps, name, repo, title, model, mode = null, 
   const label = cut(oneLine(title || brief), 60);
   // With the session host running here, a Claude Code task is its to run (bin/hosted.mjs): no job and no terminal.
   const client = hostClient(dir);
-  if (effort != null && !onHost) fail('--effort is set through the session host, which isn’t running this task: leave it out.');
   if (claude.codeMode(extras)) fail(`Code Mode tasks ran in a terminal, which channels no longer has: start it without ${claude.CODE_MODE_ENV}.`);
   const onHost = h.id === DEFAULT_HARNESS && (await hosted.takesTasks(client));
+  if (effort != null && !onHost) fail('--effort is set through the session host, which isn’t running this task: leave it out.');
   // A computer set up with a host that isn't running: say so. One that can't have a host runs background sessions.
   if (!onHost && h.id === DEFAULT_HARNESS && existsSync(join(dir, 'host'))) fail(hosted.NO_HOST);
   let made;
@@ -819,6 +824,134 @@ export async function start({ dir, deps, name, repo, title, model, mode = null, 
     if (c) c.tasks.push(task);
   });
   return task;
+}
+
+// ---------- teams (bin/teams.mjs, docs/teams.md) ----------
+
+// The team's one copy of the code: a worktree of the project on a branch of its own, beside the projects (not under
+// the project's .claude/worktrees, which the session host takes for a session's own isolation worktree). A project
+// that isn't a git repository is shared as it is.
+async function teamCheckout({ deps, repo, slug }) {
+  const main = join(deps.projects, repo);
+  const git = async (args) => { try { return await deps.run('git', ['-C', main, ...args], { timeout: 60_000, env: cleanEnv() }); } catch (err) { return { code: 1, out: '', err: err.message }; } };
+  if ((await git(['rev-parse', '--show-toplevel'])).code !== 0) return { folder: main, branch: null };
+  const folder = join(deps.projects, '.teams', `${repo}-${slug}`);
+  const branch = `team/${slug}`;
+  await git(['fetch', '--quiet', 'origin']);
+  const base = (await git(['rev-parse', '--verify', '--quiet', 'origin/HEAD'])).code === 0 ? 'origin/HEAD' : 'HEAD';
+  mkdirSync(dirname(folder), { recursive: true });
+  const made = await git(['worktree', 'add', '-b', branch, folder, base]);
+  if (made.code !== 0) fail(`The team's copy of ${repo} couldn't be made: ${cut(oneLine(made.err || made.out), 240)}`);
+  return { folder, branch, drop: async () => { await git(['worktree', 'remove', '--force', folder]); await git(['branch', '-D', branch]); } };
+}
+
+const openTeams = (store) => store.channels.flatMap((c) => (c.teams ?? []).filter((x) => !x.resolved_at));
+// A team by its id, or by the session of any member: { c, team }.
+function findTeam(store, key) {
+  for (const c of store.channels) for (const team of c.teams ?? []) if (team.id === key) return { c, team };
+  if (key) {
+    const { open, found } = (() => { try { return filedTasks(store, key); } catch { return { open: [], found: [] }; } })();
+    const hit = (open[0] ?? found[0]);
+    const team = hit ? T.teamOf(hit.c, hit.t) : null;
+    if (team) return { c: hit.c, team };
+  }
+  fail(key ? `No team ${key}. \`channels list\` shows each team's lead.` : 'Which team? Give its id (tm_…) or its lead\'s session.');
+}
+
+// A team instead of one task: a lead and its teammates, each a session the host runs, in one folder on one branch.
+// The lead is the team's task to the chat; teammates report to the lead (T.gateFor).
+export async function startTeam({ dir, deps, name, repo = null, title = null, brief, members: given, machine = null, wake = null, effort = null, client = hostClient(dir) }) {
+  const ch = channelOf(readStore(dir), name);
+  const members = T.parseMembers(given);
+  if (!`${brief ?? ''}`.trim()) fail('A team needs a brief: say what the job is.');
+  const label = cut(oneLine(title || brief), 60);
+  const where = `${machine ?? ''}`.trim().toLowerCase();
+  if (where === CLOUD_MACHINE) fail('A team runs on one of your computers, not in the cloud.');
+  if (where && where !== LOCAL) return startTeamFar({ dir, deps, ch, machine: where, repo, title: label, brief, members: given, wake, effort });
+  if (repo != null && (!PROJECT.test(repo) || repo === '.' || repo === '..' || !existsSync(join(deps.projects, repo)))) {
+    fail(`--repo is a folder in ${deps.projects}: ${projectNames(deps.projects).join(', ') || 'none there yet'}.`);
+  }
+  if (effort != null && !EFFORTS.includes(effort)) fail(`--effort is one of ${EFFORTS.join(', ')}.`);
+  if (!(await hosted.takesTasks(client))) fail(`A team runs on the session host. ${hosted.NO_HOST}`);
+  if (!hosted.trusted(deps.home, repo ? join(deps.projects, repo) : deps.projects)) fail(`Claude Code didn't start a session in ${repo ? join(deps.projects, repo) : deps.projects}: Workspace not trusted. Run \`claude\` there once and accept the trust prompt, then retry.`);
+  const mode = process.env.CHANNELS_PERMISSION_MODE ?? 'auto';
+  // Its sessions are addressed by name across the whole computer, so no two open teams share a short name.
+  const taken = openTeams(readStore(dir)).map((x) => x.slug);
+  let slug = T.slugOf(label, taken);
+  while (repo && existsSync(join(deps.projects, '.teams', `${repo}-${slug}`))) { taken.push(slug); slug = T.slugOf(label, taken); }
+  const checkout = repo ? await teamCheckout({ deps, repo, slug }) : { folder: deps.projects, branch: null };
+  const at = new Date().toISOString();
+  const team = { id: `tm_${randomUUID().slice(0, 8)}`, name: label, slug, repo: repo ?? null, folder: checkout.folder, branch: checkout.branch, created_at: at, resolved_at: null, members: members.map(({ role, kind, model }) => ({ role, kind, model })), work: [], next: 0 };
+  const channel = { ...ch, teams: [...(ch.teams ?? []), team] };
+  const started = [];
+  try {
+    // Teammates first, the lead last: when it looks for them, they are there.
+    for (const m of [...members.slice(1), members[0]]) {
+      const launch = { mode, model: m.model, ...(effort ? { effort } : {}) };
+      const text = m.role === 'lead' ? T.leadBrief({ team, brief }) : T.memberBrief({ team, role: m.role, brief });
+      const mark = { id: team.id, role: m.role, kind: m.kind };
+      const sid = await hosted.startTask({ dir, deps, channel, folder: team.folder, brief: text, name: T.sessionName(team, m.role), launch, effort, team: mark, client });
+      started.push({ m, sid, launch, mark });
+    }
+  } catch (err) {
+    for (const x of started) await client.forget(x.sid, { force: true }).catch(() => {});
+    await checkout.drop?.().catch(() => {});
+    throw err;
+  }
+  const tasks = started.reverse().map(({ m, sid, launch, mark }) => ({
+    machine: LOCAL, session_id: sid, job: null, runs_on: 'host', launch, name: T.sessionName(team, m.role), repo: repo ?? null, folder: team.folder, team: mark,
+    added_at: at, how: 'started', dismissed_at: null, dismissed_by: null, told: null, asked: chatAsked('start', brief),
+    ...(m.role === 'lead' && wake ? { wake: registration(wake, 'you started it with --wake-on') } : {}),
+  }));
+  updateStore(dir, (store) => {
+    const c = store.channels.find((x) => x.id === ch.id);
+    if (!c) return;
+    c.teams = [...(c.teams ?? []), team];
+    c.tasks.push(...tasks);
+  });
+  return { team, tasks };
+}
+
+// A team on another computer: started there whole (a team lives on one computer), and filed here.
+async function startTeamFar({ dir, deps, ch, machine, repo, title, brief, members, wake, effort }) {
+  const b = await backendOf(deps, dir);
+  const names = [...(await otherMachines(b, LOCAL))];
+  if (!names.includes(machine)) fail(`--machine is ${[LOCAL, ...names].join(', ')} (got "${machine}").`);
+  const out = await remote.callFar({ dir, deps, machine, op: 'team-start', what: 'start a team', timeout: remote.REMOTE.startMs, args: { channel: { id: ch.id, name: ch.name }, repo: repo ?? null, title, brief, members, ...(effort ? { effort } : {}) } });
+  if (!out?.team?.id || !Array.isArray(out.tasks) || !out.tasks.length) throw new BackendError(`${machine} didn't say which team it started.`);
+  const team = { ...out.team, machine };
+  const tasks = out.tasks.map((t) => ({ ...t, machine, told: null, asked: chatAsked('start', brief), ...(T.isLead(t) && wake ? { wake: registration(wake, 'you started it with --wake-on') } : {}) }));
+  updateStore(dir, (store) => {
+    const c = store.channels.find((x) => x.id === ch.id);
+    if (!c) return;
+    c.teams = [...(c.teams ?? []), team];
+    c.tasks.push(...tasks);
+  });
+  return { team, tasks };
+}
+
+// Brings back the teammates whose process was let go (a host restart, an update, a resolved team that is active
+// again): a session has to be running to get a message from another. Answers the roles woken.
+export async function wakeTeam({ dir, deps, key, client = hostClient(dir) }) {
+  const { c, team } = findTeam(readStore(dir), key);
+  if (team.machine && team.machine !== LOCAL) fail(`That team runs on ${team.machine}: its lead wakes it there.`);
+  const live = new Set(((await client.status()).sessions ?? []).filter((x) => x.live).map((x) => x.id));
+  const woke = [];
+  for (const t of c.tasks) {
+    if (t.team?.id !== team.id || t.dismissed_at || t.machine !== LOCAL || !t.session_id || live.has(t.session_id)) continue;
+    await hosted.wakeTask({ dir, deps, channel: c, task: t, text: T.WAKE, client });
+    woke.push(t.team.role);
+  }
+  return { team, woke };
+}
+
+// One change to a team's work list, by `who` (a member's role), under the store's lock.
+export function teamWork({ dir, key, who, change }) {
+  return updateStore(dir, (store) => {
+    const { team } = findTeam(store, key);
+    if (team.machine && team.machine !== LOCAL) fail(`That team's work list is kept on ${team.machine}.`);
+    return { team, item: change(team, who) };
+  });
 }
 
 // A task on another computer: started there by that computer's channels, and filed here.
@@ -1034,10 +1167,13 @@ export function dismiss({ dir, ref, by }) {
       fail(missing);
     }
     const { c, t } = open[0];
-    t.dismissed_at = new Date().toISOString();
-    t.dismissed_by = by ?? null;
-    t.unread = null;
-    return { already: false, channel: c.name, channelId: c.id, task: t };
+    const at = new Date().toISOString();
+    // A team is resolved whole, whichever member is named.
+    const all = t.team ? c.tasks.filter((x) => x.team?.id === t.team.id && !x.dismissed_at) : [t];
+    for (const x of all) Object.assign(x, { dismissed_at: at, dismissed_by: by ?? null, unread: null });
+    const team = T.teamOf(c, t);
+    if (team) team.resolved_at = at;
+    return { already: false, channel: c.name, channelId: c.id, task: t, ...(t.team ? { team: all.filter((x) => x !== t) } : {}) };
   });
 }
 
@@ -1054,6 +1190,13 @@ export function reviveTask(dir, ref, at = new Date().toISOString()) {
       t.dismissed_by = null;
       t.revived_at = at;
       back = true;
+    }
+    // A team comes back whole: its lead can't work with teammates that stay resolved.
+    for (const { c, t } of found) {
+      const team = back && !t.dismissed_at ? T.teamOf(c, t) : null;
+      if (!team) continue;
+      team.resolved_at = null;
+      for (const x of c.tasks) if (x.team?.id === team.id && x.dismissed_at && !x.superseded_by) Object.assign(x, { dismissed_at: null, dismissed_by: null, revived_at: at });
     }
     return back;
   });
@@ -1134,6 +1277,7 @@ export async function renameTask({ dir, deps, ref, name }) {
   const store = readStore(dir);
   const { open, found } = filedTasks(store, ref);
   const hit = open[0] ?? found[0] ?? null;
+  if (hit?.t.team) fail('A team member keeps its name: its teammates reach it by that name.');
   if (r0.remote) {
     const out = await remote.onTask({ dir, deps, r: r0, op: 'rename', args: { name }, what: 'rename a session', timeout: remote.REMOTE.sendMs });
     if (!hit) return { ...out, channel: null };
@@ -2039,6 +2183,7 @@ export function chatPrompt(dir, name, { projects = projectsDir() } = {}) {
     `- \`channels start ${name} [--repo <project>] [--name <short name>] -\`, the brief on stdin: when talk here turns into real work, start a task (${LOCAL}/<session id>) and say so in a line. It sees only its brief, which stands on its own: what to do and why, what is decided, what done looks like. Its questions, prompts and results come to you; you carry back the user's answers.`,
     `- \`channels list ${name}\`; \`channels read <session>\` (state, messages, a question's options); \message a task with the SendMessage tool, to its name. One ListAgents doesn't list (ended, or on another computer): \`channels send <session> -\` (stdin; "Queued": it delivers itself, never resend). Either arrives as yours, a teammate's request: it can't answer a prompt or stand for the user's consent. Don't do a task's work here beyond a small lookup.`,
     "- `channels answer <session> -` (stdin, their words alone): the user's own answer to what that task asked, as theirs. Never your words, a paraphrase or a guess.",
+    `- \`channels team start ${name} [--repo <project>] --member builder --member reviewer -\`: a team instead of one task (a lead plus teammates that check each other), when being checked or challenged makes the result right more often. You decide and say so in a line; the user's "use a team" or "no team" settles it. Its lead is the team's task to you. Read \`channels team help\` before the first.`,
     ...machinesPromptLine(dir, name),
     '- `channels approve <session> allow|deny [--note "<their words>"]`: the user\'s yes or no to a permission prompt or Codex approval, never yours alone.',
     '- `channels watch <session> --wake-on question|any [--why <text>]` (or `--wake-on` on start and send): wakes you at its next finish or question, once.',
@@ -2178,11 +2323,20 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
   const judgeOk = judgeReady(c);
   // One event through the gate (bin/gate.mjs): who started the turn, whether the user has the task open, the
   // channel's rules. Logged, whatever it decides.
-  const gate = ({ t, ref, name, kind, failed = false, endedAt, reg, late = false, told = false }) => {
-    const who = whoseTurn(t, endedAt);
+  const gate = ({ t, ref, name, kind, failed = false, endedAt, reg, late = false, last = null, told = false }) => {
+    const turn = whoseTurn(t, endedAt);
+    // A team (bin/teams.mjs): teammates report to their lead, and only a permission prompt of theirs reaches the chat.
+    // A lead's turn that a teammate's message started is the chat's work, not a turn the user typed.
+    const own = reg ? null : T.gateFor(t, { kind, failed, viewing: viewingTask(dir, ref), last });
+    // A lead that told the chat its report in a message of its own has reported: that is said once, below.
+    if (own && !(told && own.why === T.REPORTS)) {
+      gateLog(dir, { channel: c.name, task: ref, name, kind, failed, who: turn, do: own.do, why: own.why, by: 'rule' });
+      return { ...own, who: turn };
+    }
+    const who = T.isLead(t) && turn === 'user' ? 'chat' : turn;
     // A turn the chat asked for, whose end the task already told the chat in a message of its own: said once.
     if (told && who === 'chat' && kind === 'done' && !failed && !reg) {
-      const d = { do: 'quiet', why: 'it told the chat itself, in a message of its own' };
+      const d = { do: 'quiet', why: TOLD_ITSELF };
       gateLog(dir, { channel: c.name, task: ref, name, kind, failed, who, do: d.do, why: d.why, by: 'rule' });
       return { ...d, who };
     }
@@ -2199,6 +2353,8 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     const at = await turnSince(scans, deps, t, t.dismissed_at, dir);
     if (!at || !reviveTask(dir, taskRef(t), at)) continue;
     t.dismissed_at = null;
+    // A team that is active again: its teammates were let go when it was resolved, and are brought back.
+    if (t.team && t.machine === LOCAL) { for (const x of c.tasks) if (x.team?.id === t.team.id) x.dismissed_at = null; await wakeTeam({ dir, deps, key: t.team.id }).catch(() => {}); }
     out.push({ level: 'back', task: taskRef(t), text: `started a turn at ${at}, after it was resolved: it is active again` });
   }
   for (const t of c.tasks) {
@@ -2212,6 +2368,8 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
       continue;
     }
     if (!now?.kind || !now.sid) continue;
+    // A teammate that ends its turn asking has asked its lead, not the user: its turn is over, no more.
+    if (T.isMember(t) && now.kind === 'needs' && !now.prompt) now.kind = 'done';
     // The session host gave up on it: said once, with why, whoever asked for the turn. What was sent waits there.
     const record = now.far ? farRecord(dir, t) : hosted.isHostedTask(t) ? deps.hosted?.()?.[now.sid] : null;
     // A start that failed and is being tried again, or waits: no turn of it has ended.
@@ -2264,8 +2422,13 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     if (now.st?.stale && now.st.state === 'failed') now.mark.last = lastMark(`cut off ${now.st.since ?? ''}\n${now.mark.last ?? ''}`);
     now.mark.key = eventKey(now.kind, now.mark.last ?? lastMark(now.result), waiting);
     const repeat = isRepeat(t.told, now.kind, now.mark);
-    const reg = !repeat && wakes(t.wake, now.kind) ? t.wake : null;
-    const name = (now.kept || now.agentName || t.name || now.title) || ''; // as list names it
+    let reg = !repeat && wakes(t.wake, now.kind) ? t.wake : null;
+    const team = T.teamOf(c, t);
+    // A lead that only waits for its team, and a teammate that reports to it, are no news whatever the chat asked to
+    // be told of: what it asked for is the team's report and what the team needs.
+    if (reg && T.gateFor(t, { kind: now.kind === 'needs' && now.prompt ? 'prompt' : now.kind, failed: now.kind === 'done' && now.st?.state === 'failed', last: now.last || now.result })?.do === 'quiet') reg = null;
+    // A team's member is named to the chat by the job and its part in it; any other task as list names it.
+    const name = team ? T.labelOf(team, t.team.role) : (now.kept || now.agentName || t.name || now.title) || '';
     // A turn found to have ended only after the fact (its process died while its records said working, issue #65)
     // ended at its last sign of life; found long after that, it is old news the panel shows (the gate's `late`).
     // A prompt it shows now is of the turn under way: it is dated by when it was put, not by the turn before it
@@ -2276,7 +2439,7 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     const failed = now.kind === 'done' && now.st?.state === 'failed';
     const facts = { channel: c.name, ref, name, at, doing: now.st.doing, waiting, prompt, last: now.last, result: now.result };
     // A turn end answers the ask it ended after (`used`); a live prompt is mid-turn, so the ask waits for the turn's end.
-    const d = repeat ? { do: 'repeat', who: whoseTurn(t, at) } : gate({ t, ref, name, kind: now.kind === 'needs' && prompt ? 'prompt' : now.kind, failed, endedAt: at, reg, late, told: toldItself });
+    const d = repeat ? { do: 'repeat', who: whoseTurn(t, at) } : gate({ t, ref, name, kind: now.kind === 'needs' && prompt ? 'prompt' : now.kind, failed, endedAt: at, reg, late, last: now.last || now.result, told: toldItself });
     const used = d.who !== 'user' && (now.kind === 'done' || !prompt);
     // Its one line for the panel, whether or not the chat is told: what it asks, or how its turn ended.
     if (!repeat) {
@@ -2287,6 +2450,7 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
       const text = repeat ? null : noticeText({ ...facts, why: reg?.why, failed });
       const said = now.last || now.result;
       queueNotice({ dir, channelId, t, mark: now.mark, repeat, reg, ref, name, at, text, used, gate: d,
+        ...(d.why === T.REPORTS || (T.isLead(t) && d.why === TOLD_ITSELF) ? { keep: (task) => { if (task.team) task.team.reported = at; } } : {}),
         judging: { task: ref, name, at, ask: t.asked?.text ?? null, result: said ? `${said}`.slice(0, G.GATE.chars.result) : null, text } });
       if (!repeat) out.push({ level: gateLevel(d), task: ref, text, why: d.why });
       continue;
@@ -2871,8 +3035,8 @@ function listenLine(e, judged = () => null) {
   }
 }
 
-const REPEATED = new Set(['--env', '--claude-arg']);
-const VALUED = new Set(['--machine', '--from', '--label', '--port', '--listen', '--command', '--store', '--prompts', '--origin', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run', '--effort']);
+const REPEATED = new Set(['--env', '--claude-arg', '--member']);
+const VALUED = new Set(['--machine', '--from', '--label', '--port', '--listen', '--command', '--store', '--prompts', '--origin', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run', '--effort', '--for', '--after', '--team']);
 export function parseArgs(args) {
   const opts = {};
   const pos = [];
@@ -2898,10 +3062,37 @@ export function parseArgs(args) {
   return { opts, pos };
 }
 
+const TOLD_ITSELF = 'it told the chat itself, in a message of its own';
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] | answered <session> | approve <session> allow|deny [--note <text>] | answer <session> [--wake-on <on>] <text|-> | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start-options [<channel>] --json | start <channel> [--machine <name>] [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--effort <level>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | listen <channel> --once | pending <channel> [--hook] | host [status|move <channel>] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] | answered <session> | approve <session> allow|deny [--note <text>] | answer <session> [--wake-on <on>] <text|-> | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start-options [<channel>] --json | team start <channel> [--machine <name>] [--repo <project>] [--name <the job>] --member <role> [--member <role>]... <brief|-> | team show [<team>] [--json] | team wake [<team>] | work [add <item> [--for <role>] [--after <n,n>] | claim <n> | done <n> | give <n> <role> | drop <n>] [--team <team>] | start <channel> [--machine <name>] [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--effort <level>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | listen <channel> --once | pending <channel> [--hook] | host [status|move <channel>] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
+// What a chat reads before it starts its first team (`channels team help`): when a team is worth it, and how one works.
+const TEAM_HELP = `channels team start <channel> [--repo <project>] [--name <the job>] [--machine <name>] --member <role> [--member <role>]... <brief | ->
+channels team show [<team>]      its members, where each stands, and the shared work list
+channels team wake [<team>]      brings back teammates whose session was let go
+
+A team is a lead and up to three teammates: full Claude Code sessions on one computer that message each other
+directly, share a work list, and work in one folder on one branch.
+
+When: the result is right more often when someone checks or challenges it. A change worth reviewing as it is built
+(builder + reviewer), a bug with rival causes (two or three investigators), work that splits by file (two builders
+and a reviewer). Not for small work, strictly step-by-step work, or edits to one file: that is one task. A team
+costs several sessions' worth of usage. The user's "use a team" or "no team" settles it either way.
+
+Roles: name each teammate with --member. A role that builds (builder) edits the files the lead gives it, on Opus.
+Any other role (reviewer, tester, researcher) reads and runs, on Fable; --member docs=build makes a role of another
+name a builder. The lead is always there, on Fable.
+
+The brief goes to the whole team; write it as for a task: what to do and why, what is decided, what done looks like.
+Say which roles you picked in one line to the user ("Putting a team of three on it: lead, builder, reviewer").
+
+Afterwards the team is its lead to you: \`channels send <lead>\` reaches it, and only the lead reports here, once,
+when it decides the job is done. That report comes by itself: no --wake-on, and no looking in on the team while it
+works. Teammates ask the lead; the lead asks the user (a "needs you") only for a real decision. A teammate's
+permission prompt also comes as a "needs you" that names the teammate: put it to the user, whose answer it is alone
+(in the web app, or \`channels approve\` with their words to that prompt; what the brief said is not that answer).
+\`channels dismiss <lead>\` resolves the whole team.`;
 
 async function routineCommand({ dir, deps, pos, opts }) {
   const [verb, ...rest] = pos;
@@ -3440,6 +3631,67 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       }
       return 0;
     }
+    if (sub === 'team') {
+      const [verb, ...rest] = pos;
+      const mine = process.env.CHANNELS_TEAM || null;
+      if (verb === 'start') {
+        if (rest.length < 2) fail('channels team start <channel> [--machine <name>] [--repo <project>] [--name <the job>] --member <role> [--member <role>]... <brief | ->\n  A lead and up to three teammates. A role that builds (builder) edits files, on Opus; any other (reviewer, tester) reads and runs, on Fable; --member docs=build says so for a role of another name.');
+        const name = channelName(rest[0]);
+        const brief = rest.length === 2 && rest[1] === '-' ? readStdin() : rest.slice(1).join(' ');
+        const wake = opts.wakeOn == null ? null : wakeOn(opts.wakeOn);
+        const { team, tasks } = await startTeam({ dir, deps, name, repo: opts.repo, title: opts.name, brief, members: opts.member ?? [], machine: opts.machine ?? null, wake: wake === 'none' ? null : wake, effort: opts.effort ?? null });
+        const lead = tasks.find(T.isLead);
+        if (opts.json) console.log(JSON.stringify({ channel: name, team, tasks }));
+        else console.log(`Started the team "${team.name}" in #${name} (${team.repo ?? team.folder}${team.branch ? `, branch ${team.branch}` : ''}): ${team.members.map((m) => `${m.role} (${m.model})`).join(', ')}.\nIts lead is ${taskRef(lead)}: it alone reports here, and \`channels send\` reaches it. \`channels team show ${team.id}\` has the work list.`);
+        return 0;
+      }
+      if (verb === 'show' || verb == null) {
+        if (rest.length > 1) fail('channels team show [<team id | a member\'s session>] [--json]');
+        const { c, team } = findTeam(readStore(dir), rest[0] ?? mine);
+        const row = listChannels({ dir, home: deps.home, only: c.name }).channels[0];
+        const view = row.teams.find((x) => x.id === team.id);
+        if (opts.json) { console.log(JSON.stringify({ channel: c.name, ...view })); return 0; }
+        const state = (ref) => { const t = row.tasks.find((x) => x.id === ref); return t ? (t.standing ?? t.state ?? '') : 'not filed'; };
+        console.log([`Team "${view.name}" (${view.id}) in #${c.name}${view.resolved_at ? ', resolved' : ''}: ${view.folder}${view.branch ? `, branch ${view.branch}` : ''}.`, ...view.members.map((m) => `- ${m.role} (${m.kind === 'lead' ? 'leads' : m.kind === 'build' ? 'builds' : 'checks'}, ${m.model}): "${m.name}" ${m.task ?? ''} ${state(m.task)}`.trimEnd()), T.workLines(team.machine && team.machine !== LOCAL ? { ...team, work: view.work } : team)].join('\n'));
+        return 0;
+      }
+      if (verb === 'wake') {
+        if (rest.length > 1) fail('channels team wake [<team id | a member\'s session>]');
+        const { team, woke } = await wakeTeam({ dir, deps, key: rest[0] ?? mine });
+        console.log(woke.length ? `Woke ${woke.join(', ')} of "${team.name}". Give them a few seconds, then send again.` : `Every teammate of "${team.name}" is running already.`);
+        return 0;
+      }
+      if (verb === 'help') { console.log(TEAM_HELP); return 0; }
+      fail('channels team start|show|wake …   (`channels work` is a team\'s shared work list)');
+    }
+    if (sub === 'work') {
+      const [verb = 'list', ...rest] = pos;
+      const key = opts.team ?? process.env.CHANNELS_TEAM ?? null;
+      const who = process.env.CHANNELS_MEMBER || null;
+      if (verb === 'list') {
+        if (rest.length) fail('channels work [--team <team>] [--json]');
+        const { c, team } = findTeam(readStore(dir), key);
+        const view = listChannels({ dir, home: deps.home, only: c.name }).channels[0].teams.find((x) => x.id === team.id);
+        console.log(opts.json ? JSON.stringify(view.work) : T.workLines({ ...team, work: view.work }));
+        return 0;
+      }
+      if (!who) fail('The work list is changed by the team\'s own members, from their sessions. `channels work --team <team>` shows it.');
+      const after = opts.after == null ? [] : `${opts.after}`.split(',').map((x) => Number(x.trim()));
+      if (after.some((n) => !Number.isInteger(n) || n < 1)) fail('--after is item numbers, such as --after 2,3.');
+      const n = () => { const x = Number(rest[0]); if (!Number.isInteger(x) || x < 1) fail(`channels work ${verb} <item number>`); return x; };
+      const changes = {
+        add: () => { const text = rest.join(' '); return (team, w) => T.workAdd(team, w, { text, owner: opts.for ?? null, after }); },
+        claim: () => { const i = n(); return (team, w) => T.workClaim(team, w, i); },
+        done: () => { const i = n(); return (team, w) => T.workDone(team, w, i); },
+        give: () => { const i = n(); if (!rest[1]) fail('channels work give <item number> <role>'); return (team, w) => T.workGive(team, w, i, `${rest[1]}`.toLowerCase()); },
+        drop: () => { const i = n(); return (team, w) => T.workDrop(team, w, i); },
+      };
+      if (!Object.hasOwn(changes, verb)) fail('channels work [add "<item>" [--for <role>] [--after <n,n>] | claim <n> | done <n> | give <n> <role> | drop <n>]');
+      const { team, item } = teamWork({ dir, key, who, change: changes[verb]() });
+      const said = { add: `Added item ${item.n}${item.owner ? ` for ${item.owner}` : ', open to claim'}${item.after.length ? `, after ${item.after.join(', ')}` : ''}`, claim: `Item ${item.n} is yours`, done: `Item ${item.n} is done`, give: `Item ${item.n} is ${item.owner}'s`, drop: `Dropped item ${item.n}` }[verb];
+      console.log(`${said}: ${item.text}\n\n${T.workLines(team)}`);
+      return 0;
+    }
     if (sub === 'file') {
       if (pos.length !== 2) fail('channels file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>]');
       const name = channelName(pos[0]);
@@ -3531,11 +3783,12 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       const r = dismiss({ dir, ref: pos[0], by: opts.by });
       // A hosted task's retries stop now, not at the helper's next look (restResolved, which also covers a miss here).
       if (r.task.machine === LOCAL && hosted.isHostedTask(r.task) && r.task.dismissed_at) await hostClient(dir).rest(r.task.session_id, r.task.dismissed_at).catch(() => {});
+      for (const x of r.team ?? []) if (x.machine === LOCAL && hosted.isHostedTask(x)) await hostClient(dir).rest(x.session_id, x.dismissed_at).catch(() => {});
       // One on another computer is let go there; the next look covers a miss.
       if (r.task.machine !== LOCAL && !isCloud(r.task) && r.task.session_id) await remote.callFar({ dir, deps, machine: r.task.machine, op: 'dismiss', args: { id: r.task.session_id, channel: { id: r.channelId, name: r.channel }, task: { ...r.task }, by: opts.by ?? null } }).catch(() => {});
       const id = `${r.task.machine}/${r.task.session_id ?? `job:${r.task.job}`}`;
       const archive = isCloud(r.task) ? ` A cloud session keeps running and stays on claude.ai: archive it there (··· → Archive), ${r.task.cloud?.url ?? cloudUrl(r.task.session_id)}.` : '';
-      console.log(r.already ? `${id} was already dismissed from #${r.channel}.${archive}` : `Dismissed ${id} from #${r.channel}. ${archive ? archive.trim() : 'The session itself is untouched.'}`);
+      console.log(r.already ? `${id} was already dismissed from #${r.channel}.${archive}` : r.team ? `Dismissed the team from #${r.channel}: ${id} and its ${r.team.length} teammate${r.team.length === 1 ? '' : 's'}. Their work stays in the team's folder.` : `Dismissed ${id} from #${r.channel}. ${archive ? archive.trim() : 'The session itself is untouched.'}`);
       return 0;
     }
     if (sub === 'web') {

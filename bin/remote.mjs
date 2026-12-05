@@ -22,6 +22,7 @@ import { hostClient } from './host/client.mjs';
 import { turnNow } from './live.mjs';
 import * as P from './prompts.mjs';
 import * as F from './session-files.mjs';
+import * as T from './teams.mjs';
 
 export const REMOTE = { staleMs: 12_000, lockMs: 90_000, timeoutMs: 30_000, startMs: 180_000, sendMs: 120_000, keepDismissedMs: 14 * 86_400_000, tasks: 200 };
 
@@ -32,8 +33,8 @@ const oneLine = (s, n = 300) => `${s ?? ''}`.replace(/\s+/g, ' ').trim().slice(0
 export function readRemoteCache(dir) {
   try {
     const c = JSON.parse(readFileSync(cacheFile(dir), 'utf8'));
-    return { machines: Array.isArray(c.machines) ? c.machines : [], tasks: c.tasks ?? {}, at: c.at ?? {}, looked_at: c.looked_at ?? null };
-  } catch { return { machines: [], tasks: {}, at: {}, looked_at: null }; }
+    return { machines: Array.isArray(c.machines) ? c.machines : [], tasks: c.tasks ?? {}, teams: c.teams ?? {}, at: c.at ?? {}, looked_at: c.looked_at ?? null };
+  } catch { return { machines: [], tasks: {}, teams: {}, at: {}, looked_at: null }; }
 }
 function writeCache(dir, cache) {
   const tmp = `${cacheFile(dir)}.${process.pid}.tmp`;
@@ -92,7 +93,7 @@ export async function refreshRemote({ dir, deps, maxAgeMs = REMOTE.staleMs, now 
   }
   try {
     const machines = (await backend.machines()).filter((m) => m?.name && m.name !== C.LOCAL).map((m) => ({ name: m.name, connected: Boolean(m.connected) }));
-    const next = { machines, tasks: { ...was.tasks }, at: { ...was.at }, looked_at: new Date(now).toISOString() };
+    const next = { machines, tasks: { ...was.tasks }, teams: { ...was.teams }, at: { ...was.at }, looked_at: new Date(now).toISOString() };
     const wanted = asks(dir, now);
     await Promise.all(machines.filter((m) => m.connected && wanted.has(m.name)).map(async ({ name }) => {
       try {
@@ -100,6 +101,9 @@ export async function refreshRemote({ dir, deps, maxAgeMs = REMOTE.staleMs, now 
         const rows = out?.tasks ?? {};
         for (const key of Object.keys(next.tasks)) if (key.startsWith(`${name}/`)) delete next.tasks[key];
         for (const [sid, row] of Object.entries(rows)) next.tasks[`${name}/${sid}`] = row;
+        // The work lists of the teams there (bin/teams.mjs): kept where the team runs.
+        for (const key of Object.keys(next.teams)) if (key.startsWith(`${name}/`)) delete next.teams[key];
+        for (const [id, work] of Object.entries(out?.teams ?? {})) next.teams[`${name}/${id}`] = work;
         next.at[name] = new Date(now).toISOString();
         keepFacts(dir, name, rows);
       } catch (err) { next.errors = { ...next.errors, [name]: oneLine(err.message) }; }
@@ -210,7 +214,11 @@ async function states({ dir, deps, tasks, log, client, tried }) {
       entry.snap = { ...snap, held: held ? P.promptLine(held) : null };
     }
   } finally { C.closeScans(scans); }
-  return { tasks: out };
+  // The shared work list of each team a listed task belongs to.
+  const teams = {};
+  const asked = new Set(list.map((x) => x.task.team?.id).filter(Boolean));
+  for (const c of C.readStore(dir).channels) for (const team of c.teams ?? []) if (asked.has(team.id)) teams[team.id] = T.workView(team);
+  return { tasks: out, teams };
 }
 
 export function workerOps({ dir, deps, log = (m) => console.error(m), client = hostClient(dir) }) {
@@ -240,6 +248,11 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
       mirrorChannel(dir, channel);
       const t = await C.start({ dir, deps, name: channel.name, repo: spec.repo ?? null, title: spec.title, model: spec.model, mode: spec.mode ?? null, brief: spec.brief ?? '', harness: spec.harness ?? null, extras: spec.extras ?? null, effort: spec.effort ?? null });
       return { task: t };
+    },
+    // A team, whole, on this computer (bin/teams.mjs): its record and its members' records, to be filed there.
+    'team-start': async ({ channel, ...spec }) => {
+      mirrorChannel(dir, channel);
+      return C.startTeam({ dir, deps, name: channel.name, repo: spec.repo ?? null, title: spec.title, brief: spec.brief ?? '', members: spec.members ?? [], effort: spec.effort ?? null });
     },
     read: async (a) => { seen(a); return C.read({ dir, deps, ref: ref(a), limit: a.limit }); },
     // The upkeep a message may call for (the task moving to the host, what waits being handed over) follows the

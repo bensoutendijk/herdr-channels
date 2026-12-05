@@ -1,6 +1,7 @@
 // The app's line icons (24 grid, 1.8 stroke, in the manner of Lucide) and the task state rings.
 export const P = {
   check: '<path d="M20 6 9 17l-5-5"></path>',
+  team: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path>',
   x: '<path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>',
   plus: '<path d="M5 12h14"></path><path d="M12 5v14"></path>',
   down: '<path d="m6 9 6 6 6-6"></path>',

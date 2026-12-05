@@ -20,6 +20,7 @@ import { DEFAULT_HARNESS, harnessId } from './harness/index.mjs';
 import { hostClient } from './host/client.mjs';
 import { checkoutOf } from './host/host.mjs';
 import { readJournal } from './host/store.mjs';
+import * as T from './teams.mjs';
 import { relayOf, taskPrompt } from './relay.mjs';
 
 export { taskPrompt };
@@ -31,6 +32,7 @@ export const NO_HOST = 'The session host isn’t running on this computer. Insta
 
 // What a chat needs of this command's environment. A fixed list, so that every process of this install describes the
 // chat the same way.
+const TEAM_ENV = ['CHANNELS_MACHINE', 'CHANNELS_BIN'];
 const CHAT_ENV = ['CHANNELS_MACHINE', 'CHANNELS_BIN', 'CHANNELS_REMOTE_CONTROL', 'CHANNELS_CLOUD', 'CHANNELS_CODEX', 'CHANNELS_CLAUDE'];
 
 // The permission mode Claude Code itself would start in. A programmatic session starts in "default" unless told, so what
@@ -190,14 +192,23 @@ export function taskSpec({ dir, deps, channel, task: t }) {
   // it started in, and goes back there itself (bin/host/host.mjs, checkoutOf).
   const last = claude.transcriptCwd(file);
   const cwd = [last && checkoutOf(last) === last ? last : null, t.host?.cwd, t.folder, deps.projects].find((d) => d && existsSync(d));
+  // A member of a team (bin/teams.mjs): told its part, given the team's settings, and able to run `channels work`
+  // against this store as this member.
+  const team = T.teamOf(channel, t);
+  const settings = claude.mergeSettings(claude.withNative(claude.userSettings(launch)), { outputStyle: claude.TASK_STYLE });
+  if (team) {
+    Object.assign(env, { CHANNELS_DIR: dir, CHANNELS_PROJECTS: deps.projects, CHANNELS_TEAM: team.id, CHANNELS_MEMBER: t.team.role });
+    for (const k of TEAM_ENV) if (process.env[k] != null) env[k] = process.env[k];
+  }
   return {
     cwd,
     claude: deps.claude,
     permissionMode: launch.mode ?? permissionModeOf({ home: deps.home, cwd }),
     ...(launch.model ? { model: launch.model } : {}),
-    append: taskPrompt(channel.name),
-    settings: claude.mergeSettings(claude.withNative(claude.userSettings(launch)), { outputStyle: claude.TASK_STYLE }),
+    append: team ? `${taskPrompt(channel.name)}\n\n${T.teamPrompt({ team, role: t.team.role, channel: channel.name })}` : taskPrompt(channel.name),
+    settings: team ? T.withTeamSettings(settings, t.team.kind) : settings,
     env,
+    ...(team && process.env.CHANNELS_BIN ? { pathPrefix: [dirname(process.env.CHANNELS_BIN)] } : {}),
     extraArgs: { ...extraOf(claude.extraArgs(launch)), name: t.name || 'task' },
     readable: [join(dir, 'uploads')],
   };
@@ -231,15 +242,23 @@ export function trusted(home, folder) {
 export const takesTasks = async (client) => { try { return (await client.status()).protocol >= 2; } catch { return false; } };
 
 // A new task, run by the host from the start.
-export async function startTask({ dir, deps, channel, folder, brief, name, launch, effort = null, client = hostClient(dir) }) {
+// `team`: its mark as a member of a team, with `channel` then holding that team's record.
+export async function startTask({ dir, deps, channel, folder, brief, name, launch, effort = null, team = null, client = hostClient(dir) }) {
   if (!trusted(deps.home, folder)) throw new claude.HarnessError(`Claude Code didn't start a session in ${folder}: Workspace not trusted. Run \`claude\` in ${folder} once and accept the trust prompt, then retry.`);
-  const task = { session_id: randomUUID(), folder, launch, name };
+  const task = { session_id: randomUUID(), folder, launch, name, ...(team ? { team } : {}) };
   await registerTask(client, { dir, deps, channel, task });
   // Set before the brief goes, so the first turn is made at it.
   if (effort) await client.effort(task.session_id, effort);
   // The brief is the user's side's first message to it.
   await client.send(task.session_id, { text: brief, from: 'person' });
   return task.session_id;
+}
+
+// Brings back a task whose process was let go, with channels' own words (given once it is idle): a teammate has to be
+// running to get a message from another session.
+export async function wakeTask({ dir, deps, channel, task, text, client = hostClient(dir) }) {
+  await registerTask(client, { dir, deps, channel, task });
+  return client.send(task.session_id, { uuid: messageId(`wake ${task.session_id} ${Math.floor(Date.now() / 60_000)}`), text, from: 'other' });
 }
 
 export async function renameTask({ dir, deps, channel, task, client = hostClient(dir) }) {

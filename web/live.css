@@ -602,3 +602,24 @@ button.live:hover{background:var(--hover);color:var(--tx)}
 .pins-at{position:sticky;top:6px;z-index:3;align-self:flex-start;height:0;overflow:visible}
 .pins-at .btn{display:inline-flex;align-items:center;gap:6px;font-size:12px;background:var(--card)}
 .side-form textarea:focus-visible{outline:0;box-shadow:none}
+
+/* Teams (web/teams.js): the members across an open member's conversation, the shared work list, and messages
+   between sessions in place. */
+.mem{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none;flex:none}
+.mb{flex:none;height:30px;padding:0 11px 0 9px;border-radius:15px;border:1px solid var(--line);display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--mut);text-decoration:none;white-space:nowrap}
+a.mb:hover{background:var(--hover);color:var(--tx)}
+.mb.on{background:var(--sel);color:var(--tx);border-color:transparent;font-weight:500}
+.mb small{font-size:11.5px;color:var(--mut);font-weight:400}
+.mb.off{opacity:.55;cursor:default}
+.mb .st{flex:none;transform:scale(.85)}
+.task .m.team-m{display:block;line-height:1.45}
+.task .m.team-m svg{vertical-align:-2px;margin-right:5px}
+.todo.wi{align-items:baseline}
+.todo.wi .bx{align-self:flex-start}
+.todo.wi .tx{flex:1;min-width:0;overflow-wrap:anywhere}
+.todo.wi .wn{color:var(--mut);font-variant-numeric:tabular-nums}
+.todo.wi .ow{margin-left:auto;flex:none;font-size:12px;color:var(--mut);white-space:nowrap}
+.todo.wi.done span:last-child{text-decoration:none}
+.todo.wi.done .tx{text-decoration:line-through}
+.todo.wi.blk{color:var(--mut)}
+.todo.wi.blk .bx{border-style:dotted}

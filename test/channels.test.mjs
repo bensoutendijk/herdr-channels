@@ -169,7 +169,7 @@ setTimeout(() => process.exit(0), 60000);`;
 
 test('an empty store lists no channels, and list --json says which machine answers', (t) => {
   const { ok, list } = setup(t);
-  assert.deepEqual(list(), { machine: HERE, features: ['seen', 'routines', 'rename-task', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'send-by', 'gate', 'move-task', 'everything', 'start-options'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: process.platform === 'darwin' ? 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' : 'systemctl --user restart dev.herdr-channels.tick.timer' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' } } });
+  assert.deepEqual(list(), { machine: HERE, features: ['seen', 'routines', 'rename-task', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'send-by', 'gate', 'move-task', 'everything', 'start-options', 'teams'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: process.platform === 'darwin' ? 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' : 'systemctl --user restart dev.herdr-channels.tick.timer' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' } } });
   assert.match(ok([]), /No channels yet/);
 });
 
@@ -689,7 +689,7 @@ test('the chat prompt has the chat act instead of offer: three limits, no other 
       assert.deepEqual(p.match(/(only )?when the user (asks|agrees|tells)/g), ['only when the user asks'], 'the one gate is the limits\'');
       assert.doesNotMatch(p, /unless the user asks|or agrees/);
     }
-    assert.ok(chatPrompt(dir, 'design', { projects }).split(/\s+/).length < 800, 'short: about 600 words, with every option on');
+    assert.ok(chatPrompt(dir, 'design', { projects }).split(/\s+/).length < 870, 'short: about 650 words, with every option on');
   } finally {
     [process.env.CHANNELS_CLOUD, process.env.CHANNELS_CODEX, process.env.CHANNELS_REMOTE_CONTROL] = was.map((v) => v ?? '');
   }
@@ -1663,6 +1663,57 @@ test('endOf reads a finished turn as Claude Code\'s background worker does', asy
   assert.equal(endOf('Here is the fix.\nresult: header is sticky').result, 'header is sticky');
   assert.equal(endOf('I can do A or B. Please confirm which one you want').state, 'blocked');
   assert.equal(endOf('```js\nconst x = a ? b : c?\n```').state, 'done');
+});
+
+// ---------- teams: whose events reach the chat (bin/teams.mjs) ----------
+
+test('in a team only the lead reports: a teammate’s finish is the panel’s, its permission prompt is one notice that names it', (t) => {
+  const { ok, list, store, job, transcript, live, home } = setup(t);
+  ok(['create', 'design']);
+  ok(['start', 'design', '--name', 'logo lead', 'Draw the logo']);
+  ok(['start', 'design', '--name', 'logo builder', 'Draw the logo']);
+  const BUILDER = 'dddd0002-0000-4000-8000-000000000000';
+  const s = store();
+  s.channels[0].teams = [{ id: 'tm_1', name: 'Draw the logo', slug: 'logo', folder: home, branch: null, created_at: s.channels[0].tasks[0].added_at, members: [{ role: 'lead', kind: 'lead', model: 'fable' }, { role: 'builder', kind: 'build', model: 'opus' }], work: [], next: 0 }];
+  for (const x of s.channels[0].tasks) x.team = x.session_id === SID ? { id: 'tm_1', role: 'lead', kind: 'lead' } : { id: 'tm_1', role: 'builder', kind: 'build' };
+  writeFileSync(join(home, 'store', 'channels.json'), JSON.stringify(s));
+  const task = (sid) => store().channels[0].tasks.find((x) => x.session_id === sid);
+
+  // The builder ends a turn, asking in its last words: the lead's business. Nothing for the chat, no waiting mark.
+  transcript(BUILDER, said('Built it. Should the mark be round?'));
+  job('dddd0002', { sessionId: BUILDER, state: 'blocked', needs: 'Should the mark be round?', name: 'logo builder', updatedAt: LATER }, 2);
+  assert.match(ok(['listen', 'design', '--once']), /Tells the chat nothing \(a teammate reports to its lead\)/);
+  assert.equal(store().channels[0].notices ?? null, null);
+  assert.equal(task(BUILDER).asking, null);
+  assert.equal(task(BUILDER).gate.why, 'a teammate reports to its lead');
+
+  // The lead ends a turn waiting on its team: quiet too, even when the chat asked to be told of everything it does.
+  ok(['watch', SID, '--wake-on', 'any']);
+  transcript(SID, said('Waiting on the builder for the round mark.'));
+  job('dddd0001', { sessionId: SID, state: 'done', name: 'logo lead', updatedAt: LATER }, 2);
+  assert.match(ok(['listen', 'design', '--once']), /Tells the chat nothing \(the lead is waiting on its team\)/);
+
+  // The builder stops at a permission prompt, in a turn no chat asked for: the team's one "needs you".
+  live(BUILDER, { status: 'waiting', waitingFor: 'permission prompt' });
+  job('dddd0002', { sessionId: BUILDER, state: 'working', needs: 'approve Bash: npm install left-pad', name: 'logo builder' }, 3);
+  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and marks it waiting in the panel \(a teammate’s permission prompt is yours to answer\):\nTask "Draw the logo: builder" \(testmac\/dddd0002[^)]*\) needs you: wants permission for Bash: npm install left-pad$/m);
+  assert.equal(store().channels[0].notices.length, 1);
+  assert.equal(task(BUILDER).asking.state, 'prompt');
+  assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/);
+
+  // The lead's report, in a turn a teammate's message started (no ask of the chat's is open): told, under the job's name.
+  const st = store();
+  Object.assign(st.channels[0].tasks.find((x) => x.session_id === SID), { asked: null, wake: null });
+  writeFileSync(join(home, 'store', 'channels.json'), JSON.stringify(st));
+  transcript(SID, said('Done: the logo is drawn and the reviewer checked it.'));
+  job('dddd0001', { sessionId: SID, state: 'done', name: 'logo lead', updatedAt: LATER }, 3);
+  assert.match(ok(['listen', 'design', '--once']), /Tells the chat, in one line[^\n]*\(the team’s lead reports\):\nTask "Draw the logo" \(testmac\/dddd0001[^)]*\) finished: Done: the logo is drawn/);
+  assert.ok(task(SID).team.reported, 'the report is told by rule once');
+  assert.deepEqual(list().channels[0].tasks.map((x) => x.team.role).sort(), ['builder', 'lead']);
+
+  // Resolving any member resolves the team.
+  assert.match(ok(['dismiss', BUILDER, '--by', 'chat']), /Dismissed the team from #design: testmac\/dddd0002\S* and its 1 teammate\./);
+  assert.ok(store().channels[0].tasks.every((x) => x.dismissed_at));
 });
 
 test('what the channel’s chat sent a task with Claude Code’s own messaging is read from its transcript, once, as the chat’s ask', async (t) => {
