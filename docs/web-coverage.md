@@ -196,7 +196,7 @@ beside the web app in a sandbox with a throwaway chat and task on the session ho
 and limit walls, attaching files, artifacts, voice, the desktop app's own window. `!` commands showing their output as
 they run is pull request 140, so it has no row.
 
-**open**: not done. **partly**: some of it. **closed**: matches or betters it. 67 rows: 0 open, 3 partly, 64 closed.
+**open**: not done. **partly**: some of it. **closed**: matches or betters it. 71 rows: 0 open, 3 partly, 68 closed.
 
 | # | What | The Claude app | The web app | State |
 | --- | --- | --- | --- | --- |
@@ -267,3 +267,7 @@ they run is pull request 140, so it has no row.
 | 59 | An empty channel | The new-session screen lists what is waiting on you. | New task, and the tasks that need you or are working, each a click away. | closed |
 | 60 | Pinning a message | Pin under the message makes a chapter you can jump to. | Pin on a message puts a heading over it and lists it under "N pinned"; kept in this browser only. Tried pinning in a chat; jumping not tried. | closed |
 | 61 | Hearing a reply | Read aloud under the message. | Read aloud under a reply, in the browser’s own voice. Button seen; sound not tried. | closed |
+| 62 | A message sent as the connection drops, the page reloads or the server restarts | Not measured (its Enter could not be driven offline). | Kept in an outbox in the browser before it is sent, shown as "Not sent yet · trying again" with Take back, sent again by itself and taken once: the server and the session host know each message by its id. Tried in a chat with the server killed, with a reload before the answer, and with the host killed; a task by test. | closed |
+| 63 | A send whose outcome nobody knows | Not measured. | Where sending again could send twice (the server died mid-send to something that keeps no ids), the page says "This may already have been sent: check the conversation", with Send again and Take back. A message found unsent after a day goes back in the box, unsent, with a line saying so. | closed |
+| 64 | Files attached to a message being written, across a reload or a closed tab | Lost: the chips are gone after a reload. | Kept with the box (chat, task, new task): chips and thumbnails are back, a file still uploading carries on from the browser’s own copy, a failed upload tries again by itself, and a file the server no longer has is named in a line. Tried in a chat and the new-task dialog; the task box by test. | closed |
+| 65 | The rest of a half-written message across a reload | The words and the focus are kept. | The reply strip, the quick add box’s words, and the new-task dialog (open again with its words, files and picks) are kept; when the browser’s storage is full or off, a line by the box says drafts aren’t being kept. | closed |
