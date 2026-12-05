@@ -435,6 +435,9 @@ settings approve. A message to such a task is queued in its inbox first (`feed/<
 over once the task is up with its channel on: `send` answers `Sent to …`, or `Queued for …` with the reason, and then
 `channels deliver <session>` (or the minute's tick) delivers it, in the order sent.
 
+Claude Code can also message between sessions by itself. [docs/native-messaging-spike.md](docs/native-messaging-spike.md)
+is what was tried of that with host-run sessions, and why channels keeps its own delivery.
+
 To approve the plugin, as an admin of the computer, add to Claude Code's `managed-settings.json` (on a computer an
 organization manages, the organization's admin adds it to their own managed settings):
 
