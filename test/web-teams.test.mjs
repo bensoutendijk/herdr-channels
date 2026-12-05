@@ -130,13 +130,13 @@ test('a team is one row: the lead’s, under the team’s name, standing where t
 });
 
 test('the members across a conversation: each a link to its own, the open one marked, none a dead link', () => {
-  const rows = new Map([['studio/s-lead', task('s-lead', 'lead')], ['boris/far-1', task('far-1', 'builder', { machine: 'boris', standing: 'working' })]]);
-  const far = { ...TEAM, members: [TEAM.members[0], { ...TEAM.members[1], task: 'boris/far-1' }, TEAM.members[2]] };
+  const rows = new Map([['studio/s-lead', task('s-lead', 'lead')], ['server/far-1', task('far-1', 'builder', { machine: 'server', standing: 'working' })]]);
+  const far = { ...TEAM, members: [TEAM.members[0], { ...TEAM.members[1], task: 'server/far-1' }, TEAM.members[2]] };
   const html = membersHtml(far, 'builder', { rowOf: (r) => rows.get(r) ?? null, ring: (t) => `<i class="st ${t.standing}"></i>`, href: (r) => `/c/storefront/tasks?task=${encodeURIComponent(r)}`, model: (m) => m.replace('claude-', ''), words: (t) => t.standing });
   assert.match(html, /role="tablist"/);
   assert.match(html, /<a class="mb" role="tab" aria-selected="false" aria-label="Lead, idle" href="\/c\/storefront\/tasks\?task=studio%2Fs-lead" data-nav>/);
   // A member on another computer opens the same way.
-  assert.match(html, /<a class="mb on" role="tab" aria-selected="true" aria-label="Builder, working" href="\/c\/storefront\/tasks\?task=boris%2Ffar-1" data-nav>/);
+  assert.match(html, /<a class="mb on" role="tab" aria-selected="true" aria-label="Builder, working" href="\/c\/storefront\/tasks\?task=server%2Ffar-1" data-nav>/);
   assert.match(html, /<small>sonnet-5-5<\/small>/);
   // No session yet: said so, not offered as a link.
   assert.match(html, /<span class="mb off"[^>]*aria-disabled="true"[^>]*title="This member has no session yet">/);
