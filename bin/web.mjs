@@ -52,7 +52,7 @@ import { FAR } from './far.mjs';
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
 // what isn't ready yet before it goes without; `window` how much of a conversation a page is first given.
-export const WEB = { commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, pushMs: 5000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
+export const WEB = { commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, pushMs: 5000, staleMs: 45_000, bootMs: 350, hostGraceMs: 5000, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const CODE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(CODE, 'web');
 // What a server exits with to be started again on the code that is installed now (see `web` below).
@@ -427,6 +427,8 @@ export function threadReader({ detail = false, side = false } = {}) {
   let turnAt = null;
   // The reply has ended (a session with no terminal records no end of a turn): the next thing said starts a new one.
   let replied = false;
+  // The session has said something since the turn began: a command's output before that is the whole of its turn.
+  let spoke = false;
   let model = null;
   let effort = null; // the effort its last reply was made with
   let steps = null;
@@ -483,6 +485,9 @@ export function threadReader({ detail = false, side = false } = {}) {
       // marked as such: a heading with a table under it says what it is.
       const md = /^#{1,3} \S/.test(words) && /^\|[ :|-]+\|\s*$/m.test(words);
       if (words) { lastOut = { t: 'out', id, at, name: cmd, text: middle(words, OUT_MAX), ...(md ? { md: true } : {}), ...(out[1] === 'stderr' ? { failed: true } : {}) }; push(lastOut); }
+      // A command that ran on its own (/model, /context) is over once it has printed: no turn of the session's
+      // followed it, so the next thing said starts one.
+      if (!spoke) working = false;
       return true;
     }
     // The same output again for the session to read, as markdown: that is the one a page shows.
@@ -633,6 +638,7 @@ export function threadReader({ detail = false, side = false } = {}) {
       continue;
     }
     working = true; // the session is speaking or working: a turn is under way until its end is recorded
+    spoke = true;
     replied = ['end_turn', 'stop_sequence'].includes(r.message?.stop_reason);
     counted();
     for (const [i, b] of (Array.isArray(content) ? content : []).entries()) {
@@ -691,10 +697,13 @@ export function threadReader({ detail = false, side = false } = {}) {
       if (out?.has(j.id)) return { ...j, state: 'stopped', ended: census.at ?? null };
       return !working && j.fg ? { ...j, state: 'stopped' } : { ...j };
     });
-    return { title, model, effort, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working ? turnAt : null, replied, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, made: [...made.values()], items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
+    return { title, model, effort, working, running: working ? [...open.values()].slice(-8) : [], turnAt: working && !replied ? turnAt : null, replied, more, cwd, branch, prs: [...prs.values()].slice(-6), todos: [...todos.values()], jobs: list, made: [...made.values()], items: more ? items.slice(-keep) : items, arts, brief: side ? null : items.find((i) => i.t === 'me')?.id ?? null };
   };
   // When the turn under way began: the time of the line that set it going.
+  // A reply that has ended leaves no turn to time: the next one begins with what is said next, which the host may know
+  // of before the transcript does (`turnAt` beside the host's own).
   const line = (text) => {
+    if (!working) spoke = false;
     const was = working;
     const ended = replied;
     take([text]);
@@ -967,6 +976,18 @@ export function promptView(p) {
   };
 }
 
+// When the turn under way began, from the transcript's line that began it and the host's own (when the turn, or
+// the message that starts it, reached the host). The transcript's is the truer, unless it is of a turn before.
+export function turnOf(working, transcript, host) {
+  if (!working) return null;
+  if (!host) return transcript ?? null;
+  return !transcript || Date.parse(transcript) < Date.parse(host) - 2000 ? host : transcript;
+}
+// A session of this computer's host, for a page. With no word of it while the host has been gone only a moment
+// (`downAt`), it is `restarting`: a page says nothing of a host missing until it has stayed away.
+export function hostedNow(h, { protocol = null, downAt = null, now = Date.now() } = {}) {
+  return !h && downAt && now - downAt < WEB.hostGraceMs ? { down: true, restarting: true } : queueView(h, protocol);
+}
 // A session as its host tells it, for a page: how it stands, or that its host isn't there.
 export function hostedView(h) {
   return !h ? { down: true } : {
@@ -1055,6 +1076,17 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const partials = new Map(); // session id → the words being written now
   const doing = new Map(); // session id → what its turn is doing: thinking, writing, compacting, tokens so far
   let hostUp = false;
+  // When the host was first found gone. One only restarting (an update, launchd starting it again) is back within a
+  // second or two, so for a few seconds it is said to be away, not missing; a page is told again once it is past that.
+  let downAt = null;
+  let downTimer = null;
+  const hostGone = () => {
+    if (downAt) return;
+    downAt = Date.now();
+    downTimer = setTimeout(() => { downTimer = null; if (downAt) { for (const id of hostedIds) hostChanged(id); hostChanged(); } }, WEB.hostGraceMs);
+    downTimer.unref?.();
+  };
+  const hostBack = () => { downAt = null; if (downTimer) { clearTimeout(downTimer); downTimer = null; } };
   let hostProtocol = null; // what the running host speaks: one from before an update can do less
   let stopWatch = null;
   let listSoon = null;
@@ -1066,9 +1098,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       for (const h of st.sessions ?? []) hosted.set(h.id, h);
       hostProtocol = st.protocol ?? null;
       hostUp = true;
-    } catch { hosted.clear(); hostUp = false; }
+      hostBack();
+    } catch { hosted.clear(); hostUp = false; hostGone(); }
   }
-  const viewHere = (h) => queueView(h, hostProtocol);
+  const viewHere = (h) => hostedNow(h, { protocol: hostProtocol, downAt });
   const hostChanged = (session) => {
     if (session) look(session);
     listSoon ??= setTimeout(() => { listSoon = null; if (clients.size || pushes?.watching()) lookList(); }, 60);
@@ -1131,7 +1164,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       sayProgress(id);
       return;
     }
-    if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) hosted.set(h.id, h); hostProtocol = e.protocol ?? null; hostUp = true; for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
+    if (e.type === 'hello') { hosted.clear(); for (const h of e.sessions ?? []) hosted.set(h.id, h); hostProtocol = e.protocol ?? null; hostUp = true; hostBack(); for (const id of hosted.keys()) hostChanged(id); hostChanged(); return; }
     if (e.type === 'partial') {
       if (e.text) { partials.set(e.id, e.text); sayPartial(e.id); return; }
       partials.delete(e.id);
@@ -1596,6 +1629,9 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const th = threads.get(file);
     await th.refresh();
     await withArts(th, session, away);
+    // When the turn the host says is under way began: told with where it runs, so a page learns it as the turn
+    // starts, before the transcript has the line that began it.
+    if (where.working !== undefined) where.turnAt = turnOf(where.working, th.facts().turnAt, away ? null : hosted.get(session)?.turnAt);
     return { session, away, where, th, file };
   }
   // What the transcript says of the session beside its items, with what has ended since settled.
@@ -1644,7 +1680,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   let releaseTimer = null;
   function timers() {
     if (closed) return;
-    if (host && !stopWatch && (clients.size || warm)) stopWatch = host.watch(hostEvent, { up: (is) => { if (hostUp === is) return; hostUp = is; if (!is) hosted.clear(); for (const id of hostedIds) hostChanged(id); hostChanged(); } });
+    if (host && !stopWatch && (clients.size || warm)) stopWatch = host.watch(hostEvent, { up: (is) => { if (hostUp === is) return; hostUp = is; if (!is) { hosted.clear(); hostGone(); } else hostBack(); for (const id of hostedIds) hostChanged(id); hostChanged(); } });
     // One that is kept running (the installer's agent) installs releases with no page open.
     const releases = clients.size || keepUpdating;
     if (releases && !releaseTimer) { releaseTimer = setInterval(lookRelease, WEB.updateMs); releaseTimer.unref?.(); lookRelease(); }

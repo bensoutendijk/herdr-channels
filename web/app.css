@@ -141,6 +141,7 @@ display:flex;height:100vh;min-height:600px;background:var(--bg);color:var(--tx);
 .st-w circle{fill:none;stroke:var(--acc-ink);stroke-width:2;stroke-dasharray:3.2 3.1;stroke-linecap:round}
 .st-n .o{fill:none;stroke:var(--need-dot);stroke-width:1.8}.st-n .i{fill:var(--need-dot)}
 .st-r circle{fill:var(--ok)}.st-r path{fill:none;stroke:var(--bg);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.st-u circle{fill:none;stroke:var(--ico);stroke-width:1.6;stroke-dasharray:2.2 2.6}
 .st-d circle{fill:none;stroke:var(--ico);stroke-width:1.6}.st-d path{fill:none;stroke:var(--ico);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 
 .btns{display:flex;align-items:center;gap:8px;flex-wrap:wrap}

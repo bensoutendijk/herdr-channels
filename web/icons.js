@@ -63,6 +63,7 @@ export const st = {
   w: `<svg aria-hidden="true" class="st st-w" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"></circle></svg>`,
   n: `<svg aria-hidden="true" class="st st-n" width="16" height="16" viewBox="0 0 16 16"><circle class="o" cx="8" cy="8" r="6"></circle><circle class="i" cx="8" cy="8" r="3"></circle></svg>`,
   r: `<svg aria-hidden="true" class="st st-r" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"></circle><path d="m5 8.2 2.1 2.1L11 6.3"></path></svg>`,
+  u: `<svg aria-hidden="true" class="st st-u" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"></circle></svg>`,
   d: `<svg aria-hidden="true" class="st st-d" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"></circle><path d="m5.4 8.2 1.8 1.8 3.4-3.6"></path></svg>`,
   f: `<span class="st" style="color: var(--warn); display: inline-flex">${ic('warn', 16)}</span>`,
   i: `<span class="st" style="color: var(--ico); display: inline-flex">${ic('term', 16)}</span>`,

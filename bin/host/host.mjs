@@ -72,10 +72,12 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     return {
       id, name: r.name, tag: r.tag ?? null, state: r.state, live: Boolean(x.runner), model: x.model, mode: (x.runner ? x.mode : null) ?? r.mode ?? r.spec?.permissionMode ?? null,
       picked: r.model ?? null, effort: r.effort ?? null, context: r.context ?? null, limit: x.limit,
-      requests: x.runner?.requests() ?? [], background: r.background, waiting: r.queue.filter((i) => !x.pushed.has(i.uuid)).length,
+      requests: x.runner?.requests() ?? [], turnAt: turnAt(r), background: r.background, waiting: r.queue.filter((i) => !x.pushed.has(i.uuid)).length,
       queue: r.queue.map((i) => ({ uuid: i.uuid, from: i.from })), queued: unread(r, x), suggestion: r.state === 'idle' ? x.suggestion : null, failed: r.failed ?? null, stalled: Boolean(r.stalled), off: Boolean(r.off), blocked: x.blocked, error: x.error, notice: x.notice, draining,
     };
   };
+  // When the turn under way began, or the one about to: the moment the message that starts it was sent.
+  const turnAt = (r) => (r.state !== 'idle' ? r.turnAt ?? null : r.queue.find((i) => i.from === 'person' && !i.later)?.at ?? null);
   const changed = (id) => emit({ type: 'session', session: summary(id) });
   // The person's own messages the session hasn't read yet: those can still be taken back, or sent now.
   const unread = (r, x) => r.queue.filter((i) => i.from === 'person' && !x.started.has(i.uuid)).map((i) => ({ uuid: i.uuid, at: i.at, later: Boolean(i.later), text: i.text.slice(0, 8000) }));
@@ -314,8 +316,8 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
   function onState(id, state) {
     const r = record(id);
     r.state = state;
-    if (state === 'running') { r.stalled = false; rt(id).suggestion = null; }
-    if (state === 'idle') { drop(id, new Set(rt(id).started)); r.endedAt = new Date().toISOString(); r.requests = []; }
+    if (state === 'running') { r.stalled = false; rt(id).suggestion = null; r.turnAt ??= r.queue.find((i) => !i.later && i.from !== 'other')?.at ?? new Date().toISOString(); }
+    if (state === 'idle') { drop(id, new Set(rt(id).started)); r.endedAt = new Date().toISOString(); r.requests = []; delete r.turnAt; }
     save();
     changed(id);
     if (state === 'idle') settle(id);
@@ -366,7 +368,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     r.queue = r.queue.filter((i) => i.from !== 'host' && !has(i.uuid));
     r.background = [];
     r.requests = [];
-    r.state = 'idle';
+    r.state = 'idle'; delete r.turnAt;
     if (!r.queue.length) r.stalled = false;
     // Given up already, or dismissed: tidied, and left.
     if (r.failed || r.off) { save(); changed(id); return undefined; }
@@ -384,7 +386,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     if (never) { save(); changed(id); return pump(id); }
     const mine = [...(busy ? [RESUMED] : []), ...(lost.length ? [lostWords(lost)] : [])].map((text) => ({ uuid: randomUUID(), text, from: 'host', at: new Date().toISOString() }));
     r.queue = [...mine, ...r.queue];
-    r.state = 'running';
+    r.state = 'running'; r.turnAt = new Date().toISOString();
     save();
     changed(id);
     log(`${r.name}: bringing it back${busy ? ' (a turn was under way)' : ''}${lost.length ? ` (${lost.length} background jobs lost)` : ''}`);
@@ -464,7 +466,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     async interrupt(id) {
       const r = record(id);
       const x = rt(id);
-      r.state = 'idle';
+      r.state = 'idle'; delete r.turnAt;
       save();
       if (x.runner) await x.runner.interrupt();
       changed(id);

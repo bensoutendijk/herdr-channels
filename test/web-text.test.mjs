@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { blockHtml, blocksOf, codeHtml, fileRef, inline } from '../web/text.js';
+import { age, blockHtml, blocksOf, codeHtml, fileRef, inline, running, sameWords, standingUnknown } from '../web/text.js';
+import { hostedNow, WEB } from '../bin/web.mjs';
 import { highlight, langOfFile } from '../web/highlight.js';
 import { fileHtml, listHtml } from '../web/files.js';
 import { matchesIn } from '../web/find.js';
@@ -158,4 +159,32 @@ test('the files dialog says what it shows, and why when there is nothing', () =>
   assert.match(fileHtml({ ...o, file: { path: 'a', text: 'x' }, line: 9 }), /there is no line 9/);
   assert.match(fileHtml({ ...o, why: 'This task runs on box, so its files can’t be opened from here.' }), /runs on box/);
   assert.match(fileHtml({ ...o, file: { path: 'a.bin', binary: true } }), /isn’t text/);
+});
+
+test('how long ago and how long for count whole units gone by, never rounded up', () => {
+  const now = Date.parse('2026-12-04T12:00:00Z');
+  const ago = (ms) => new Date(now - ms).toISOString();
+  assert.deepEqual([age(ago(36_000), now), age(ago(59_900), now), age(ago(60_000), now), age(ago(119_000), now)], ['now', 'now', '1m', '1m']);
+  assert.deepEqual([age(ago(89 * 60_000), now), age(ago(36 * 3_600_000), now), age(ago(60 * 3_600_000), now)], ['1h', '36h', '2d']);
+  assert.deepEqual([running(ago(59_700), now), running(ago(60_000), now)], ['59s', '1m 00s']);
+});
+
+test('a task whose standing isn’t known yet is starting for two minutes, then unknown; never taken for finished', () => {
+  const now = Date.parse('2026-12-04T12:00:00Z');
+  const t = (more) => ({ standing: null, state: null, added_at: new Date(now - 3000).toISOString(), ...more });
+  assert.equal(standingUnknown(t(), now), 'starting');
+  assert.equal(standingUnknown(t({ added_at: new Date(now - 10 * 60_000).toISOString() }), now), 'unknown');
+  assert.equal(standingUnknown(t({ added_at: undefined }), now), 'unknown');
+  assert.deepEqual([t({ standing: 'ready' }), t({ standing: 'working' }), t({ state: 'failed' }), t({ dismissed: true })].map((x) => standingUnknown(x, now)), [null, null, null, null]);
+  assert.equal(sameWords('Working', 'Working'), true);
+  assert.equal(sameWords('working…', 'Working'), true);
+  assert.equal(sameWords('Running the tests', 'Working'), false);
+});
+
+test('a host gone a moment is restarting; one that stays away is down', () => {
+  const now = Date.parse('2026-12-04T12:00:00Z');
+  assert.deepEqual(hostedNow(undefined, { downAt: now - 300, now }), { down: true, restarting: true });
+  assert.deepEqual(hostedNow(undefined, { downAt: now - WEB.hostGraceMs, now }), { down: true });
+  assert.deepEqual(hostedNow(undefined, { now }), { down: true });
+  assert.equal(hostedNow({ state: 'idle', queue: [] }, { downAt: now - 300, now }).state, 'idle');
 });

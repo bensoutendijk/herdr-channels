@@ -1443,12 +1443,12 @@ const clock = (iso) => (typeof iso === 'string' ? iso.slice(0, 16).replace('T', 
 export function agoText(iso, nowMs = Date.now()) {
   const t = Date.parse(iso ?? '');
   if (!Number.isFinite(t)) return '';
-  const min = Math.max(0, Math.round((nowMs - t) / 60_000));
+  const min = Math.max(0, Math.floor((nowMs - t) / 60_000));
   const say = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'} ago`;
   if (min < 1) return 'just now';
   if (min < 60) return say(min, 'minute');
-  if (min < 48 * 60) return say(Math.round(min / 60), 'hour');
-  return say(Math.round(min / 1440), 'day');
+  if (min < 48 * 60) return say(Math.floor(min / 60), 'hour');
+  return say(Math.floor(min / 1440), 'day');
 }
 
 // What still runs after a task's turn, in words: "a background command", "2 background tasks".

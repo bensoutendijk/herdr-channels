@@ -129,6 +129,31 @@ test('a message is journalled before the answer, then given to a new session lab
   assert.equal(s.pushed.length, 2);
 });
 
+test('a turn is timed from the message that starts it, never from the turn before', async (t) => {
+  const { sdk, make, spec } = setup(t);
+  const host = make();
+  host.register(ID, { name: 'chat', spec: spec() });
+  assert.equal(host.summary(ID).turnAt, null);
+  host.send(ID, { uuid: 'u1', text: 'Go.' });
+  const sent = host.summary(ID).turnAt;
+  assert.ok(sent, 'known from the send, before the session has it');
+  const s = await until(() => sdk.last()?.pushed.length && sdk.last());
+  s.take();
+  await until(() => host.summary(ID).state === 'running');
+  assert.equal(host.summary(ID).turnAt, sent);
+  s.done();
+  await until(() => host.summary(ID).state === 'idle');
+  assert.equal(host.summary(ID).turnAt, null);
+  await new Promise((r) => setTimeout(r, 15));
+  host.send(ID, { uuid: 'u2', text: 'Again.' });
+  const next = host.summary(ID).turnAt;
+  assert.ok(next > sent);
+  await until(() => s.pushed.length === 2);
+  s.take();
+  await until(() => host.summary(ID).state === 'running');
+  assert.equal(host.summary(ID).turnAt, next);
+});
+
 test('the person’s words go mid-turn; anything else waits until the session is idle, one at a time', async (t) => {
   const { sdk, make, spec } = setup(t);
   const host = make();
