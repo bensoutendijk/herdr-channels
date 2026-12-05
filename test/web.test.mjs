@@ -78,7 +78,7 @@ test('a task transcript shows a relayed message with who passed it on, and a que
     line({ type: 'user', uuid: 'r1', timestamp: '2026-01-05T10:00:06.000Z', toolUseResult: { questions: [{ question: 'Which carrier?' }], answers: { 'Which carrier?': 'UPS' } }, message: { content: [{ type: 'tool_result', tool_use_id: 'q1', content: 'Your questions have been answered.' }] } }),
   ].join('\n'));
   assert.deepEqual(answered.items.map((i) => [i.t, i.text ?? null]), [['asked', null], ['me', 'UPS']]);
-  assert.deepEqual({ via: th.items[1].via, channel: th.items[1].channel, text: th.items[1].text }, { via: 'chat', channel: 'storefront', text: 'Skip the step' });
+  assert.deepEqual({ via: th.items[1].via, channel: th.items[1].channel, text: th.items[1].text }, { via: 'answer', channel: 'storefront', text: 'Skip the step' });
   assert.deepEqual(th.items[2].questions[0].options.map((o) => o.label), ['UPS', 'Both']);
 });
 
@@ -358,9 +358,14 @@ test('the server gives one run of steps in full, and says it can’t stop a task
 test('a message into a task loses the line that says how it came, however it was written', () => {
   assert.deepEqual(relayOf('#service-platform panel — Ship it'), { via: 'panel', channel: 'service-platform', text: 'Ship it' });
   assert.deepEqual(relayOf('panel — Ship it'), { via: 'panel', channel: null, text: 'Ship it' });
-  assert.deepEqual(relayOf('#ops chat — Two lines\nhere'), { via: 'chat', channel: 'ops', text: 'Two lines\nhere' });
+  // A chat's line from before the marks was sent as the person's words, and still reads so.
+  assert.deepEqual(relayOf('#ops chat — Two lines\nhere'), { via: 'answer', channel: 'ops', text: 'Two lines\nhere' });
+  assert.deepEqual(relayOf('#ops chat (another session, not your user) — Two lines\nhere'), { via: 'chat', channel: 'ops', text: 'Two lines\nhere' });
+  assert.deepEqual(relayOf("#ops answer (your user's own words, passed on by the chat) — Blue"), { via: 'answer', channel: 'ops', text: 'Blue' });
+  assert.deepEqual(relayOf("From #ops's chat (another session, not the user): Ship it"), { via: 'chat', channel: 'ops', text: 'Ship it' });
+  assert.deepEqual(relayOf("From the user via #ops's chat (their own words, passed on): Ship it"), { via: 'answer', channel: 'ops', text: 'Ship it' });
   assert.deepEqual(relayOf("From the user via #ops's tasks panel: Ship it"), { via: 'panel', channel: 'ops', text: 'Ship it' });
-  assert.deepEqual(relayOf('From the user via a channel chat: Ship it'), { via: 'chat', channel: null, text: 'Ship it' });
+  assert.deepEqual(relayOf('From the user via a channel chat: Ship it'), { via: 'answer', channel: null, text: 'Ship it' });
   assert.equal(relayOf('Ship it — now'), null);
   // Typed in as a plain message (a task woken by it), it is still drawn without the line.
   const th = parseThread([user('The brief.'), user("From the user via #ops's tasks panel: Ship it")].join('\n'));
@@ -863,4 +868,31 @@ test('when a usage limit is over, and carrying on then', async () => {
   waits.cancel('task:a/b');
   assert.equal(make().size, 0);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('what the chat wrote to a task, and what another session sent by itself, show as theirs and never as the person’s', () => {
+  const body = 'Rebase before you push.';
+  const th = parseThread([
+    user('The brief.'),
+    // The chat's own message, idle and mid-turn: no human mark, and the line says whose it is.
+    line({ type: 'user', uuid: 'c1', timestamp: '2026-01-05T10:00:01.000Z', message: { content: '#ops chat (another session, not your user) — Use the staging key' } }),
+    line({ type: 'attachment', uuid: 'c2', timestamp: '2026-01-05T10:00:02.000Z', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: '#ops chat (another session, not your user) — And tag it' } }),
+    // The person's answer, passed on by the chat.
+    user("#ops answer (your user's own words, passed on by the chat) — Blue"),
+    // Claude Code's own messaging between sessions.
+    line({ type: 'user', uuid: 'p1', timestamp: '2026-01-05T10:00:03.000Z', isMeta: true, origin: { kind: 'peer', name: 'reviewer', body }, message: { content: `<cross-session-message from="uds:/tmp/x.sock" from-name="reviewer">${body}</cross-session-message>` } }),
+    line({ type: 'attachment', uuid: 'p2', timestamp: '2026-01-05T10:00:04.000Z', attachment: { type: 'queued_command', commandMode: 'prompt', isMeta: true, origin: { kind: 'peer', name: 'reviewer' }, prompt: '<cross-session-message from-name="reviewer">Second one.</cross-session-message>' } }),
+  ].join('\n'));
+  assert.deepEqual(th.items.map((i) => [i.t, i.via ?? i.name ?? null, i.text]), [
+    ['me', null, 'The brief.'],
+    ['relay', 'chat', 'Use the staging key'],
+    ['relay', 'chat', 'And tag it'],
+    ['relay', 'answer', 'Blue'],
+    ['peer', 'reviewer', body],
+    ['peer', 'reviewer', 'Second one.'],
+  ]);
+  const md = transcriptMarkdown(th.items);
+  assert.match(md, /## The #ops chat \(another session\)\n+Use the staging key/);
+  assert.match(md, /## reviewer \(another session\)\n+Rebase before you push\./);
+  assert.match(md, /## You\n+Blue/);
 });

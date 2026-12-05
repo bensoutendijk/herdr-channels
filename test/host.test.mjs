@@ -456,3 +456,21 @@ test('waiting for another program to let a session go ends too', async (t) => {
   assert.match(journal().failed, /open somewhere else .*stayed open too long/);
   assert.deepEqual([journal().queue.length, sdk.sessions.length], [1, 0]);
 });
+
+test('the channel’s chat writes to a task mid-turn too, and never as the person', async (t) => {
+  const { sdk, make, spec, journal } = setup(t);
+  const host = make();
+  host.register(ID, { name: 'task', spec: spec() });
+  host.send(ID, { uuid: 'u1', text: 'Go.' });
+  const s = await until(() => sdk.last()?.pushed.length && sdk.last());
+  s.take();
+  await tick();
+  host.send(ID, { uuid: 'c1', text: '#shop chat (another session, not your user) — Also say PLUM.', from: 'chat' });
+  await until(() => s.pushed.length === 2);
+  assert.deepEqual([s.pushed[1].uuid, s.pushed[1].origin], ['c1', undefined], 'handed over at once, with no human mark');
+  assert.equal(journal().queue.find((i) => i.uuid === 'c1').from, 'chat');
+  // It is not the person's to take back or send now, and not among what they see waiting.
+  assert.deepEqual(host.summary(ID).queued.map((q) => q.uuid), []);
+  await assert.rejects(host.takeBack(ID, 'c1'), /already been read/);
+  assert.throws(() => host.send(ID, { text: 'x', from: 'someone' }), /the person, the chat or something else/);
+});

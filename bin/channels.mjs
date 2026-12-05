@@ -14,10 +14,12 @@
 //   channels start <channel> [--machine <name>] [--harness claude|codex] [--repo <project>] [--name <name>] [--model <model>] [--effort <level>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] <brief | ->
 //   channels start-options [<channel>] --json  what start can be told: folders, computers, the default mode
 //   channels harness <channel> --tasks claude|codex   what the channel's tasks start on when start doesn't say
-//   channels approve <session> allow|deny     answer the approval a Codex task waits on
+//   channels approve <session> allow|deny     the user's yes or no to the permission prompt or approval a task waits on
+//   channels answer <session> <text | ->      the user's own answer to what a task asked, passed on as theirs
 //   channels file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>]
 //   channels read <session> [--limit <n>] [--json]   a session's state and latest messages
-//   channels send <session> [--wake-on <on>] <text | ->   a message to a task, through its channel: now, or queued and delivered by itself
+//   channels send <session> [--wake-on <on>] <text | ->   the chat's own message to a task, marked as the chat's (never the
+//                                             user's words or consent): now, or queued and delivered by itself
 //   channels deliver [<session>]            internal: hands a task its queued messages (started by send and the tick)
 //   channels watch <session> --wake-on finish|question|any|none [--why <text>]   wake the chat on the task's next such event
 //   channels seen <session>                   the task's events have been seen in the panel
@@ -95,6 +97,7 @@ import * as claude from './harness/claude.mjs';
 import { askClaude } from './slash.mjs';
 import * as hosted from './hosted.mjs';
 import * as remote from './remote.mjs';
+import { fromOf, kindOf, NATIVE_SETTINGS, relayLine, viaLine } from './relay.mjs';
 import { hostClient } from './host/client.mjs';
 import { readJournal } from './host/store.mjs';
 import { alive, cleanEnv, findTranscript, installedClaude, readJson, readTranscript, remoteOn, remoteUrl, renameJob } from './harness/claude.mjs';
@@ -1395,15 +1398,15 @@ async function readRemote({ dir, deps, r, limit }) {
 }
 
 // A message to a task on another computer: its channels delivers it, as it would here, and this end keeps who asked.
-async function sendRemote({ dir, deps, r, text, wake, by, asTyped }) {
+async function sendRemote({ dir, deps, r, text, wake, by, answer = false, asTyped }) {
   const hit = remote.farFiled(dir, r.machine, r.id);
   const ref = `${r.machine}/${hit?.task.session_id ?? r.id}`;
-  const out = await remote.onTask({ dir, deps, r, op: 'send', args: { text, by, asTyped }, what: 'send to a session', timeout: remote.REMOTE.sendMs });
+  const out = await remote.onTask({ dir, deps, r, op: 'send', args: { text, by, answer, asTyped }, what: 'send to a session', timeout: remote.REMOTE.sendMs });
   const as = `${out?.delivered_as ?? ''}`;
   if (!as) throw new BackendError(`${r.machine} didn't say how ${ref} took the message.`);
   const reg = wake && hit ? registration(wake, 'you sent it a message with --wake-on') : null;
   if (hit) {
-    dropWaiting(dir, ref);
+    if (!out.behind_prompt) dropWaiting(dir, ref);
     if (as === 'answered') updateStore(dir, (st) => { for (const c of st.channels) for (const t of c.tasks) if (taskRef(t) === ref) { t.unread = null; t.asking = null; } });
     else {
       reviveTask(dir, ref); // a message is a new turn: a resolved task is back
@@ -1482,8 +1485,8 @@ function printSession({ summary: s, messages, more }) {
   if (s.prompt) {
     for (const line of s.prompt.lines) console.log(`  ${line}`);
     console.log(s.prompt.kind === 'question'
-      ? `Answer it with the user's words: channels send ${ref} -  (the text on stdin goes to the task as their answer)`
-      : `Answer it with: channels approve ${ref} allow|deny [--note "<the user's words>"]; or channels send ${ref} - declines it with the user's words, as instructions`);
+      ? `Only the user answers it. Their own words go with: channels answer ${ref} -  (the text on stdin goes to the task as their answer; channels send doesn't answer it)`
+      : `Only the user answers it. Their yes or no goes with: channels approve ${ref} allow|deny [--note "<the user's words>"]  (channels send doesn't answer it)`);
   } else if (s.state === 'waiting_on_user' && !s.harness) console.log('It was started without the channels prompt hook, so the user answers this one in its view in the panel.');
   if (s.approval?.kind === 'command' || s.approval?.kind === 'file_change') console.log(`Answer it with: channels approve ${s.machine}/${s.id} allow|deny`);
   if (s.result) console.log(`Result: ${s.result}`);
@@ -1514,12 +1517,6 @@ function taskOf(dir, sessionId) {
 }
 
 // Whether a background task's turn is still under way, it shows a dialog, or background work it started runs.
-
-// The line a sent message opens with, so the task knows where it came from: the channel's chat, or (`--by user`)
-// the user in the tasks panel.
-const viaLine = (channel, by) => (by === 'user'
-  ? (channel ? `From the user via #${channel}'s tasks panel: ` : 'From the user via a tasks panel: ')
-  : (channel ? `From the user via #${channel}'s chat: ` : 'From the user via a channel chat: '));
 
 // The words a chat passes on, without a speaker label it put before them ("The user:", "<their name>:"): the
 // task is told they are the user's, so a label only repeats that. `names`: what the user is called (userNames).
@@ -1702,10 +1699,12 @@ async function deliver({ dir, deps, sessionId = null, budgetMs = DELIVER.budgetM
   return r;
 }
 
-// The line a channel task sees for a message from its channel (Claude Code shows it as "← channel: <line>"): where
-// it came from, then the words. That they are the user's is said once, in the feed's instructions and the event's
-// `from`, so the line names nobody.
-export const relayLine = (via, text) => `${via} — ${text}`;
+// The line a channel task sees for a message from its channel says whose words it is: bin/relay.mjs.
+export { relayLine };
+// Why the chat's own message can't be passed off as the user's answer, and what does that.
+const answerHow = (ref, kind) => (kind === 'question'
+  ? `The user's own answer goes with: channels answer ${ref} -`
+  : `The user's own yes or no goes with: channels approve ${ref} allow|deny [--note "<their words>"]`);
 
 // What a session asks: the session host's request for one it runs, else its prompt hook's.
 export const promptFor = (dir, sessionId) => hosted.hostedPrompt(dir, sessionId) ?? P.promptOf(dir, sessionId);
@@ -1716,15 +1715,20 @@ export const promptFor = (dir, sessionId) => hosted.hostedPrompt(dir, sessionId)
 // `channels deliver` as soon as it can (see deliverWaiting). Only a task that can never get the channel on this Mac
 // is refused. A session in no channel is woken with the message (the harness's send: stopped, then resumed with it; a
 // copy Claude Code starts instead is reported). A task the session host runs is simply sent to.
-export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asTyped = false, later = false }) {
+// Whose words it is goes with it (bin/relay.mjs): the chat's own (`by: 'chat'`, never the user's words or consent),
+// the user's from the panel (`by: 'user'`), or (`answer`) the user's own answer to what the task asked, which the chat
+// passes on as theirs. Only the last two answer a question the task shows.
+export async function send({ dir, deps, ref, text, wake = null, by = 'chat', answer = false, asTyped = false, later = false, direct = false, native = Boolean(process.env.CLAUDE_CODE_MESSAGING_SOCKET) }) {
   if (!text.trim()) fail('A message needs some text.');
-  if (!asTyped) text = plainWords(text);
+  const kind = kindOf({ by, answer });
+  // The user's words go without a speaker label; what the chat says itself is left as it wrote it.
+  if (!asTyped && kind !== 'chat') text = plainWords(text);
   const target = parseSessionRef(ref, await othersFor(deps, dir, ref));
   if (later && (target.remote || target.machine === CLOUD_MACHINE)) fail('--later is for a task the session host runs here.');
-  if (target.remote) return sendRemote({ dir, deps, r: target, text, wake, by, asTyped });
-  if (target.machine === CLOUD_MACHINE) return sendCloud({ dir, deps, id: target.id, text, wake, by });
+  if (target.remote) return sendRemote({ dir, deps, r: target, text, wake, by, answer, asTyped });
+  if (target.machine === CLOUD_MACHINE) return sendCloud({ dir, deps, id: target.id, text, wake, by, answer });
   const other = otherHarness(dir, ref);
-  if (other) return sendOther({ dir, deps, other, text, wake, by });
+  if (other) return sendOther({ dir, deps, other, text, wake, by, answer });
   const f = await sessionFacts(deps, ref, dir);
   const { s, job } = f;
   let filed = taskOf(dir, s.session_id);
@@ -1737,13 +1741,29 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asT
   const chatOf = filed ? null : readStore(dir).channels.find((c) => c.chat?.machine === LOCAL && c.chat.session_id === s.session_id);
   if (chatOf) fail(`That is #${chatOf.name}’s chat, not a task: write to it in the chat itself.`);
   const channel = filed?.channel ?? null;
-  const body = `${viaLine(channel, by)}${text}`;
+  const body = `${viaLine(channel, kind)}${text}`;
   // A question or permission prompt it shows, through its prompt hook: the user's words answer it, and the task goes
-  // on with the same turn.
+  // on with the same turn. The chat's own message never does: it waits behind the prompt.
   if (asTyped && !hosted.isHostedTask(filed?.task)) fail('--as-typed is for a task the session host runs.');
   if (later && !hosted.isHostedTask(filed?.task)) fail('--later is for a task the session host runs.');
+  const ref0 = `${LOCAL}/${s.session_id}`;
+  // Between sessions on one computer, Claude Code's own messaging is the way (docs/native-messaging.md): a chat
+  // that can use it is pointed there for a task that is up and listening. What goes through here is what that can't
+  // carry: a task whose process has ended, one on another computer, and the user's own answer.
+  if (kind === 'chat' && native && !direct && !asTyped && !later && filed) {
+    const up = claude.readLive(deps.home).get(s.session_id);
+    if (up?.socket && alive(up.pid)) fail(`${ref0} is running on this computer: message it with the SendMessage tool, to "${up.name || filed.task.name}" (nothing was sent from here).${wake ? ` To be woken for it: channels watch ${ref0} --wake-on ${wake}.` : ''} If SendMessage can't deliver it: channels send --direct ${ref0} -`);
+  }
   const open = !asTyped && f.st.state === 'waiting_on_user' ? promptFor(dir, s.session_id) : null;
-  if (open) return answerPrompt({ dir, ref: `${LOCAL}/${s.session_id}`, record: open, said: text, by });
+  if (kind === 'answer') {
+    // Passing on an answer is its own act, and only fits a task that waits for one.
+    if (open && open.kind !== 'question') fail(`${ref0} waits on a permission prompt, not a question. ${answerHow(ref0, 'permission')}`);
+    if (!open && f.st.state === 'waiting_on_user') fail(`${ref0} shows a prompt that can't be answered from here: the user answers it in its view.`);
+    if (!open && ['working', 'waiting_on_job'].includes(f.st.state)) fail(`${ref0} isn't asking anything (${f.st.state}: ${f.st.doing}), so there is nothing of the user's to pass on. Your own message goes with: channels send ${ref0} -`);
+  }
+  if (open && kind !== 'chat') return answerPrompt({ dir, ref: ref0, record: open, said: text, by });
+  // Behind a prompt the chat's message is not its answer: the task reads it once the user has answered.
+  const behind = kind === 'chat' && f.st.state === 'waiting_on_user' ? ` It ${open ? (open.kind === 'question' ? 'asks a question' : 'waits on a permission prompt') : 'shows a prompt'}, which this message doesn't answer: it reads the message once the user has. ${open ? answerHow(ref0, open.kind) : 'The user answers it in its view.'}` : '';
   const asked = chatAsked(by === 'user' ? 'panel' : 'send', text);
   // A task gets the message only as a channel event, one line in its view, never as a prompt, and it is never
   // resumed with the message or copied. The message is queued in its inbox first, then handed over (deliverWaiting):
@@ -1751,18 +1771,21 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asT
   // the channel is moved onto it. When it can't take the message this moment (a turn under way where the channel
   // isn't on, a process still ending), the message stays queued and `channels deliver` hands it over by itself as
   // soon as the task can take it: the caller has nothing to send again.
-  const via = `${channel ? `#${channel}` : 'a channel'} ${by === 'user' ? 'panel' : 'chat'}`;
-  const ref0 = `${LOCAL}/${s.session_id}`;
+  const via = kind === 'panel' ? `the user via ${channel ? `#${channel}'s` : 'a'} panel` : kind === 'answer' ? `the user, their answer passed on by ${channel ? `#${channel}'s` : 'a channel'} chat` : `${channel ? `#${channel}'s` : 'a channel'} chat, marked as the chat's own and not the user's`;
+  const line = relayLine(channel, kind, text);
   let sent;
   if (filed && hosted.isHostedTask(filed.task)) {
     // The host holds the message until the session takes it: nothing to queue or move here.
     const channelRow = channelOf(readStore(dir), filed.channel);
-    try { await hosted.sendTask({ dir, deps, channel: channelRow, task: filed.task, text: asTyped ? text.trim() : relayLine(via, text), later }); } catch (err) { fail(`${ref0} didn't get the message: ${err.message}. Nothing was sent.`); }
+    // Who asked is kept before the message goes: the task may ask something within the second, and the listener
+    // must find the ask there by then.
+    if (asked) updateStore(dir, (store) => { for (const c of store.channels) for (const t of c.tasks) if (t.machine === LOCAL && t.session_id === filed.task.session_id) t.asked = asked; });
+    try { await hosted.sendTask({ dir, deps, channel: channelRow, task: filed.task, text: asTyped ? text.trim() : line, from: fromOf(kind), later }); } catch (err) { fail(`${ref0} didn't get the message: ${err.message}. Nothing was sent.`); }
     sent = { delivered_as: 'channel_event', job: null };
   } else if (filed) {
     const cant = cantReach({ deps, filed, job });
     if (cant) fail(`${ref0} can't get the message through its channel: ${cant}. Nothing was sent.`);
-    const id = queueMessage({ store: dir, sessionId: s.session_id, content: relayLine(via, text), meta: { from: 'user', via } });
+    const id = queueMessage({ store: dir, sessionId: s.session_id, content: line, meta: { from: kind === 'chat' ? 'chat' : 'user', via: `${channel ? `#${channel}` : 'a channel'} ${kind}` } });
     const r = await deliverWaiting({ dir, deps, sessionId: s.session_id, budgetMs: sendWaitMs(), until: id, quick: true, facts: f });
     if (!r.delivered) deliverLater(dir, s.session_id);
     sent = r.delivered
@@ -1771,8 +1794,9 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asT
   } else sent = await claude.send({ deps, facts: f, body, machine: LOCAL, stopWaitMs: stopWaitMs() }); // a session in no channel: not a task
   const woke = sent.job;
   const reg = wake ? registration(wake, 'you sent it a message with --wake-on') : null;
-  // The task has its answer: a question it waited on is no longer news for the chat.
-  if (filed) dropWaiting(dir, `${LOCAL}/${s.session_id}`);
+  // The task has its answer: a question it waited on is no longer news for the chat. Not so behind a prompt the
+  // message didn't answer.
+  if (filed && !behind) dropWaiting(dir, `${LOCAL}/${s.session_id}`);
   if (['resumed', 'channel_event', 'queued'].includes(sent.delivered_as)) {
     if (filed) reviveTask(dir, `${LOCAL}/${s.session_id}`); // a message is a new turn: a resolved task is back
     let watching = false;
@@ -1788,11 +1812,11 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asT
       });
     }
     const how = sent.delivered_as === 'queued'
-      ? `It can't take the message this moment: ${sent.why}. The message is queued and reaches it by itself, as a channel event from the user via ${via}, as soon as it can take it. There is nothing to send again (a second send would reach it twice).`
+      ? `It can't take the message this moment: ${sent.why}. The message is queued and reaches it by itself, as a channel event from ${via}, as soon as it can take it. There is nothing to send again (a second send would reach it twice).`
       : sent.delivered_as === 'channel_event'
-      ? `It has it as a channel event from the user via ${via}${sent.woken ? '; it had stopped and was woken for it' : ''}.`
+      ? `It has it as a channel event from ${via}${sent.woken ? '; it had stopped and was woken for it' : ''}.${behind}`
       : 'It continues with this as its next message.';
-    return { id: s.session_id, machine: LOCAL, delivered_as: sent.delivered_as, job: woke, ...(sent.delivered_as === 'queued' ? { why: sent.why } : {}), note: `${how}${reg ? (watching ? ` The chat is woken when it ${reg.on === 'finish' ? 'finishes' : reg.on === 'question' ? 'asks something' : 'finishes or asks something'}.` : ' It isn\'t a task in a channel, so --wake-on has nothing to register on.') : ''}` };
+    return { id: s.session_id, machine: LOCAL, delivered_as: sent.delivered_as, job: woke, as: kind, ...(behind ? { behind_prompt: true } : {}), ...(sent.delivered_as === 'queued' ? { why: sent.why } : {}), note: `${how}${reg ? (watching ? ` The chat is woken when it ${reg.on === 'finish' ? 'finishes' : reg.on === 'question' ? 'asks something' : 'finishes or asks something'}.` : ' It isn\'t a task in a channel, so --wake-on has nothing to register on.') : ''}` };
   }
   const copyId = sent.copy_session_id ?? null;
   const copyRef = `${LOCAL}/${copyId ?? `job:${woke}`}`;
@@ -1805,9 +1829,9 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asT
 // A message to a task on another harness (Codex): it never starts a copy. Its turn over, the message is its next turn
 // (the question it asked is answered); still working, it is queued behind the turn (Claude Code would refuse), and
 // what waited of it stays until the task moves on.
-async function sendOther({ dir, deps, other: { h, task, channel, archived }, text, wake, by = 'chat' }) {
+async function sendOther({ dir, deps, other: { h, task, channel, archived }, text, wake, by = 'chat', answer = false }) {
   const ref = taskRef(task);
-  const body = `${viaLine(channel && !archived ? channel : null, by)}${text}`;
+  const body = `${viaLine(channel && !archived ? channel : null, kindOf({ by, answer }))}${text}`;
   const asked = chatAsked(by === 'user' ? 'panel' : 'send', text);
   const sent = await h.send({ deps, task, body, machine: LOCAL });
   const reg = wake ? registration(wake, 'you sent it a message with --wake-on') : null;
@@ -1836,7 +1860,7 @@ async function answerPrompt({ dir, ref, record, said = '', decision = null, by =
   const answer = decision === 'deny' || (!decision && record.kind !== 'question')
     ? { decision: 'deny', said: said.trim() || null }
     : decision === 'allow' && record.kind === 'question'
-      ? fail(`${ref} asks a question, not for a permission: send the user's answer with \`channels send ${ref} -\`.`)
+      ? fail(`${ref} asks a question, not for a permission: pass on the user's answer with \`channels answer ${ref} -\`.`)
       : record.kind === 'question' ? { decision: 'answer', answers: P.answersFrom(record, said.trim()) } : { decision: 'allow' };
   let result;
   try { result = record.host ? await hosted.answerPrompt({ dir, record, answer }) : await P.deliverAnswer(dir, record, answer); } catch (err) { fail(err.message); }
@@ -1883,7 +1907,7 @@ export async function approve({ dir, deps, ref, decision, said = '' }) {
 
 // A message to a cloud task, with `claude -p "<text>" --cloud <id>`. It starts a turn in an idle session; behind an
 // open question it waits, unread, until the question is answered on claude.ai, and the reply says so.
-async function sendCloud({ dir, deps, id, text, wake, by = 'chat' }) {
+async function sendCloud({ dir, deps, id, text, wake, by = 'chat', answer = false }) {
   if (!cloudOn()) cloudOff();
   const store = readStore(dir);
   const hit = filedTasks(store, `${CLOUD_MACHINE}/${id}`);
@@ -1892,7 +1916,7 @@ async function sendCloud({ dir, deps, id, text, wake, by = 'chat' }) {
   const ref = `${CLOUD_MACHINE}/${id}`;
   const cache = await cloudLook({ dir, deps });
   const asks = (freshCloud(cache) ? cache.sessions?.[id]?.worker_status : filed?.t.cloud?.worker_status) === 'requires_action';
-  const body = `${viaLine(channel, by)}${text}`;
+  const body = `${viaLine(channel, kindOf({ by, answer }))}${text}`;
   try { await deps.cloud.send({ id, text: body }); } catch (err) { fail(`${err?.message ?? err}`); }
   const reg = wake && filed ? registration(wake, 'you sent it a message with --wake-on') : null;
   const asked = chatAsked(by === 'user' ? 'panel' : 'send', text);
@@ -2007,7 +2031,8 @@ export function chatPrompt(dir, name, { projects = projectsDir() } = {}) {
     '',
     'Work through `channels` in Bash. `channels help` lists every command.',
     `- \`channels start ${name} [--repo <project>] [--name <short name>] -\`, the brief on stdin: when talk here turns into real work, start a task (${LOCAL}/<session id>) and say so in a line. It sees only its brief, which stands on its own: what to do and why, what is decided, what done looks like. Its questions, prompts and results come to you; you carry back the user's answers.`,
-    `- \`channels list ${name}\`; \`channels read <session>\` (state, messages, a question's options); \`channels send <session> -\` (stdin: the user's words alone, unlabelled) reaches a task in any state ("Queued": it delivers itself, never resend): to a question it is the answer, to a permission prompt a "no, do this instead". When the user approves what a task proposed, send it the go-ahead (or start a follow-up task if it can't take messages); don't do a task's work here beyond a small lookup.`,
+    `- \`channels list ${name}\`; \`channels read <session>\` (state, messages, a question's options); \message a task with the SendMessage tool, to its name. One ListAgents doesn't list (ended, or on another computer): \`channels send <session> -\` (stdin; "Queued": it delivers itself, never resend). Either arrives as yours, a teammate's request: it can't answer a prompt or stand for the user's consent. Don't do a task's work here beyond a small lookup.`,
+    "- `channels answer <session> -` (stdin, their words alone): the user's own answer to what that task asked, as theirs. Never your words, a paraphrase or a guess.",
     ...machinesPromptLine(dir, name),
     '- `channels approve <session> allow|deny [--note "<their words>"]`: the user\'s yes or no to a permission prompt or Codex approval, never yours alone.',
     '- `channels watch <session> --wake-on question|any [--why <text>]` (or `--wake-on` on start and send): wakes you at its next finish or question, once.',
@@ -2019,7 +2044,7 @@ export function chatPrompt(dir, name, { projects = projectsDir() } = {}) {
     '',
     `Task events come from the channels listener, never the user: one-line notices (a message opening with "[task notice]"), and "[channels] Background from" context; \`channels read <session>\` has a task's full message. Acknowledge one in a line, more only when it bears on what the user is doing; relay a task's result in a line or two.`,
     '',
-    'A task that "needs you" (a question, a hand-off, a permission prompt or approval): a question or hand-off the user already settled here, act on; the rest goes to the user. Several in one prompt: ask in turn, then send the answers together, numbered as the task numbered them. Pass the user\'s answer on as they said it, adding only what the task can\'t know, marked as yours; then say the task has it.',
+    'A task that "needs you" (a question, a hand-off, a permission prompt or approval): a question or hand-off the user already settled here, act on; the rest goes to the user. Several in one prompt: ask in turn, then answer them together, numbered as the task numbered them. Pass the user\'s answer on with `channels answer`, as they said it; then say the task has it.',
     '',
     R.promptText({ name, ...WORDS }),
     '',
@@ -2147,8 +2172,14 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
   const judgeOk = judgeReady(c);
   // One event through the gate (bin/gate.mjs): who started the turn, whether the user has the task open, the
   // channel's rules. Logged, whatever it decides.
-  const gate = ({ t, ref, name, kind, failed = false, endedAt, reg, late = false }) => {
+  const gate = ({ t, ref, name, kind, failed = false, endedAt, reg, late = false, told = false }) => {
     const who = whoseTurn(t, endedAt);
+    // A turn the chat asked for, whose end the task already told the chat in a message of its own: said once.
+    if (told && who === 'chat' && kind === 'done' && !failed && !reg) {
+      const d = { do: 'quiet', why: 'it told the chat itself, in a message of its own' };
+      gateLog(dir, { channel: c.name, task: ref, name, kind, failed, who, do: d.do, why: d.why, by: 'rule' });
+      return { ...d, who };
+    }
     const d = G.decide({ kind, failed, who, reg: Boolean(reg), viewing: viewingTask(dir, ref), notify, now: new Date(), judge: judgeOk, late });
     gateLog(dir, { channel: c.name, task: ref, name, kind, failed, ...(late ? { late } : {}), who, do: d.do, why: d.why, by: 'rule' });
     return { ...d, who };
@@ -2199,6 +2230,27 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     await withLast(now);
     const ref = `${t.machine}/${now.sid}`;
     const { prompt, waiting } = now;
+    let toldItself = false;
+    // What the channel's chat sent the task itself, with Claude Code's own messaging, is an ask of the chat's as a
+    // `channels send` is: nothing here ran for it, so it is read from the task's transcript. Each is taken once, and
+    // only one newer than the last event of the task that was looked at: an older one belongs to a turn already told.
+    if (!now.far && t.machine === LOCAL && harnessId(t) === DEFAULT_HARNESS) {
+      // An ask kept since this look began (a send a moment ago) counts too.
+      const fresh = readStore(dir).channels.find((y) => y.id === channelId)?.tasks.find((y) => sameSession(y, t.machine, t.session_id ?? t.job));
+      if (fresh && fresh.asked !== undefined) t.asked = fresh.asked;
+      const since = Math.max(Date.parse(t.asked?.at ?? '') || 0, Date.parse(t.peer_asked ?? '') || 0, Date.parse(t.said?.at ?? '') || 0);
+      const peer = claude.peerAsked(findTranscript(deps.home, now.sid), `#${c.name}`, since);
+      if (peer) {
+        const asked = { via: 'send', at: peer.at, ...(peer.text.trim() ? { text: cut(peer.text.trim(), G.GATE.chars.ask) } : {}) };
+        Object.assign(t, { asked, peer_asked: peer.at });
+        updateStore(dir, (s) => { const x = s.channels.find((y) => y.id === channelId)?.tasks.find((y) => sameSession(y, t.machine, t.session_id ?? t.job)); if (x) Object.assign(x, { asked, peer_asked: peer.at }); });
+      }
+      // And what the task sent the chat back the same way, since that ask.
+      if (now.kind === 'done' && t.asked?.at && c.chat?.machine === LOCAL && c.chat.session_id) {
+        const socket = claude.readLive(deps.home).get(c.chat.session_id)?.socket;
+        toldItself = claude.toldPeer(findTranscript(deps.home, now.sid), [`#${c.name}`, ...(socket ? [`uds:${socket}`] : [])], Date.parse(t.asked.at) || 0);
+      }
+    }
     // The words of the prompt its hook holds: a far task's came with the look.
     const heldLine = () => { if (now.far) return now.held; const h = promptFor(dir, now.sid); return h ? P.promptLine(h) : null; };
     // A turn cut off by its process's death left no message of its own: its last words are the finish told before
@@ -2210,12 +2262,15 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
     const name = (now.kept || now.agentName || t.name || now.title) || ''; // as list names it
     // A turn found to have ended only after the fact (its process died while its records said working, issue #65)
     // ended at its last sign of life; found long after that, it is old news the panel shows (the gate's `late`).
-    const at = (now.st?.stale && now.st.since) || now.at || new Date().toISOString();
+    // A prompt it shows now is of the turn under way: it is dated by when it was put, not by the turn before it
+    // (all a session the host runs has a time for), or the turn would be taken for an earlier one than its ask.
+    const askedAt = prompt && !now.far ? promptFor(dir, now.sid)?.asked_at ?? null : null;
+    const at = (now.st?.stale && now.st.since) || askedAt || now.at || new Date().toISOString();
     const late = lateFind(now.st);
     const failed = now.kind === 'done' && now.st?.state === 'failed';
     const facts = { channel: c.name, ref, name, at, doing: now.st.doing, waiting, prompt, last: now.last, result: now.result };
     // A turn end answers the ask it ended after (`used`); a live prompt is mid-turn, so the ask waits for the turn's end.
-    const d = repeat ? { do: 'repeat', who: whoseTurn(t, at) } : gate({ t, ref, name, kind: now.kind === 'needs' && prompt ? 'prompt' : now.kind, failed, endedAt: at, reg, late });
+    const d = repeat ? { do: 'repeat', who: whoseTurn(t, at) } : gate({ t, ref, name, kind: now.kind === 'needs' && prompt ? 'prompt' : now.kind, failed, endedAt: at, reg, late, told: toldItself });
     const used = d.who !== 'user' && (now.kind === 'done' || !prompt);
     // Its one line for the panel, whether or not the chat is told: what it asks, or how its turn ended.
     if (!repeat) {
@@ -2748,7 +2803,7 @@ const shq = (s) => `'${`${s}`.replace(/'/g, `'\\''`)}'`;
 // this same node, so it needs nothing on PATH.
 export function chatSettings(dir, channelId) {
   const command = `CHANNELS_DIR=${shq(dir)} ${shq(process.execPath)} ${shq(fileURLToPath(import.meta.url))} pending ${shq(channelId)} --hook`;
-  return { disableAgentView: true, outputStyle: CHAT_STYLE, hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command, timeout: 10 }] }] } };
+  return { disableAgentView: true, outputStyle: CHAT_STYLE, ...NATIVE_SETTINGS, hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command, timeout: 10 }] }] } };
 }
 
 // A chat the channel had on another harness (Codex chats ran in a terminal) is kept aside (`chat_was`), and the
@@ -2819,6 +2874,7 @@ export function parseArgs(args) {
     const a = args[i];
     if (a === '--json' || a === '--all' || a === '--once' || a === '--hook' || a === '--bg' || a === '--off' || a === '--on' || a === '--take' || a === '--open' || a === '--cloud' || a === '--auto' || a === '--check' || a === '--status' || a === '--empty' || a === '--none' || a === '--stop' || a === '--follow' || a === '--force') opts[a.slice(2)] = true;
     else if (a === '--as-typed') opts.asTyped = true;
+    else if (a === '--direct') opts.direct = true;
     else if (a === '--later') opts.later = true;
     else if (a === '--no-remote-control') opts.noRemoteControl = true;
     else if (a === '--dry-run') opts.dryRun = true;
@@ -2838,7 +2894,7 @@ export function parseArgs(args) {
 
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] | answered <session> | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start-options [<channel>] --json | start <channel> [--machine <name>] [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--effort <level>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | listen <channel> --once | pending <channel> [--hook] | host [status|move <channel>] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] | answered <session> | approve <session> allow|deny [--note <text>] | answer <session> [--wake-on <on>] <text|-> | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start-options [<channel>] --json | start <channel> [--machine <name>] [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--effort <level>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | listen <channel> --once | pending <channel> [--hook] | host [status|move <channel>] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
 
 async function routineCommand({ dir, deps, pos, opts }) {
@@ -3231,12 +3287,21 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       return 0;
     }
     if (sub === 'prompt-hook') { P.runHook({ dir }); return new Promise(() => {}); }
+    if (sub === 'answer') {
+      if (pos.length < 2) fail('channels answer <session> <text | ->   (the user\'s own answer to what the task asked, word for word; your own message goes with channels send)');
+      const text = pos.length === 2 && pos[1] === '-' ? readStdin() : pos.slice(1).join(' ');
+      const wake = opts.wakeOn == null ? null : wakeOn(opts.wakeOn);
+      const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: 'chat', answer: true });
+      if (opts.json) console.log(JSON.stringify(r));
+      else console.log(r.delivered_as === 'copy_started' ? r.note : `${r.delivered_as === 'queued' ? 'Queued for' : r.delivered_as === 'answered' ? 'Answered' : 'Passed on to'} ${r.machine}/${r.id}. ${r.note}`);
+      return 0;
+    }
     if (sub === 'send') {
       if (pos.length < 2) fail('channels send <session> <text | ->');
       const text = pos.length === 2 && pos[1] === '-' ? readStdin() : pos.slice(1).join(' ');
       const wake = opts.wakeOn == null ? null : wakeOn(opts.wakeOn);
-      if (opts.by != null && opts.by !== 'chat' && opts.by !== 'user') fail('--by is chat (the default: the chat sent it, and hears how the turn ends) or user (the user sent it from the panel).');
-      const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped), later: Boolean(opts.later) });
+      if (opts.by != null && opts.by !== 'chat' && opts.by !== 'user') fail('--by is chat (the default: the chat wrote it, it arrives marked as the chat\'s, and the chat hears how the turn ends) or user (the user sent it from the panel).');
+      const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped), later: Boolean(opts.later), direct: Boolean(opts.direct) });
       if (opts.json) console.log(JSON.stringify(r));
       else console.log(r.delivered_as === 'copy_started' ? r.note : `${r.delivered_as === 'queued' ? 'Queued for' : 'Sent to'} ${r.machine}/${r.id}. ${r.note}`);
       return 0;

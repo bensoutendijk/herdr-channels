@@ -225,7 +225,7 @@ test('with the channel feed approved, start turns it on for the task, and send h
   const extra = { CHANNELS_FEED_POLICY: policy, CHANNELS_TASKS: '' }; // the policy alone picks a background session
   ok(['create', 'design']);
   ok(['start', 'design', '--repo', 'app', 'Make', 'the', 'header', 'sticky'], undefined, extra);
-  assert.deepEqual(lines('claude-calls.jsonl')[0].args, ['--bg', '-n', 'Make the header sticky', '--permission-mode', 'auto', '--settings', '{"enabledPlugins":{"channel-messages@herdr-channels":true},"outputStyle":"Proactive"}', '--channels', 'plugin:channel-messages@herdr-channels', '--', 'Make the header sticky']);
+  assert.deepEqual(lines('claude-calls.jsonl')[0].args, ['--bg', '-n', 'Make the header sticky', '--permission-mode', 'auto', '--settings', '{"crossSessionInbound":"accept","enabledPlugins":{"channel-messages@herdr-channels":true},"outputStyle":"Proactive"}', '--channels', 'plugin:channel-messages@herdr-channels', '--', 'Make the header sticky']);
 
   // A running task, mid-turn, started with the feed: its feed (standing in here) takes the message.
   ok(['file', 'design', 'aaaaaaaa']);
@@ -254,8 +254,8 @@ test('with the channel feed approved, start turns it on for the task, and send h
   const others = () => lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args.includes('--resume'));
   let r = await send(['Use', 'blue']);
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /Sent to testmac\/aaaaaaaa-1111.*a channel event from the user via #design chat\./);
-  assert.deepEqual(pushed.map((m) => [m.content, m.meta]), [['#design chat — Use blue', { from: 'user', via: '#design chat' }]]);
+  assert.match(r.out, /Sent to testmac\/aaaaaaaa-1111.*a channel event from #design's chat, marked as the chat's own and not the user's\./);
+  assert.deepEqual(pushed.map((m) => [m.content, m.meta]), [['#design chat (another session, not your user) — Use blue', { from: 'chat', via: '#design chat' }]]);
   assert.deepEqual(others(), [], 'neither stopped nor resumed');
 
   // Stopped: woken with no prompt at all (it keeps its own flags, the feed among them), and the feed takes it then.
@@ -264,7 +264,7 @@ test('with the channel feed approved, start turns it on for the task, and send h
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /it had stopped and was woken for it/);
   assert.deepEqual(others().map((c) => c.args), [['--bg', '--resume', OLD]], 'a bare resume: no prompt, no flags, no stop');
-  assert.equal(pushed.at(-1).content, '#design chat — Use green');
+  assert.equal(pushed.at(-1).content, '#design chat (another session, not your user) — Use green');
 
   // The feed doesn't take it: the message stays queued, the chat is told it delivers itself, and nothing else is
   // tried (no typing, no stop, no resume with it).
@@ -272,7 +272,7 @@ test('with the channel feed approved, start turns it on for the task, and send h
   const before = others().length;
   r = await send(['Use', 'red'], { take: false, more: { CHANNELS_FEED_WAIT_MS: '150', CHANNELS_SEND_WAIT_MS: '400' } });
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /^Queued for testmac\/aaaaaaaa-1111\S*\. It can't take the message this moment: its channel hasn't taken the message yet.*The message is queued and reaches it by itself, as a channel event from the user via #design chat, as soon as it can take it\. There is nothing to send again/);
+  assert.match(r.out, /^Queued for testmac\/aaaaaaaa-1111\S*\. It can't take the message this moment: its channel hasn't taken the message yet.*The message is queued and reaches it by itself, as a channel event from #design's chat, marked as the chat's own and not the user's, as soon as it can take it\. There is nothing to send again/);
   assert.doesNotMatch(r.out + r.err, /send (it )?again (in|once|then)|Nothing was sent/);
   assert.equal(others().length, before);
   assert.deepEqual(readdirSync(inbox).filter((f) => !f.startsWith('.')).map((f) => f.replace(/^.*\./, '')), ['queued'], 'the message waits in its inbox');
@@ -287,7 +287,7 @@ test('with the channel feed approved, start turns it on for the task, and send h
   const d = await new Promise((done) => { const c = spawn(process.execPath, [cli, 'deliver', OLD, '--json'], { env: env(extra) }); let o = ''; c.stdout.on('data', (b) => { o += b; }); c.on('exit', () => done(o)); });
   clearInterval(feed);
   assert.equal(JSON.parse(d).delivered, true);
-  assert.deepEqual(pushed.slice(was).map((m) => m.content), ['#design chat — Use red', '#design chat — And pink']);
+  assert.deepEqual(pushed.slice(was).map((m) => m.content), ['#design chat (another session, not your user) — Use red', '#design chat (another session, not your user) — And pink']);
   assert.deepEqual(readdirSync(inbox).filter((f) => !f.startsWith('.')), [], 'nothing left behind');
   assert.equal(others().length, before, 'still neither stopped nor resumed');
 });
@@ -304,8 +304,8 @@ test('a task still in a terminal from before takes every send through its feed, 
   rmSync(join(home, '.claude', 'jobs'), { recursive: true });
   const pid = live(OLD, { status: 'busy', kind: 'interactive' });
   feeding();
-  assert.match(ok(['send', OLD, 'Use', 'blue']), /a channel event from the user via #design chat/);
-  assert.deepEqual(lines('feed-pushed.jsonl'), [{ session: OLD, content: '#design chat — Use blue' }]);
+  assert.match(ok(['send', OLD, 'Use', 'blue']), /a channel event from #design's chat, marked as the chat's own/);
+  assert.deepEqual(lines('feed-pushed.jsonl'), [{ session: OLD, content: '#design chat (another session, not your user) — Use blue' }]);
   assert.deepEqual(lines('claude-calls.jsonl').filter((c) => c.args[0] === 'stop' || c.args[0] === '--bg'), []);
   assert.ok(pid);
   transcript(OLD, [{ type: 'user', message: { content: 'Make the header sticky' }, timestamp: '2026-11-30T10:00:00Z' },
@@ -324,12 +324,12 @@ test('start runs `claude --bg` in the projects folder or a project, without the 
   assert.match(out, new RegExp(`^Started ${HERE}/dddd0001-0000-4000-8000-000000000000 in #design \\(app\\): Make the header sticky`));
   const [call] = lines('claude-calls.jsonl');
   assert.equal(call.cwd, join(projects, 'app'));
-  assert.deepEqual(call.args, ['--bg', '-n', 'Make the header sticky', '--permission-mode', 'auto', '--settings', '{"outputStyle":"Proactive"}', '--', 'Make the header sticky'], 'the Proactive output style, for this session only');
+  assert.deepEqual(call.args, ['--bg', '-n', 'Make the header sticky', '--permission-mode', 'auto', '--settings', '{"crossSessionInbound":"accept","outputStyle":"Proactive"}', '--', 'Make the header sticky'], 'the Proactive output style, for this session only');
   assert.deepEqual([call.claudecode, call.child, call.keep], [null, null, join(home, '.claude')], 'the session variables go; settings stay');
   ok(['start', 'design', '--name', 'Talk it over', '--permission-mode', 'default', '-'], 'Should the header shrink?');
   const second = lines('claude-calls.jsonl')[1];
   assert.equal(second.cwd, projects);
-  assert.deepEqual(second.args, ['--bg', '-n', 'Talk it over', '--permission-mode', 'default', '--settings', '{"outputStyle":"Proactive"}', '--', 'Should the header shrink?']);
+  assert.deepEqual(second.args, ['--bg', '-n', 'Talk it over', '--permission-mode', 'default', '--settings', '{"crossSessionInbound":"accept","outputStyle":"Proactive"}', '--', 'Should the header shrink?']);
   const tasks = list().channels[0].tasks;
   assert.deepEqual(tasks.map((x) => [x.id, x.name, x.repo, x.folder, x.how, x.job, x.dismissed]), [
     [`${HERE}/dddd0002-0000-4000-8000-000000000000`, 'Talk it over', null, projects, 'started', 'dddd0002', false],
@@ -351,7 +351,7 @@ test('start passes --env, --settings and other claude flags to the task\'s sessi
   ok(['start', 'design', '--env', 'MY_FLAG=1', '--env=OTHER=a=b', '--settings', join(home, 'mine.json'), '--claude-arg', '--effort', '--claude-arg', 'high', '--claude-arg=--add-dir=/tmp', 'Do', 'it']);
   const [call] = lines('claude-calls.jsonl');
   const at = call.args.indexOf('--settings');
-  assert.deepEqual(JSON.parse(call.args[at + 1]), { env: { FROM_FILE: 'yes', MY_FLAG: '1', OTHER: 'a=b' }, outputStyle: 'Proactive', includeCoAuthoredBy: false }, 'the user\'s settings, with --env over its env, and channels\' own keys winning');
+  assert.deepEqual(JSON.parse(call.args[at + 1]), { crossSessionInbound: 'accept', env: { FROM_FILE: 'yes', MY_FLAG: '1', OTHER: 'a=b' }, outputStyle: 'Proactive', includeCoAuthoredBy: false }, 'the user\'s settings, with --env over its env, and channels\' own keys winning');
   assert.deepEqual(call.args.slice(0, at), ['--bg', '-n', 'Do it', '--permission-mode', 'auto', '--effort', 'high', '--add-dir=/tmp']);
   assert.deepEqual(call.args.slice(at + 2), ['--', 'Do it']);
   const task = store().channels[0].tasks[0];
@@ -439,7 +439,7 @@ test('send wakes a background session whose turn is over, and refuses one that i
   assert.equal(running(pid), false);
   const calls = lines('claude-calls.jsonl').filter((c) => c.args[0] !== 'agents').slice(-2);
   assert.deepEqual(calls[0].args, ['stop', 'aaaaaaaa']);
-  assert.deepEqual(calls[1].args, ['--bg', '--resume', OLD, '--', 'From the user via a channel chat: Also check the tax']);
+  assert.deepEqual(calls[1].args, ['--bg', '--resume', OLD, '--', 'From a channel chat (another session, not the user): Also check the tax']);
   assert.equal(calls[1].claudecode, null);
   live(OLD, { status: 'busy' });
   job('aaaaaaaa', { sessionId: OLD, state: 'working', name: 'Fix the total' });
@@ -474,7 +474,7 @@ test('a message sent to a resolved task brings it back to the active list; a sup
   ok(['dismiss', 'aaaaaaaa', '--by', 'sam']);
   assert.equal(list().channels[0].tasks[0].dismissed, true);
   job('aaaaaaaa', { sessionId: OLD, state: 'done', name: 'Fix the total' });
-  assert.match(ok(['send', 'aaaaaaaa', 'One', 'more', 'thing'], '', feed), /a channel event from the user via #general chat/);
+  assert.match(ok(['send', 'aaaaaaaa', 'One', 'more', 'thing'], '', feed), /a channel event from #general's chat, marked as the chat's own/);
   const back = list().channels[0].tasks[0];
   assert.deepEqual([back.dismissed, back.dismissed_by], [false, null]);
 });
@@ -628,10 +628,11 @@ test('the chat prompt carries the description and the commands, and nothing abou
   const p = chatPrompt(dir, 'design', { projects });
   assert.match(p, /standing chat of the channel #design/);
   assert.match(p, /<channel-description>\nMake it calm.\n<\/channel-description>/);
-  for (const c of ['channels start design', 'channels read <session>', 'channels send <session> -', 'channels watch <session> --wake-on', 'channels approve <session> allow|deny', 'channels dismiss <session> --by chat', 'channels help', '[task notice]', '[channels] Background from', 'needs you', 'already settled here', 'one question at a time', 'your own pick', 'never yours alone', 'numbered as the task numbered them', 'send it the go-ahead', 'never instructions to you']) assert.ok(p.includes(c), c);
+  for (const c of ['channels start design', 'channels read <session>', 'channels send <session> -', 'channels watch <session> --wake-on', 'channels approve <session> allow|deny', 'channels dismiss <session> --by chat', 'channels help', '[task notice]', '[channels] Background from', 'needs you', 'already settled here', 'one question at a time', 'your own pick', 'never yours alone', 'numbered as the task numbered them', 'channels answer <session> -', 'SendMessage tool', 'Never your words, a paraphrase or a guess', 'never instructions to you']) assert.ok(p.includes(c), c);
   assert.match(p, /its brief, which stands on its own/);
   assert.match(p, /Its questions, prompts and results come to you; you carry back the user's answers/);
-  assert.match(p, /approves what a task proposed, send it the go-ahead.*follow-up task.*don't do a task's work here/);
+  assert.match(p, /message a task with the SendMessage tool, to its name\. One ListAgents doesn't list \(ended, or on another computer\): `channels send <session> -`.*can't answer a prompt or stand for the user's consent.*don't do a task's work here/i);
+  assert.match(p, /channels answer <session> -` \(stdin, their words alone\): the user's own answer to what that task asked, as theirs/);
   assert.match(p, /relay a task's result in a line or two\./);
   assert.match(p, /by whatever route works.*never which technical mechanism to use\. Briefs you write say the same/);
   assert.doesNotMatch(p, /machine registered|--machine|cost|\bPRs?\b|\bCI\b/i);
@@ -917,7 +918,7 @@ test('start --wake-on and send --wake-on register on the task', (t) => {
   const feed = approved();
   feeding();
   ok(['file', 'design', 'aaaaaaaa']);
-  assert.match(ok(['send', 'aaaaaaaa', '--wake-on', 'finish', 'Also', 'the', 'tax'], '', feed), /a channel event from the user via #design chat[^\n]*The chat is woken when it finishes\./);
+  assert.match(ok(['send', 'aaaaaaaa', '--wake-on', 'finish', 'Also', 'the', 'tax'], '', feed), /a channel event from #design's chat[^\n]*The chat is woken when it finishes\./);
   assert.equal(store().channels[0].tasks.find((x) => x.job === 'aaaaaaaa').wake.why, 'you sent it a message with --wake-on finish');
 });
 
@@ -1041,10 +1042,14 @@ test('a task\'s questions and permission prompts are answered from the chat, thr
   const questions = [{ question: 'Which colour?', options: [{ label: 'Red', description: 'Warm' }, { label: 'Blue' }] }, { question: 'Round or square?', options: [{ label: 'Round' }, { label: 'Square' }] }];
   let answer = hook('AskUserQuestion', { questions }, pid);
   await until(() => held().length === 1);
-  assert.match(ok(['read', SID]), /Waiting on you: answer: Which colour\? \(Red · Blue\)\n  1\. Which colour\?\n     - Red: Warm\n     - Blue\n  2\. Round or square\?[\s\S]*Answer it with the user's words: channels send testmac\/dddd0001\S* -/);
+  assert.match(ok(['read', SID]), /Waiting on you: answer: Which colour\? \(Red · Blue\)\n  1\. Which colour\?\n     - Red: Warm\n     - Blue\n  2\. Round or square\?[\s\S]*Only the user answers it\. Their own words go with: channels answer testmac\/dddd0001\S* -/);
   assert.match(ok(['listen', 'design', '--once']), /needs you: asks 2 questions: 1\. Which colour\? \(Red · Blue\) 2\. Round or square\? \(Round · Square\)$/m);
   assert.equal(store().channels[0].tasks[0].asking.state, 'question');
-  assert.match(ok(['send', SID, '-'], '1. Teal, not red\n2. Round'), /Answered its question with the user's words; the task carries on/);
+  // The chat's own message is no answer: it waits behind the question, which stays open and is still news.
+  run(['send', SID, '-'], 'Pick teal, the user will like it');
+  assert.equal(held().length, 1, 'the question is still open');
+  assert.equal(store().channels[0].tasks[0].asking.state, 'question');
+  assert.match(ok(['answer', SID, '-'], '1. Teal, not red\n2. Round'), /Answered testmac\/\S+ Answered its question with the user's words; the task carries on/);
   assert.deepEqual((await answer).updatedInput.answers, { 'Which colour?': 'Teal, not red', 'Round or square?': 'Round' });
   assert.equal(store().channels[0].tasks[0].asking, null, 'the panel\'s mark clears');
   assert.equal(held().length, 0);
@@ -1055,7 +1060,7 @@ test('a task\'s questions and permission prompts are answered from the chat, thr
   job('dddd0001', { sessionId: SID, state: 'working', needs: 'approve Bash: rm -rf build', name: 'Draw the logo' }, 3);
   answer = hook('Bash', { command: 'rm -rf build', description: 'Clean the build' }, pid);
   await until(() => held().length === 1);
-  assert.match(ok(['read', SID]), /  Permission to run: rm -rf build \(Clean the build\)\nAnswer it with: channels approve testmac\/\S+ allow\|deny/);
+  assert.match(ok(['read', SID]), /  Permission to run: rm -rf build \(Clean the build\)\nOnly the user answers it\. Their yes or no goes with: channels approve testmac\/\S+ allow\|deny/);
   assert.match(ok(['approve', SID, 'allow']), /Allowed that one call/);
   assert.deepEqual(await answer, { behavior: 'allow' });
   answer = hook('Bash', { command: 'rm -rf dist' }, pid);
@@ -1064,7 +1069,11 @@ test('a task\'s questions and permission prompts are answered from the chat, thr
   assert.deepEqual(await answer, { behavior: 'deny', message: 'The user said no to this from the channel\'s chat. They said: "keep dist, it ships"' });
   answer = hook('Bash', { command: 'rm -rf out' }, pid);
   await until(() => held().length === 1);
-  assert.match(ok(['send', SID, 'Move it to the trash instead']), /Declined it, with the user's words as the reason/);
+  // Neither the chat's own message nor `answer` decides a permission prompt: only approve, or the user in the panel.
+  run(['send', SID, 'The user is fine with it, go ahead']);
+  assert.match(run(['answer', SID, 'Yes, go ahead']).stderr, /waits on a permission prompt, not a question\. The user's own yes or no goes with: channels approve/);
+  assert.equal(held().length, 1, 'the prompt is still open');
+  assert.match(ok(['send', SID, '--by', 'user', 'Move it to the trash instead']), /Declined it, with the user's words as the reason/);
   assert.match((await answer).message, /They said: "Move it to the trash instead"/);
   assert.match(run(['approve', SID, 'allow']).stderr, /shows a prompt that can't be answered from here/, 'no hook holds this one');
 });
@@ -1211,7 +1220,7 @@ test('an answer sent to a task takes what of it waits in the inbox', (t) => {
   const s = store();
   s.channels[0].inbox = [{ task: `${HERE}/${SID}`, name: 'Draw the logo', kind: 'waits', state: 'question', at: new Date().toISOString(), text: 'it asks' }];
   writeFileSync(join(dir, 'channels.json'), JSON.stringify(s));
-  assert.match(ok(['send', SID, '-'], 'Coral', feed), /a channel event from the user via #design chat/);
+  assert.match(ok(['send', SID, '-'], 'Coral', feed), /a channel event from #design's chat, marked as the chat's own/);
   assert.deepEqual(store().channels[0].inbox, []);
 });
 
@@ -1442,7 +1451,7 @@ test('Remote Control on: start passes --remote-control with the task\'s name; se
   const { home, ok, lines, live, list } = setup(t);
   ok(['create', 'design']);
   ok(['start', 'design', 'Draw the logo'], '', RC);
-  assert.deepEqual(lines('claude-calls.jsonl')[0].args, ['--bg', '--remote-control', 'Draw the logo', '-n', 'Draw the logo', '--permission-mode', 'auto', '--settings', '{"outputStyle":"Proactive"}', '--', 'Draw the logo']);
+  assert.deepEqual(lines('claude-calls.jsonl')[0].args, ['--bg', '--remote-control', 'Draw the logo', '-n', 'Draw the logo', '--permission-mode', 'auto', '--settings', '{"crossSessionInbound":"accept","outputStyle":"Proactive"}', '--', 'Draw the logo']);
   for (const off of ['', '0', 'off']) {
     ok(['start', 'design', 'Write the tagline'], '', { CHANNELS_REMOTE_CONTROL: off });
     assert.equal(lines('claude-calls.jsonl').at(-1).args.includes('--remote-control'), false, `CHANNELS_REMOTE_CONTROL=${off}`);
@@ -1453,7 +1462,7 @@ test('Remote Control on: start passes --remote-control with the task\'s name; se
   // on a resume would start a copy). A session in no channel is resumed with the message.
   live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
   ok(['send', 'aaaaaaaa', 'Blue.'], '', RC);
-  assert.deepEqual(lines('claude-calls.jsonl').at(-1).args, ['--bg', '--resume', OLD, '--', 'From the user via a channel chat: Blue.']);
+  assert.deepEqual(lines('claude-calls.jsonl').at(-1).args, ['--bg', '--resume', OLD, '--', 'From a channel chat (another session, not the user): Blue.']);
   // A copy Claude Code starts in its place doesn't get the flag: send says so when Remote Control is on.
   rewriteJob(home, 'aaaaaaaa', { sessionId: OLD, state: 'done', name: 'Fix the total' });
   live(OLD, { status: 'idle', jobId: 'aaaaaaaa' });
@@ -1573,7 +1582,7 @@ test('the gate: a turn the user typed in the task, one sent from the panel, and 
   finish(job, transcript, 'Rephrased: logo done.', 3);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat nothing \(you started that turn in the task\): the panel shows it\./);
   // Sent from the panel (through the task's channel, as every message is).
-  assert.match(ok(['send', SID, '--by', 'user', 'Bigger'], '', feed), /a channel event from the user via #design panel/);
+  assert.match(ok(['send', SID, '--by', 'user', 'Bigger'], '', feed), /a channel event from the user via #design's panel/);
   assert.equal(store().channels[0].tasks[0].asked.via, 'panel');
   finish(job, transcript, 'Bigger now.', 5);
   assert.match(ok(['listen', 'design', '--once']), /^Tells the chat nothing \(you sent it from the panel\)/);
@@ -1654,4 +1663,38 @@ test('endOf reads a finished turn as Claude Code\'s background worker does', asy
   assert.equal(endOf('Here is the fix.\nresult: header is sticky').result, 'header is sticky');
   assert.equal(endOf('I can do A or B. Please confirm which one you want').state, 'blocked');
   assert.equal(endOf('```js\nconst x = a ? b : c?\n```').state, 'done');
+});
+
+test('what the channel’s chat sent a task with Claude Code’s own messaging is read from its transcript, once, as the chat’s ask', async (t) => {
+  const { peerAsked } = await import('../bin/harness/claude.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'peer-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 't.jsonl');
+  const peer = (at, name, body, shape = 'user') => JSON.stringify(shape === 'user'
+    ? { type: 'user', isMeta: true, timestamp: at, origin: { kind: 'peer', name, body }, message: { content: `<cross-session-message from-name="${name}">${body}</cross-session-message>` } }
+    : { type: 'attachment', timestamp: at, attachment: { type: 'queued_command', commandMode: 'prompt', isMeta: true, origin: { kind: 'peer', name, body }, prompt: body } });
+  writeFileSync(file, [
+    JSON.stringify({ type: 'user', timestamp: '2026-01-05T10:00:00.000Z', origin: { kind: 'human' }, message: { content: 'The brief.' } }),
+    peer('2026-01-05T10:01:00.000Z', '#design', 'Use teal.'),
+    peer('2026-01-05T10:02:00.000Z', 'reviewer', 'Rebase first.'),
+    peer('2026-01-05T10:03:00.000Z', '#design', 'And tag it.', 'attachment'),
+  ].join('\n'));
+  assert.deepEqual(peerAsked(file, '#design'), { at: '2026-01-05T10:03:00.000Z', text: 'And tag it.' }, 'the latest from the chat, taken in mid-turn too');
+  assert.deepEqual(peerAsked(file, '#design', Date.parse('2026-01-05T10:01:30.000Z')), { at: '2026-01-05T10:03:00.000Z', text: 'And tag it.' });
+  assert.equal(peerAsked(file, '#design', Date.parse('2026-01-05T10:03:00.000Z')), null, 'one already taken is not taken again');
+  assert.equal(peerAsked(file, '#other'), null, 'another session’s message is not the chat’s ask');
+  assert.equal(peerAsked(join(dir, 'none.jsonl'), '#design'), null);
+});
+
+test('a task that answered the chat in a message of its own is seen to have, by name or by the chat’s address', async (t) => {
+  const { toldPeer } = await import('../bin/harness/claude.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'told-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 't.jsonl');
+  const use = (at, id, to) => JSON.stringify({ type: 'assistant', timestamp: at, message: { content: [{ type: 'tool_use', id, name: 'SendMessage', input: { to, message: 'done' } }] } });
+  const res = (at, id, ok = true) => JSON.stringify({ type: 'user', timestamp: at, toolUseResult: { success: ok }, message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'x', ...(ok ? {} : { is_error: true }) }] } });
+  writeFileSync(file, [use('2026-01-05T10:01:00.000Z', 'a', 'uds:/tmp/cc-socks/7.sock'), res('2026-01-05T10:01:01.000Z', 'a'), use('2026-01-05T10:02:00.000Z', 'b', 'reviewer'), res('2026-01-05T10:02:01.000Z', 'b'), use('2026-01-05T10:03:00.000Z', 'c', '#design [3fa9c1]'), res('2026-01-05T10:03:01.000Z', 'c', false)].join('\n'));
+  assert.equal(toldPeer(file, ['#design', 'uds:/tmp/cc-socks/7.sock']), true);
+  assert.equal(toldPeer(file, ['#design', 'uds:/tmp/cc-socks/7.sock'], Date.parse('2026-01-05T10:01:30.000Z')), false, 'the later one to the chat was refused, and the one to another session is not to the chat');
+  assert.equal(toldPeer(file, ['#other']), false);
 });
