@@ -857,7 +857,7 @@ function findTeam(store, key) {
 
 // A team instead of one task: a lead and its teammates, each a session the host runs, in one folder on one branch.
 // The lead is the team's task to the chat; teammates report to the lead (T.gateFor).
-export async function startTeam({ dir, deps, name, repo = null, title = null, brief, members: given, machine = null, wake = null, effort = null }) {
+export async function startTeam({ dir, deps, name, repo = null, title = null, brief, members: given, machine = null, wake = null, effort = null, client = hostClient(dir) }) {
   const ch = channelOf(readStore(dir), name);
   const members = T.parseMembers(given);
   if (!`${brief ?? ''}`.trim()) fail('A team needs a brief: say what the job is.');
@@ -869,7 +869,6 @@ export async function startTeam({ dir, deps, name, repo = null, title = null, br
     fail(`--repo is a folder in ${deps.projects}: ${projectNames(deps.projects).join(', ') || 'none there yet'}.`);
   }
   if (effort != null && !EFFORTS.includes(effort)) fail(`--effort is one of ${EFFORTS.join(', ')}.`);
-  const client = hostClient(dir);
   if (!(await hosted.takesTasks(client))) fail(`A team runs on the session host. ${hosted.NO_HOST}`);
   if (!hosted.trusted(deps.home, repo ? join(deps.projects, repo) : deps.projects)) fail(`Claude Code didn't start a session in ${repo ? join(deps.projects, repo) : deps.projects}: Workspace not trusted. Run \`claude\` there once and accept the trust prompt, then retry.`);
   const mode = process.env.CHANNELS_PERMISSION_MODE ?? 'auto';

@@ -1655,3 +1655,53 @@ test('endOf reads a finished turn as Claude Code\'s background worker does', asy
   assert.equal(endOf('I can do A or B. Please confirm which one you want').state, 'blocked');
   assert.equal(endOf('```js\nconst x = a ? b : c?\n```').state, 'done');
 });
+
+// ---------- teams: whose events reach the chat (bin/teams.mjs) ----------
+
+test('in a team only the lead reports: a teammate’s finish is the panel’s, its permission prompt is one notice that names it', (t) => {
+  const { ok, list, store, job, transcript, live, home } = setup(t);
+  ok(['create', 'design']);
+  ok(['start', 'design', '--name', 'logo lead', 'Draw the logo']);
+  ok(['start', 'design', '--name', 'logo builder', 'Draw the logo']);
+  const BUILDER = 'dddd0002-0000-4000-8000-000000000000';
+  const s = store();
+  s.channels[0].teams = [{ id: 'tm_1', name: 'Draw the logo', slug: 'logo', folder: home, branch: null, created_at: s.channels[0].tasks[0].added_at, members: [{ role: 'lead', kind: 'lead', model: 'fable' }, { role: 'builder', kind: 'build', model: 'opus' }], work: [], next: 0 }];
+  for (const x of s.channels[0].tasks) x.team = x.session_id === SID ? { id: 'tm_1', role: 'lead', kind: 'lead' } : { id: 'tm_1', role: 'builder', kind: 'build' };
+  writeFileSync(join(home, 'store', 'channels.json'), JSON.stringify(s));
+  const task = (sid) => store().channels[0].tasks.find((x) => x.session_id === sid);
+
+  // The builder ends a turn, asking in its last words: the lead's business. Nothing for the chat, no waiting mark.
+  transcript(BUILDER, said('Built it. Should the mark be round?'));
+  job('dddd0002', { sessionId: BUILDER, state: 'blocked', needs: 'Should the mark be round?', name: 'logo builder', updatedAt: LATER }, 2);
+  assert.match(ok(['listen', 'design', '--once']), /Tells the chat nothing \(a teammate reports to its lead\)/);
+  assert.equal(store().channels[0].notices ?? null, null);
+  assert.equal(task(BUILDER).asking, null);
+  assert.equal(task(BUILDER).gate.why, 'a teammate reports to its lead');
+
+  // The lead ends a turn waiting on its team: quiet too.
+  transcript(SID, said('Waiting on the builder for the round mark.'));
+  job('dddd0001', { sessionId: SID, state: 'done', name: 'logo lead', updatedAt: LATER }, 2);
+  assert.match(ok(['listen', 'design', '--once']), /Tells the chat nothing \(the lead is waiting on its team\)/);
+
+  // The builder stops at a permission prompt, in a turn no chat asked for: the team's one "needs you".
+  live(BUILDER, { status: 'waiting', waitingFor: 'permission prompt' });
+  job('dddd0002', { sessionId: BUILDER, state: 'working', needs: 'approve Bash: npm install left-pad', name: 'logo builder' }, 3);
+  assert.match(ok(['listen', 'design', '--once']), /^Tells the chat, in one line, and marks it waiting in the panel \(a teammate’s permission prompt is yours to answer\):\nTask "Draw the logo: builder" \(testmac\/dddd0002[^)]*\) needs you: wants permission for Bash: npm install left-pad$/m);
+  assert.equal(store().channels[0].notices.length, 1);
+  assert.equal(task(BUILDER).asking.state, 'prompt');
+  assert.match(ok(['listen', 'design', '--once']), /Nothing new to report/);
+
+  // The lead's report, in a turn a teammate's message started (no ask of the chat's is open): told, under the job's name.
+  const st = store();
+  st.channels[0].tasks.find((x) => x.session_id === SID).asked = null;
+  st.channels[0].notify = 'all';
+  writeFileSync(join(home, 'store', 'channels.json'), JSON.stringify(st));
+  transcript(SID, said('Done: the logo is drawn and the reviewer checked it.'));
+  job('dddd0001', { sessionId: SID, state: 'done', name: 'logo lead', updatedAt: LATER }, 3);
+  assert.match(ok(['listen', 'design', '--once']), /Tells the chat, in one line[^\n]*:\nTask "Draw the logo" \(testmac\/dddd0001[^)]*\) finished: Done: the logo is drawn/);
+  assert.deepEqual(list().channels[0].tasks.map((x) => x.team.role).sort(), ['builder', 'lead']);
+
+  // Resolving any member resolves the team.
+  assert.match(ok(['dismiss', BUILDER, '--by', 'chat']), /Dismissed the team from #design: testmac\/dddd0002\S* and its 1 teammate\./);
+  assert.ok(store().channels[0].tasks.every((x) => x.dismissed_at));
+});
