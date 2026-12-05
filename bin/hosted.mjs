@@ -249,10 +249,11 @@ export async function renameTask({ dir, deps, channel, task, client = hostClient
 // One message for a hosted task: the person's words, so they go at once, mid-turn too.
 // `later`: it waits for the turn under way to end instead (a host from before queueing would send it at once, so it
 // is refused there).
-export async function sendTask({ dir, deps, channel, task, text, later = false, client = hostClient(dir) }) {
+// `uuid`: the sender's own id for the message, so the same message sent again is once.
+export async function sendTask({ dir, deps, channel, task, text, later = false, uuid = null, client = hostClient(dir) }) {
   await registerTask(client, { dir, deps, channel, task });
   if (later && !((await client.status()).protocol >= 3)) throw new Error(OLD_HOST);
-  return client.send(task.session_id, { text, from: 'person', ...(later ? { later } : {}) });
+  return client.send(task.session_id, { text, from: 'person', ...(later ? { later } : {}), ...(uuid ? { uuid } : {}) });
 }
 
 // What a session the host runs asks, in the shape of a prompt hook's record (bin/prompts.mjs), or null.

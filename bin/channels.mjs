@@ -139,6 +139,8 @@ const fail = (msg) => { throw new UsageError(msg); };
 // A refusal from a harness module (its own error class, named UsageError) counts as one of ours.
 const isUsage = (err) => err instanceof UsageError || err?.name === 'UsageError' || err instanceof BackendError;
 const oneLine = (s) => `${s ?? ''}`.replace(/\s+/g, ' ').trim();
+// A message's own id, given by whoever sends it (the web page's outbox), or null.
+export const sendId = (v) => (typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/.test(v) ? v : null);
 const cut = (s, n) => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
 
 // ---------- the store ----------
@@ -1395,10 +1397,10 @@ async function readRemote({ dir, deps, r, limit }) {
 }
 
 // A message to a task on another computer: its channels delivers it, as it would here, and this end keeps who asked.
-async function sendRemote({ dir, deps, r, text, wake, by, asTyped }) {
+async function sendRemote({ dir, deps, r, text, wake, by, asTyped, id = null }) {
   const hit = remote.farFiled(dir, r.machine, r.id);
   const ref = `${r.machine}/${hit?.task.session_id ?? r.id}`;
-  const out = await remote.onTask({ dir, deps, r, op: 'send', args: { text, by, asTyped }, what: 'send to a session', timeout: remote.REMOTE.sendMs });
+  const out = await remote.onTask({ dir, deps, r, op: 'send', args: { text, by, asTyped, ...(id ? { id } : {}) }, what: 'send to a session', timeout: remote.REMOTE.sendMs });
   const as = `${out?.delivered_as ?? ''}`;
   if (!as) throw new BackendError(`${r.machine} didn't say how ${ref} took the message.`);
   const reg = wake && hit ? registration(wake, 'you sent it a message with --wake-on') : null;
@@ -1716,12 +1718,13 @@ export const promptFor = (dir, sessionId) => hosted.hostedPrompt(dir, sessionId)
 // `channels deliver` as soon as it can (see deliverWaiting). Only a task that can never get the channel on this Mac
 // is refused. A session in no channel is woken with the message (the harness's send: stopped, then resumed with it; a
 // copy Claude Code starts instead is reported). A task the session host runs is simply sent to.
-export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asTyped = false, later = false }) {
+// `id`: the sender's own id for the message (`--id`), so a task the session host runs takes the same message once.
+export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asTyped = false, later = false, id = null }) {
   if (!text.trim()) fail('A message needs some text.');
   if (!asTyped) text = plainWords(text);
   const target = parseSessionRef(ref, await othersFor(deps, dir, ref));
   if (later && (target.remote || target.machine === CLOUD_MACHINE)) fail('--later is for a task the session host runs here.');
-  if (target.remote) return sendRemote({ dir, deps, r: target, text, wake, by, asTyped });
+  if (target.remote) return sendRemote({ dir, deps, r: target, text, wake, by, asTyped, id });
   if (target.machine === CLOUD_MACHINE) return sendCloud({ dir, deps, id: target.id, text, wake, by });
   const other = otherHarness(dir, ref);
   if (other) return sendOther({ dir, deps, other, text, wake, by });
@@ -1757,7 +1760,7 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', asT
   if (filed && hosted.isHostedTask(filed.task)) {
     // The host holds the message until the session takes it: nothing to queue or move here.
     const channelRow = channelOf(readStore(dir), filed.channel);
-    try { await hosted.sendTask({ dir, deps, channel: channelRow, task: filed.task, text: asTyped ? text.trim() : relayLine(via, text), later }); } catch (err) { fail(`${ref0} didn't get the message: ${err.message}. Nothing was sent.`); }
+    try { await hosted.sendTask({ dir, deps, channel: channelRow, task: filed.task, text: asTyped ? text.trim() : relayLine(via, text), later, uuid: id }); } catch (err) { fail(`${ref0} didn't get the message: ${err.message}. Nothing was sent.`); }
     sent = { delivered_as: 'channel_event', job: null };
   } else if (filed) {
     const cant = cantReach({ deps, filed, job });
@@ -2811,7 +2814,7 @@ function listenLine(e, judged = () => null) {
 }
 
 const REPEATED = new Set(['--env', '--claude-arg']);
-const VALUED = new Set(['--machine', '--from', '--label', '--port', '--listen', '--command', '--store', '--prompts', '--origin', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run', '--effort']);
+const VALUED = new Set(['--machine', '--from', '--label', '--port', '--listen', '--command', '--store', '--prompts', '--origin', '--settings', '--repo', '--name', '--model', '--by', '--set', '--folder', '--description', '--icon', '--limit', '--permission-mode', '--wake-on', '--why', '--schedule', '--catchup', '--prompt', '--rename', '--harness', '--tasks', '--chat', '--grace', '--fail-after', '--note', '--run', '--effort', '--id']);
 export function parseArgs(args) {
   const opts = {};
   const pos = [];
@@ -3236,7 +3239,7 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       const text = pos.length === 2 && pos[1] === '-' ? readStdin() : pos.slice(1).join(' ');
       const wake = opts.wakeOn == null ? null : wakeOn(opts.wakeOn);
       if (opts.by != null && opts.by !== 'chat' && opts.by !== 'user') fail('--by is chat (the default: the chat sent it, and hears how the turn ends) or user (the user sent it from the panel).');
-      const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped), later: Boolean(opts.later) });
+      const r = await send({ dir, deps, ref: pos[0], text, wake: wake === 'none' ? null : wake, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped), later: Boolean(opts.later), id: opts.id == null ? null : sendId(opts.id) ?? fail('--id is a message id: letters, digits and dashes.') });
       if (opts.json) console.log(JSON.stringify(r));
       else console.log(r.delivered_as === 'copy_started' ? r.note : `${r.delivered_as === 'queued' ? 'Queued for' : 'Sent to'} ${r.machine}/${r.id}. ${r.note}`);
       return 0;

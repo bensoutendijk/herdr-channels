@@ -45,8 +45,11 @@ import { mentionList } from './web-mention.mjs';
 import { QUEUE_ACTIONS, QUEUE_PROTOCOL, queueAction, queuedView } from './web-queue.mjs';
 import { middle, startShell } from './shell.mjs';
 import { createShellRuns } from './web-shell.mjs';
+import { SENT_PATHS, createSentLedger, sentId } from './web-sent.mjs';
 import { createPush } from './web-push.mjs';
 import { FAR } from './far.mjs';
+// A session host that keeps the ids of the messages it took, so one sent again is once (bin/host/host.mjs).
+const SEEN_PROTOCOL = 4;
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
@@ -896,7 +899,7 @@ const plain = (s) => `${s}`.replace(/^-+/, '');
 // What the page may ask for, as the `channels` words it becomes. Each takes the request's JSON and answers
 // { args, input? }, or throws with words for the person.
 export const ACTIONS = {
-  'task-send': ({ ref, text, later }) => ({ args: ['send', need(ref, REF, 'a task'), '--by', 'user', ...(later === true ? ['--later'] : []), '-'], input: words(text) }),
+  'task-send': ({ ref, text, later, id }) => ({ args: ['send', need(ref, REF, 'a task'), '--by', 'user', ...(later === true ? ['--later'] : []), ...(sentId(id) ? ['--id', id] : []), '-'], input: words(text) }),
   'task-approve': ({ ref, decision, note }) => ({ args: ['approve', need(ref, REF, 'a task'), decision === 'allow' ? 'allow' : 'deny', ...(note ? ['--note', `${note}`.slice(0, 2000)] : [])] }),
   'task-dismiss': ({ ref }) => ({ args: ['dismiss', need(ref, REF, 'a task'), '--by', 'user'] }),
   'task-seen': ({ ref }) => ({ args: ['seen', need(ref, REF, 'a task')] }),
@@ -1255,8 +1258,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   const commandOf = (text) => { const t = `${text ?? ''}`.trimStart(); return /^!\s*\S/.test(t) ? t.replace(/^!\s*/, '').trimEnd() : null; };
   const runsIn = (cwd) => (command, on) => startCommand(command, cwd, on);
   // Hands a task what its command printed, through the store.
-  const giveTask = (ref, flags = []) => async (text) => {
-    const r = await run(['send', ref, '--by', 'user', ...flags, '-'], { input: text });
+  const giveTask = (ref, flags = [], id = null) => async (text) => {
+    const r = await run(['send', ref, '--by', 'user', ...flags, ...(id ? ['--id', id] : []), '-'], { input: text });
     lookList({ all: true });
     if (r.code !== 0) throw new Error(oneLine(r.err || r.out || 'The task didn\'t take it.', 300));
   };
@@ -1315,6 +1318,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
 
   const uploads = dir ? join(dir, 'uploads') : null;
   const marks = createMarks(dir);
+  // The messages pages sent with an id of their own, and what came of each (bin/web-sent.mjs).
+  const sent = createSentLedger({ file: dir ? join(dir, 'web-sent.json') : null, log });
   const search = createSearch({ parse: (text) => parseThread(text) });
   // "Continue when the limit resets" (bin/limit-wait.mjs): kept here, so no page has to stay open.
   const waits = createLimitWaits({ file: dir ? join(dir, 'limit-waits.json') : null, send: (w) => goOn(w), changed: () => lookList({ all: true }), log: (m) => log(m) });
@@ -1481,6 +1486,20 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(small ? { 'content-encoding': 'gzip', vary: 'accept-encoding' } : {}), ...more });
     res.end(data);
   };
+  // What a request would be answered, as { code, body }, without answering it yet.
+  async function answered(handle) {
+    const out = { code: 500, parts: [] };
+    const res = { headersSent: false, writeHead(code) { out.code = code; this.headersSent = true; }, write(part) { out.parts.push(Buffer.from(part)); }, end(part) { if (part) out.parts.push(Buffer.from(part)); } };
+    await handle(res);
+    const text = Buffer.concat(out.parts).toString('utf8');
+    let body;
+    try { body = JSON.parse(text || '{}'); } catch { body = { error: text }; }
+    return { code: out.code, body };
+  }
+  // Whether a message sent again after the server stopped mid-send can't arrive twice: it went to a session host that
+  // keeps the ids it was given, or it answers a request that can only be answered once.
+  const sendsOnce = (path, data) => path === 'chat-answer'
+    || (hostProtocol >= SEEN_PROTOCOL && !commandOf(data.text) && (path === 'chat-send' || (path === 'task-send' && hostedTaskRef(data.ref))));
   const event = (res, name, data) => res.write(`event: ${name}\n${name === 'state' ? `id: ${listHash}\n` : ''}data: ${JSON.stringify(data)}\n\n`);
 
   // The store's list, and with it what each chat itself waits on (its prompt hook's record, bin/prompts.mjs): a
@@ -1698,7 +1717,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (data.later === true && !(hostProtocol >= QUEUE_PROTOCOL)) return done({ error: OLD_HOST }, 422);
     const note = moved ? { note: 'This chat runs without a terminal now.' } : {};
     const give = async (what) => {
-      await host.send(session, { uuid: randomUUID(), text: what, from: 'person', ...(data.later === true && !command ? { later: true } : {}) });
+      await host.send(session, { uuid: (command ? null : sentId(data.id)) ?? randomUUID(), text: what, from: 'person', ...(data.later === true && !command ? { later: true } : {}) });
       hostChanged(session);
       lookList();
     };
@@ -1817,6 +1836,15 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
 
   async function api(req, res, url) {
     const path = url.pathname.slice('/api/'.length);
+    // A message with the page's own id for it is sent once, however often it is asked for (bin/web-sent.mjs).
+    if (req.method === 'POST' && SENT_PATHS.has(path) && !req.ledgered) {
+      const data = await body(req);
+      const id = sentId(data.id);
+      const again = () => Object.assign(Readable.from([Buffer.from(JSON.stringify(data))]), { method: 'POST', headers: req.headers, ledgered: true });
+      if (!id) return api(again(), res, url);
+      const out = await sent.once(id, { path, safe: sendsOnce(path, data) }, () => answered((r) => api(again(), r, url)));
+      return send(res, out.code, out.body);
+    }
     if (req.method === 'GET' && path === 'state') return send(res, 200, await fresh());
     if (req.method === 'GET' && path === 'version') return send(res, 200, hello());
     if (path === 'push' || path.startsWith('push-')) return pushApi(req, res, path);
@@ -2311,7 +2339,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         }
         const typed = `${data.text ?? ''}`.trim();
         const command = commandOf(typed);
-        const give = giveTask(s.ref, ['--as-typed', ...(data.later === true && !command ? ['--later'] : [])]);
+        const give = giveTask(s.ref, ['--as-typed', ...(data.later === true && !command ? ['--later'] : [])], command ? null : sentId(data.id));
         // A shell command is run here, seen as it goes, and the task handed what it printed when it ends.
         if (command) {
           if (!s.cwd) return send(res, 422, { error: 'The task’s folder isn’t there, so the command wasn’t run.' });

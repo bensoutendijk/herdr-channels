@@ -241,7 +241,7 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
       return { task: t };
     },
     read: async (a) => { seen(a); return C.read({ dir, deps, ref: ref(a), limit: a.limit }); },
-    send: async (a) => { seen(a); const out = await C.send({ dir, deps, ref: ref(a), text: `${a.text ?? ''}`, by: a.by === 'user' ? 'user' : 'chat', asTyped: Boolean(a.asTyped) }); await settle(); return { ...out, rec: mirrored(dir, out.id) }; },
+    send: async (a) => { seen(a); const out = await C.send({ dir, deps, ref: ref(a), text: `${a.text ?? ''}`, by: a.by === 'user' ? 'user' : 'chat', asTyped: Boolean(a.asTyped), id: C.sendId(a.id) }); await settle(); return { ...out, rec: mirrored(dir, out.id) }; },
     approve: async (a) => { seen(a); return C.approve({ dir, deps, ref: ref(a), decision: a.decision, said: a.said ?? '' }); },
     rename: async (a) => { seen(a); return C.renameTask({ dir, deps, ref: ref(a), name: C.taskName(a.name) }); },
     dismiss: async (a) => {

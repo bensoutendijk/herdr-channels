@@ -25,6 +25,7 @@ import { createSide } from './side.js';
 import { createPreview, fileCard, outputsHtml, previewHtml, sentFor, sentHtml, sentUrl } from './preview.js';
 import { mentionAt, mentionHtml, mentionPut } from './mention.js';
 import { canQueue, laterOf, queueHint, queueHtml, suggestionOf, unreadCap, unreadOf } from './queue.js';
+import * as OB from './outbox.js';
 import { drawPush, loadPush, pushActs, pushOn, startPush } from './push.js';
 import { highlight } from './highlight.js';
 import { ic, st } from './icons.js';
@@ -49,7 +50,7 @@ const S = {
   artSeen: new Set(), // publishes already seen, so one that arrives while you watch can open by itself
   open: new Set(), // folded steps opened
   details: new Map(), // folded steps id → { sig, steps }: its steps in full (asked for when opened)
-  pending: new Map(), // channel id, or a task's ref → [{ text, at }] sent and not yet in the transcript
+  pending: new Map(), // channel id, or a task's ref → the outbox's messages not yet in the transcript (web/outbox.js)
   shells: new Map(), // id → a `!` command the server is running, or has just run: what it printed, as lines
   partials: new Map(), // session id → the words a chat the host runs is writing now
   doing: new Map(), // session id → what its turn is doing: { phase, tokens, thought }
@@ -100,6 +101,8 @@ const S = {
   panKey: null,
   html: {},
 };
+// The messages on their way, kept in this browser until the conversation has them (web/outbox.js).
+const outbox = OB.createOutbox({ tab: OB.tabId(), send: OB.sendJson, done: (e, how, body) => sentDone(e, how, body), changed: () => { syncPending(); render(); } });
 
 // ---------- the store ----------
 const allChannels = () => S.data?.channels ?? [];
@@ -186,7 +189,7 @@ async function post(path, data, { quiet = false } = {}) {
     if (!r.ok) throw new Error(out.error || 'That didn\'t work.');
     return out;
   } catch (err) {
-    const text = err instanceof TypeError ? `Channels on ${where()} didn’t answer. Nothing was sent.` : err.message;
+    const text = err instanceof TypeError ? `Channels on ${where()} didn’t answer, so this may not have been done. Try again in a moment.` : err.message;
     if (quiet) return { error: text };
     trouble(text);
     return null;
@@ -279,6 +282,7 @@ function connect() {
     if (S.shells.size) setTimeout(render, 500);
     S.doing.clear(); // told again by the server
     S.shells.clear();
+    outbox.wake(); // what waited for the server goes now
     if (S.offline) { S.offline = false; render(); }
   };
   src.onerror = () => {
@@ -373,7 +377,8 @@ const stale = () => Boolean(PAGE && S.ver?.page && S.ver.page !== PAGE);
 function quiet() {
   if (S.overlay || S.layer || S.lightbox || S.menu || S.voice || S.picks.size) return false;
   if (Object.values(S.data?.chat_prompts ?? {}).some((p) => S.asks.has(p.id) || Object.entries(S.typed).some(([k, v]) => v && k.startsWith(`${p.id}:`)))) return false;
-  if ([...S.atts.values()].some((l) => l.length) || S.reply.size || [...S.pending.values()].some((l) => l.length)) return false;
+  // Messages on their way are kept in the outbox, which a load carries over; unless this browser won't keep it.
+  if ([...S.atts.values()].some((l) => l.length) || S.reply.size || (outbox.off && [...S.pending.values()].some((l) => l.length))) return false;
   const el = document.activeElement;
   if (el?.matches?.('input, textarea, [contenteditable]') && !el.matches('#say, #tsay') && el.value) return false;
   return document.hidden || Date.now() - S.typedAt > 3000;
@@ -409,20 +414,47 @@ async function look() {
     fetch(`/api/task?ref=${encodeURIComponent(ref)}`).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d?.summary) { S.reads.set(ref, { key, summary: d.summary }); render(); } }).catch(() => {});
   }
 }
+// What the page shows as just sent comes from the outbox: a message the server took stays until its conversation has it.
+function syncPending() {
+  S.pending = new Map([...OB.shown(outbox.list())].map(([k, l]) => [k, l.map((e) => ({ ...e, at: e.acceptedAt ?? e.at }))]));
+}
 function settlePending() {
-  for (const c of allChannels()) {
-    const list = S.pending.get(c.id);
-    const th = c.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
-    if (!list?.length || !th) continue;
-    S.pending.set(c.id, list.filter((p) => waits(p, th, 120_000)));
+  syncPending();
+  const gone = [];
+  const look = (key, sid, max) => {
+    const th = sid ? S.threads.get(sid) : null;
+    if (th) for (const p of S.pending.get(key) ?? []) if (p.state === 'accepted' && !waits(p, th, max)) gone.push(p.id);
+  };
+  for (const c of allChannels()) look(c.id, c.chat?.session_id, 120_000);
+  for (const t of everyTask()) look(refOf(t), t.session_id, 60_000);
+  for (const id of gone) outbox.drop(id);
+  if (gone.length) syncPending();
+}
+// The server's answer to a message from the outbox. A refusal puts the words (and files) back, with the reason.
+function sentDone(e, how, body) {
+  if (how === 'accepted') {
+    if (body.note && e.kind === 'chat') S.note = { channel: e.key, text: body.note };
+    if (body.shell) outbox.drop(e.id); // a command the server runs shows in a card of its own from here on
   }
-  for (const t of everyTask()) {
-    const ref = refOf(t);
-    const list = S.pending.get(ref);
-    const th = t.session_id ? S.threads.get(t.session_id) : null;
-    if (!list?.length || !th) continue;
-    S.pending.set(ref, list.filter((p) => waits(p, th, 60_000)));
+  if (how === 'refused') putBack(e, body.error ?? 'That didn’t work.');
+  syncPending();
+  render();
+}
+// A message back in its box: in the box when it is shown, else in front of the conversation's draft. Nothing typed
+// since is lost.
+function putBack(e, why) {
+  const task = e.kind === 'task';
+  const box = task ? 'tsay' : 'say';
+  const here = task ? S.route.task === e.key : current()?.id === e.key;
+  const ta = $(`#${box}`);
+  const join = (had) => [e.text, `${had ?? ''}`.trim()].filter(Boolean).join('\n\n');
+  if (here && ta) { ta.value = join(ta.value); grow(ta); saveDraft(box); } else {
+    const k = task ? `draft:t:${e.key}` : `draft:${e.key}`;
+    try { const v = join(localStorage.getItem(k)); if (v) localStorage.setItem(k, v); } catch { /* storage is off: the line below says what it was */ }
   }
+  const key = `${task ? 't' : 'c'}:${e.key}`;
+  if (e.files?.length) S.atts.set(key, [...e.files.map((f) => ({ ...f, key: f.id, url: f.kind === 'image' ? fileUrl(f) : null, sub: 'Not sent yet' })), ...(S.atts.get(key) ?? [])]);
+  if (why) trouble(why, { pan: task });
 }
 // Whether a message sent from here still waits to show in its conversation. It stops waiting when the conversation
 // has it, when a turn that began after it has ended (it was taken some other way: a command, an answer in place),
@@ -923,13 +955,13 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   const box = chat ? 'say' : 'tsay';
   const unread = unreadOf(info, pending, items);
   const cap = (q) => (q && th?.working ? unreadCap({ sid: th.session, box, q }) : `<span class="cap">${th?.working ? 'Waiting its turn' : 'Sending'}</span>`);
-  for (const p of pending) out.push(mineHtml(p, { attrs: 'style="opacity:.6"', bar: false, cap: cap(unread.of.get(p)) }));
+  for (const p of pending) out.push(mineHtml(p, { attrs: 'style="opacity:.6"', bar: false, cap: OB.capHtml(p, { box, where: where() }) ?? cap(unread.of.get(p)) }));
   for (const q of unread.more) out.push(mineHtml({ text: q.text, files: q.files }, { attrs: 'style="opacity:.6"', bar: false, cap: cap(q) }));
   const last = items[items.length - 1];
   // A task that waits on you isn't working, though its turn hasn't ended: its question is what shows.
   const asks = chat ? chatPrompt(chat) : null;
   const waits = Boolean(asks || (task && th?.working && !task.dismissed && (taskAsk(task) || needs(task))));
-  const working = !asks && ((Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || pending.length > 0);
+  const working = !asks && ((Boolean(th?.working) && !(task && (needs(task) || task.dismissed))) || pending.some(OB.going));
   if (waits) out.push(`<div class="live waits">${st.n}<span>Needs your input</span></div>`);
   if (working) {
     const sid = chat ? chat.chat?.session_id : task?.session_id;
@@ -1314,7 +1346,7 @@ function render() {
   const c = current();
   shellCards($('#shells'), c ? `chat:${c.name}` : null, c?.chat?.session_id);
   const th = c?.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
-  const working = Boolean(th?.working) || (S.pending.get(c?.id)?.length ?? 0) > 0;
+  const working = Boolean(th?.working) || (S.pending.get(c?.id) ?? []).some(OB.going);
   put('above', `${S.trouble && !S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${c ? `${hostedHtml(c)}${warnHtml('say')}${workHtml(c.chat?.session_id, th)}${chatDockHtml(c)}${queueHtml({ sid: c.chat?.session_id, box: 'say', info: S.data?.hosted?.[c.chat?.session_id] })}` : ''}`);
   const box = $('#cmp');
   box.hidden = !c || Boolean(c.archived_at);
@@ -1520,19 +1552,22 @@ async function say(text, files = [], { later = false } = {}) {
   // A tool server's request is answered by its own buttons: words typed meanwhile are a message like any other.
   // One held for the turn's end (⌘↵) is no answer to what is being asked.
   if (!later && answersAsk(held, words)) { if (!(await post('chat-answer', saidAnswer(held, words)))) back(); return; }
-  const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
-  // One left for the turn's end is shown in the queue above the box, not in the conversation.
-  if (!later) S.pending.set(c.id, [...(S.pending.get(c.id) ?? []), mine]);
+  // Kept in the outbox, then sent: shown at once as sent, and settled when the chat has it. One left for the turn's end
+  // is shown in the queue above the box once the session holds it.
+  S.note = null;
+  outbox.add({ id: OB.newId(), kind: 'chat', key: c.id, path: 'chat-send', data: { channel: c.name, text: words, files: files.map((f) => f.id), ...(later ? { later } : {}) }, text: words, files: files.map(({ id, name, kind }) => ({ id, name, kind })), later, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) });
+  keptWarn();
+  syncPending();
   if (S.route.m && current()?.id === c.id) go({ pane: S.route.pane, task: S.route.task, art: S.route.art }, { replace: true }); // back to following the chat
   render();
   const f = $('#feed');
   f.scrollTop = f.scrollHeight;
-  S.note = null;
-  const r = await post('chat-send', { channel: c.name, text: words, files: files.map((f) => f.id), ...(later ? { later } : {}) });
-  if (r?.note) { S.note = { channel: c.id, text: r.note }; render(); }
-  // A command the server runs shows in a card of its own from here on.
-  if (r?.shell) { S.pending.set(c.id, (S.pending.get(c.id) ?? []).filter((p) => p !== mine)); render(); }
-  if (!r) { S.pending.set(c.id, (S.pending.get(c.id) ?? []).filter((p) => p !== mine)); back(); render(); }
+}
+// Said once, when this browser won't keep the outbox: a message on its way then lives only in this page.
+function keptWarn() {
+  if (!outbox.off || keptWarn.said) return;
+  keptWarn.said = true;
+  trouble('This browser isn’t keeping messages on their way, so one that hasn’t gone yet is lost if this page closes.');
 }
 async function tell(ref, text, files = [], { later = false } = {}) {
   const words = text.trim();
@@ -1545,20 +1580,12 @@ async function tell(ref, text, files = [], { later = false } = {}) {
     return;
   }
   // It shows at once, as sent, and settles when the task's conversation has it.
-  const mine = { text: words, at: Date.now(), files, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) };
-  if (!later) S.pending.set(ref, [...(S.pending.get(ref) ?? []), mine]);
+  outbox.add({ id: OB.newId(), kind: 'task', key: ref, path: 'task-send', data: { ref, text: words, files: files.map((f) => f.id), ...(later ? { later } : {}) }, text: words, files: files.map(({ id, name, kind }) => ({ id, name, kind })), later, ...(!files.length && cmdOf(words) ? { cmd: cmdOf(words) } : {}) });
+  keptWarn();
+  syncPending();
   render();
   const f = $('#tfeed');
   if (f) f.scrollTop = f.scrollHeight;
-  const r = await post('task-send', { ref, text: words, files: files.map((f) => f.id), ...(later ? { later } : {}) });
-  if (r?.shell) { S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p !== mine)); render(); }
-  if (!r) {
-    if (files.length) S.atts.set(`t:${ref}`, [...files.map((f) => ({ ...f, key: f.id, sub: 'Not sent yet' })), ...(S.atts.get(`t:${ref}`) ?? [])]);
-    S.pending.set(ref, (S.pending.get(ref) ?? []).filter((p) => p !== mine));
-    const ta = $('#tsay');
-    if (S.route.task === ref && !ta.value) { ta.value = words; grow(ta); }
-    render();
-  }
 }
 
 // ---------- what goes with a message: files, a reply, words spoken ----------
@@ -1698,9 +1725,8 @@ async function takeBack(el, keep) {
   const r = await post('queue-take', { session: sid, uuid });
   if (!r) { el.disabled = false; return; }
   const key = box === 'say' ? current()?.id : S.route.task;
-  const pending = S.pending.get(key) ?? [];
-  const at = pending.findIndex((p) => p.text.trim() === `${q?.text ?? r.text}`.trim());
-  if (at >= 0) S.pending.set(key, pending.filter((_, i) => i !== at));
+  const was = (S.pending.get(key) ?? []).find((p) => p.state === 'accepted' && p.text.trim() === `${q?.text ?? r.text}`.trim());
+  if (was) { outbox.drop(was.id); syncPending(); }
   if (keep) {
     if (r.files?.length) S.atts.set(keyOf(box), [...(S.atts.get(keyOf(box)) ?? []), ...r.files.map((f) => ({ ...f, key: f.id, url: f.kind === 'image' ? fileUrl(f) : null, sub: 'Not sent yet' }))]);
     const ta = $(`#${box}`);
@@ -1971,8 +1997,25 @@ async function startNewTask({ stay = false } = {}) {
   S.slash = null;
   drawSlash('nsay');
   render();
-  const r = await post('task-start', NT.startData(S.nt, { channel: nt.channel, brief, files }), { quiet: true });
-  if (r.error) { say(r.error); return; }
+  // With an id kept with the brief, so a start tried again (no answer, a reload) can't start it twice. With no answer,
+  // it is tried again by itself while the dialog is open; the brief stays in the box till then.
+  const id = OB.startId(localStorage, 'new', brief);
+  let r = null;
+  for (let n = 1; !r; n++) {
+    const a = await OB.sendJson('task-start', { ...NT.startData(S.nt, { channel: nt.channel, brief, files }), id });
+    const how = OB.outcome(a);
+    if (how === 'accepted') r = a.body;
+    else if (how !== 'retry') { if (how === 'maybe') OB.startDone(localStorage, 'new'); say(a.body?.error ?? 'That didn’t work.'); return; }
+    else {
+      if (!S.nt?.busy) return;
+      S.nt = { ...S.nt, error: `Not started yet: Channels on ${where()} didn’t answer. Trying again…` };
+      render();
+      await new Promise((done) => setTimeout(done, OB.backoff(n)));
+      if (!S.nt?.busy) return;
+    }
+  }
+  OB.startDone(localStorage, 'new');
+  if (S.nt) S.nt = { ...S.nt, error: null };
   NT.keepPicks(localStorage, nt.channel, nt);
   S.atts.delete('new');
   delete S.notes.nsay;
@@ -3265,6 +3308,8 @@ const ACTS = {
   stop: () => { const c = current(); if (c) post('chat-stop', { channel: c.name }); },
   'q-now': (el) => { el.disabled = true; post('queue-now', { session: el.dataset.sid, uuid: el.dataset.uuid }).then((ok) => { if (!ok) el.disabled = false; }); },
   'q-edit': (el) => takeBack(el, true),
+  'ob-back': (el) => { const e = outbox.take(el.dataset.oid); if (e) { putBack(e, null); syncPending(); render(); } },
+  'ob-again': (el) => { outbox.again(el.dataset.oid); syncPending(); render(); },
   'q-remove': (el) => takeBack(el, false),
   'run-bg': (el) => { el.disabled = true; post('run-background', { session: el.dataset.sid, use: el.dataset.use }).then((ok) => { el.disabled = false; if (ok) setTimeout(() => pollWork({ now: true }), 500); }); },
   'mention-pick': (el) => pickMention(el.dataset.box, Number(el.dataset.i)),
@@ -3344,9 +3389,12 @@ function start() {
       const v = inp.value.trim();
       if (!c || !v || inp.disabled) return;
       inp.disabled = true; // one task for one Enter, and the words stay until it has started
-      const r = await post('task-start', { channel: c.name, brief: v });
+      // The same words started again after no answer are the same start: the server makes it once.
+      const a = await OB.sendJson('task-start', { channel: c.name, brief: v, id: OB.startId(localStorage, `add:${c.id}`, v) });
       inp.disabled = false;
-      if (r) inp.value = '';
+      const how = OB.outcome(a);
+      if (how === 'accepted' || how === 'maybe') OB.startDone(localStorage, `add:${c.id}`);
+      if (how === 'accepted') inp.value = ''; else trouble(how === 'retry' ? `Not started yet: Channels on ${where()} didn’t answer. Press Enter to try again: it won’t start twice.` : a.body?.error ?? 'That didn’t work.');
       inp.focus();
     }
     if (form === 'rename-task') { const ref = S.overlay?.ref; const name = e.target.elements.name.value.trim(); S.overlay = null; render(); if (ref && name) await post('task-rename', { ref, name }); }
@@ -3674,7 +3722,9 @@ function start() {
   // A network that went and came back (or a computer that slept) can leave the stream dead without saying so: it is
   // opened again at once. Only a page served from another computer needs the network at all.
   const again = () => { S.source?.close(); S.source = null; S.sourceKey = ''; connect(); };
-  addEventListener('online', () => { S.noNet = false; again(); render(); });
+  addEventListener('online', () => { S.noNet = false; again(); outbox.wake(); render(); });
+  // Another tab of this browser sent, or settled, a message.
+  addEventListener('storage', (e) => { if (e.key === OB.OUTBOX.key) { outbox.seen(); outbox.pump(); } });
   addEventListener('offline', () => { if (!HERE) { S.noNet = true; S.offline = true; render(); } });
   let hiddenAt = null;
   document.addEventListener('visibilitychange', () => {
@@ -3708,6 +3758,11 @@ function start() {
   }
   const tsid = S.route.task ? taskByRef(S.route.task)?.session_id : null;
   try { const at = tsid ? JSON.parse(sessionStorage.getItem(`at:${tsid}`) ?? 'null') : null; if (at?.id) S.tanchor = { sid: tsid, id: at.id, off: Number(at.off) || 0 }; } catch { /* it opens at its end */ }
+  // What was on its way when this page last closed carries on; what waited over a day is put back, never sent by itself.
+  const old = outbox.start();
+  for (const e of old) putBack(e, null);
+  if (old.length) trouble(`${old.length === 1 ? 'A message' : `${old.length} messages`} written over a day ago never went, so ${old.length === 1 ? 'it is' : 'they are'} back in the message box, not sent.`);
+  syncPending();
   connect();
   routed();
   loadUsage();

@@ -376,6 +376,29 @@ test('the web app sends to, stops and answers a hosted chat through the host', a
   assert.deepEqual(host.calls.at(-1), ['answer', SID, 'toolu_1', { behavior: 'allow', updatedInput: { command: 'touch x' } }]);
 });
 
+test('a message the page sends twice with its id (the answer to the first was lost) reaches the chat once', async (t) => {
+  const host = fakeHost({ sessions: [session()] });
+  const { post, ran } = await web(t, { host });
+  const id = '6a42d6f2-2d9a-4e47-8bcb-ca548737955c';
+  const [a, b] = await Promise.all([post('chat-send', { channel: 'storefront', text: 'Hello', id }), post('chat-send', { channel: 'storefront', text: 'Hello', id })]);
+  assert.deepEqual([a.status, b.status], [200, 200]);
+  const third = await post('chat-send', { channel: 'storefront', text: 'Hello', id });
+  assert.deepEqual([third.status, third.again], [200, true]);
+  const sends = host.calls.filter((c) => c[0] === 'send');
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0][2].uuid, id, 'the host gets the page’s id, and keeps it too');
+  // A refusal isn't kept: the same id may go again.
+  const refused = await post('chat-send', { channel: 'storefront', text: '/exit', id: 'aaaaaaaa-2d9a-4e47-8bcb-ca548737955c' });
+  assert.equal(refused.status, 422);
+  // A task's message passes the id on to `channels send`, which gives it to the host as the message's uuid.
+  const tid = 'bbbbbbbb-2d9a-4e47-8bcb-ca548737955c';
+  await post('task-send', { ref: 'studio/0f4a3c1e-0000-4000-8000-000000000000', text: 'Go on', id: tid });
+  await post('task-send', { ref: 'studio/0f4a3c1e-0000-4000-8000-000000000000', text: 'Go on', id: tid });
+  const given = ran.filter((a) => a[0] === 'send');
+  assert.equal(given.length, 1);
+  assert.deepEqual(given[0].slice(-3), ['--id', tid, '-']);
+});
+
 test('a message to a chat not on the host yet moves it first, or says why it can’t', async (t) => {
   const host = fakeHost({ sessions: [session()] });
   const there = await web(t, { host, move: { hosted: true, session_id: SID, moved: true } });
