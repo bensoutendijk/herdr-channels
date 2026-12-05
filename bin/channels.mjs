@@ -1747,7 +1747,7 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', ans
   if (asTyped && !hosted.isHostedTask(filed?.task)) fail('--as-typed is for a task the session host runs.');
   if (later && !hosted.isHostedTask(filed?.task)) fail('--later is for a task the session host runs.');
   const ref0 = `${LOCAL}/${s.session_id}`;
-  // Between sessions on one computer, Claude Code's own messaging is the way (docs/native-messaging.md): a chat
+  // Between sessions on one computer, Claude Code's own messaging is the way (docs/native-messaging-spike.md): a chat
   // that can use it is pointed there for a task that is up and listening. What goes through here is what that can't
   // carry: a task whose process has ended, one on another computer, and the user's own answer.
   if (kind === 'chat' && native && !direct && !asTyped && !later && filed) {
