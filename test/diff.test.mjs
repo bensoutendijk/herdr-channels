@@ -32,7 +32,7 @@ test('a diff is drawn with line numbers where they are known, and escaped', () =
   assert.match(html, /<span class="dl del"><i class="no">8<\/i>.*&lt;old&gt;/);
   assert.match(html, /<span class="dl add"><i class="no">8<\/i>.*new/);
   assert.doesNotMatch(diffHtml(hunksOf('a', 'b')), /class="no"/);
-  assert.match(diffHtml([{ oldStart: 0, newStart: 1, lines: ['+1', '+2', '+3'] }], { max: 2 }), /1 more line</);
+  assert.match(diffHtml([{ oldStart: 0, newStart: 1, lines: ['+1', '+2', '+3'] }], { max: 2 }), /1 more line not shown</);
   assert.equal(diffHtml([]), '');
   assert.match(countHtml({ add: 3, del: 1 }), /\+3.*−1/);
 });

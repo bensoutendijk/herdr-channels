@@ -1,20 +1,13 @@
 /* How a conversation's content is drawn: replies and what the person said, their prose, cards (tables, code,
-   pictures), steps, diffs, and the small lines between messages. Colours only through the theme's variables. */
-
-.app{
-  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
-  --tint:color-mix(in srgb,var(--tx) 8%,transparent);
-  --dif-add:color-mix(in srgb,var(--ok) 14%,transparent);
-  --dif-del:color-mix(in srgb,var(--warn) 14%,transparent);
-  --dif-del-ink:var(--warn);
-}
+   pictures), steps, diffs, and the small lines between messages. The one place each of these is styled; sizes,
+   radii, motion and colours only through the tokens in app.css. */
 
 /* ---------- the column's rhythm ---------- */
 .col{gap:12px}
-.day{align-self:center;font-size:12px;color:var(--mut);padding:0;margin:4px 0}
-.notice,.outl,.older,.trouble{align-self:center;font-size:13px;line-height:1.45;padding:0}
+.day{align-self:center;font-size:var(--fs-12);color:var(--mut);padding:0;margin:4px 0}
+.notice,.outl,.older,.trouble{align-self:center;font-size:var(--fs-13);line-height:1.45;padding:0}
 .notice,.outl,.older{color:var(--mut)}
-.chapter{font-size:13px;font-weight:500;margin-top:4px}
+.chapter{font-size:var(--fs-13);font-weight:500;margin-top:4px}
 .chapter,.slabel,.fold,.live{align-self:flex-start}
 
 /* ---------- a message: a reply's pieces, or the person's one bubble ---------- */
@@ -24,15 +17,14 @@
 .msg.reply>*{max-width:100%}
 
 /* reading text */
-.bub{font-size:15px;line-height:1.5;border-radius:18px;padding:10px 16px;gap:0}
+.bub{font-size:var(--fs-15);line-height:1.5;border-radius:var(--r-16);padding:10px 16px;gap:0;min-width:0}
 .prose{display:flex;flex-direction:column;gap:10px;min-width:0;overflow-wrap:anywhere}
-.prose>*{margin:0}
-.prose p{margin:0}
+.prose>*,.prose p{margin:0}
 .prose h3,.prose h4,.prose h5{margin:6px 0 -4px;line-height:1.35;font-weight:600}
 .prose>h3:first-child,.prose>h4:first-child,.prose>h5:first-child{margin-top:0}
-.prose h3{font-size:16px}
-.prose h4{font-size:15px}
-.prose h5{font-size:13px;color:var(--mut)}
+.prose h3{font-size:var(--fs-16)}
+.prose h4{font-size:var(--fs-15)}
+.prose h5{font-size:var(--fs-13);color:var(--mut)}
 .me .prose h5{color:inherit;opacity:.8}
 
 /* lists: markers in line, 4px between items, nested lists indented the same */
@@ -44,137 +36,137 @@
 .prose ol>li::marker{font-variant-numeric:tabular-nums}
 .prose li>p{margin:0}
 .prose li>.code{margin:6px 0 2px}
-.prose li.check{list-style:none}
-.prose .cbx{left:-20px;top:.25em;width:14px;height:14px;border-radius:4px;font-size:10px;line-height:11px}
+/* a checklist's box, and a to-do's: the tick is drawn, not a glyph */
+.prose li.check{list-style:none;position:relative}
+.cbx{position:absolute;left:-20px;top:.25em;width:14px;height:14px;border:1.5px solid var(--ico);border-radius:var(--r-4)}
+li.check.done>.cbx{background:var(--acc);border-color:var(--acc);color:var(--on-acc)}
+.me li.check>.cbx{border-color:var(--on-acc)}
+li.check.done>.cbx::after,.todo.done .bx::after{content:"";position:absolute;left:50%;top:45%;width:3px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translate(-50%,-50%) rotate(45deg)}
+.todo .bx{position:relative}
 
 /* quotes, rules, footnotes */
 .prose blockquote{margin:0;padding:0 0 0 12px;border-left:2px solid var(--line2);color:var(--mut)}
 .me .prose blockquote{color:inherit;opacity:.85;border-left-color:currentColor}
 .prose blockquote>*+*{margin-top:6px}
 .prose hr{border:0;border-top:1px solid var(--line2);margin:2px 0;width:100%}
-.prose .fnote{font-size:13px;color:var(--mut)}
-.prose .fnote sup,.fnref{font-size:11px;color:var(--acc-ink);margin-right:2px}
+.prose .fnote{font-size:var(--fs-13);color:var(--mut)}
+.prose .fnote sup,.fnref{font-size:var(--fs-11);color:var(--acc-ink);margin-right:2px}
 
 /* inline code: a soft tint, no edge */
-.c,.prose .c{font:.9em/1.4 var(--mono);background:var(--tint);border:0;border-radius:4px;padding:1px 4px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
-.me .c,.me .prose .c{background:color-mix(in srgb,currentColor 18%,transparent)}
+.c{font:.9em/1.4 var(--mono);background:var(--tint);border:0;border-radius:var(--r-4);padding:1px 4px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.me .c{background:var(--on-acc-soft)}
 
 /* links in replies; a file's path reads as a link, its code tint under the link's colour */
 .prose a{color:var(--acc-ink);text-underline-offset:3px}
-.prose .tl.path,.tl.path{color:var(--acc-ink);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--acc-ink) 45%,transparent);text-underline-offset:3px;font-weight:400}
-.prose .tl.path:hover,.tl.path:hover{text-decoration-color:currentColor;color:var(--acc-ink)}
+.tl.path{color:var(--acc-ink);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--acc-ink) 45%,transparent);text-underline-offset:3px;font-weight:400;overflow-wrap:anywhere;user-select:text}
+.tl.path:hover{text-decoration-color:currentColor}
 .tl.path .c{color:inherit}
 .me .prose a,.me .tl.path,.me .tl.path:hover{color:inherit;text-decoration-color:currentColor}
 
 /* ---------- cards: a table, a block of code, a picture, standing on their own ---------- */
 .msg.reply>.tw,.msg.reply>.code,.msg.reply>.pic{flex:none}
-.tw{border:1px solid var(--line);border-radius:12px;background:var(--card);overflow-x:auto;max-width:100%;align-self:flex-start;scrollbar-width:thin}
-.prose .tw{align-self:stretch}
-.tbl{border-collapse:collapse;font-size:14px;line-height:1.45;width:auto;min-width:100%}
-.tbl th{font-size:12px;font-weight:500;color:var(--mut);padding:8px 12px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
-.tbl td{padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:normal;min-width:4ch}
+.tw{border:1px solid var(--line);border-radius:var(--r-12);background:var(--card);overflow-x:auto;max-width:100%;align-self:flex-start}
+.prose .tw,.pv-md .tw{align-self:stretch}
+.tbl{border-collapse:collapse;font-size:var(--fs-14);line-height:1.45;width:auto;min-width:100%}
+.tbl th{font-size:var(--fs-12);font-weight:500;color:var(--mut);padding:8px 12px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:bottom}
+.tbl td{padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:normal;min-width:4ch;font-variant-numeric:tabular-nums}
 .tbl td .c{overflow-wrap:normal;white-space:nowrap}
 .tbl tr:last-child td{border-bottom:0}
 .tbl .al-c{text-align:center}.tbl .al-r,.tbl .num{text-align:right}
 
-.code{border:1px solid var(--line);border-radius:12px;background:var(--code);overflow:hidden;max-width:100%;min-width:0;font:13px/1.6 var(--mono)}
-.msg.reply>.code,.prose .code,.plan-bd>.code,.side-a>.code,.ask .code{align-self:stretch}
-.code-hd{height:28px;box-sizing:border-box;padding:0 4px 0 12px;font:500 12px var(--mono);color:var(--mut);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px}
+.code{align-self:stretch;border:1px solid var(--line);border-radius:var(--r-12);background:var(--code);overflow:hidden;max-width:100%;min-width:0;font:var(--fs-13)/1.6 var(--mono)}
+.code-hd{height:var(--h-28);padding:0 4px 0 12px;font:500 var(--fs-12) var(--mono);color:var(--mut);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;user-select:none;-webkit-user-select:none}
 .code-hd>span:first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.code-cp{font:500 12px Inter,system-ui,sans-serif;height:22px;padding:0 8px;border-radius:6px;color:var(--mut);background:transparent;border:0;cursor:pointer;flex:none}
-.code-cp:hover{background:var(--hover);color:var(--tx)}
+.code-cp{font:500 var(--fs-12) var(--sans);height:var(--h-24);padding:0 8px;border-radius:var(--r-6);color:var(--mut);background:transparent;border:0;flex:none}
 .code-cp.done,.ib.done{color:var(--ok)}
-.code pre,.bub .code pre,.prose .code pre{margin:0;padding:10px 12px;border:0;border-radius:0;background:transparent;font:13px/1.6 var(--mono);white-space:pre;overflow:auto;max-height:480px;scrollbar-width:thin}
-.me .code{background:color-mix(in srgb,var(--code) 35%,transparent);border-color:color-mix(in srgb,currentColor 18%,transparent)}
-.me .code-hd{border-color:color-mix(in srgb,currentColor 18%,transparent);color:inherit}
-.me .code-cp{color:inherit;opacity:.8}
+.code pre{margin:0;padding:10px 12px;border:0;border-radius:0;background:transparent;font:var(--fs-13)/1.6 var(--mono);white-space:pre;overflow:auto;max-height:480px}
+.me .code{background:var(--on-acc-deep);border-color:var(--on-acc-soft)}
+.me .code-hd{border-color:var(--on-acc-soft);color:var(--on-acc-mut)}
+.me .code-cp{color:var(--on-acc-mut)}
 
 .pic{display:flex;flex-wrap:wrap;gap:8px;max-width:100%}
 .pic .tl.path{display:block;max-width:100%;text-decoration:none}
-.pic .mdimg,.prose .mdimg{display:block;max-width:100%;max-height:360px;height:auto;border-radius:12px;border:1px solid var(--line)}
+.mdimg{display:block;max-width:100%;max-height:360px;height:auto;border-radius:var(--r-12);border:1px solid var(--line)}
 
 /* ---------- elsewhere the same prose is shown ---------- */
-.plan-bd{display:flex;flex-direction:column;gap:10px;font-size:15px;line-height:1.5;padding:12px 16px}
-.plan-bd>.prose{gap:10px}
+.plan-bd{display:flex;flex-direction:column;gap:10px;font-size:var(--fs-15);line-height:1.5;padding:12px 16px}
 .dock-plan{padding:12px 16px}
 .brief-bd{display:flex;flex-direction:column;gap:8px;min-width:0}
 .brief-bd .prose{gap:8px}
 .side-a{display:flex;flex-direction:column;gap:10px}
-.pv-md{display:flex;flex-direction:column;gap:12px;font-size:15px;line-height:1.5;max-width:760px}
+.pv-md{display:flex;flex-direction:column;gap:12px;font-size:var(--fs-15);line-height:1.5;max-width:760px}
 .fv-scroll>.pv-md{padding:12px 16px}
-.pv-md .tw,.pv-md .code{align-self:stretch}
 
 /* ---------- folds and steps ---------- */
-.fold{font-size:13px;gap:6px;padding:2px 6px 2px 4px;border-radius:6px;min-height:24px;max-width:100%;text-align:left;line-height:1.45}
-.chev{display:inline-flex;flex:none;color:var(--ico);transition:transform 80ms cubic-bezier(.4,0,.2,1)}
+.fold{font-size:var(--fs-13);gap:6px;padding:2px 6px 2px 4px;border-radius:var(--r-6);min-height:var(--h-24);max-width:100%;text-align:left;line-height:1.45}
+.chev{display:inline-flex;flex:none;color:var(--ico);transition:transform var(--t-fast) var(--ease)}
 [aria-expanded="true"]>.chev,.dfile[open]>summary>.chev{transform:rotate(90deg)}
-@media (prefers-reduced-motion:reduce){.chev{transition:none}}
 .live.think{gap:6px}
 
-.steps{gap:2px;font-size:13px;color:var(--mut);padding:0 0 0 4px;margin:0;border-left:0;align-self:stretch;min-width:0}
+.steps{gap:2px;font-size:var(--fs-13);color:var(--mut);padding:0 0 0 4px;margin:0;border-left:0;align-self:stretch;min-width:0}
 .stepd{display:flex;flex-direction:column;gap:6px;min-width:0;padding:2px 0}
-.steps .s{display:flex;align-items:flex-start;gap:6px;min-height:20px;height:auto;line-height:20px;flex-wrap:nowrap}
+.steps .s{display:flex;align-items:flex-start;gap:6px;min-height:20px;line-height:20px;flex-wrap:nowrap}
 .steps .step-ic{flex:none;display:inline-flex;height:20px;align-items:center;color:var(--ico)}
 .steps .step-w{flex:1;min-width:0;overflow-wrap:anywhere}
 .steps .step-w b{font-weight:500;color:var(--tx)}
 .steps .step-x{flex:none;margin-left:auto;padding-left:12px;color:var(--mut);white-space:nowrap;font-variant-numeric:tabular-nums}
 .sbody{display:flex;flex-direction:column;gap:6px;margin-left:20px;min-width:0}
-.sbody .sfile{font:12px/1.5 var(--mono);color:var(--mut);overflow-wrap:anywhere}
+.sfile{font:var(--fs-12)/1.5 var(--mono);color:var(--mut);overflow-wrap:anywhere}
 .sbody .cpw{min-width:0}
-.scode,.steps .scode,.steps .scode.out,.sbody .dif,.sbody .did{margin:0;background:var(--code);border:0;border-radius:8px;padding:8px 10px;font:12px/1.6 var(--mono);max-height:320px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--tx);box-sizing:border-box;scrollbar-width:thin}
+.scode,.sbody .dif,.did{margin:0;background:var(--code);border:0;border-radius:var(--r-8);padding:8px 10px;font:var(--fs-12)/1.6 var(--mono);max-height:320px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--tx)}
 .scode.out{color:var(--mut)}
-.sbody .did{display:flex;flex-direction:column;gap:4px;font-family:Inter,system-ui,sans-serif;font-size:13px;color:var(--mut)}
-.sbody>.mut{font-size:13px}
-.cpw>.code-cp{top:4px;right:4px;background:var(--card)}
+.did{display:flex;flex-direction:column;gap:4px;font-family:var(--sans);font-size:var(--fs-13);color:var(--mut)}
+.sbody>.mut{font-size:var(--fs-13)}
 /* a thought, opened or as it comes: muted reading text, the same in both places */
-.sbody .thought,.thought-now{font:13px/1.55 Inter,system-ui,sans-serif;color:var(--mut);white-space:normal;background:none;border:0;border-left:2px solid var(--line);border-radius:0;padding:0 0 0 10px;margin:0;max-height:320px;overflow-y:auto;overflow-wrap:anywhere}
-.thought-now{margin-left:24px}
+.thought,.thought-now{font:var(--fs-13)/1.55 var(--sans);color:var(--mut);border-left:2px solid var(--line);padding:0 0 0 10px;margin:0;max-height:320px;overflow-y:auto;overflow-wrap:anywhere}
+.thought-now{margin-left:24px;white-space:pre-wrap}
 .thought .prose b,.thought .prose strong{color:var(--tx);font-weight:500}
-.thought .prose,.thought-now .prose{gap:6px}
-.thought .prose h3,.thought .prose h4{font-size:13px}
-.steps.rt-prompt{font-size:13px;padding:8px 10px;background:var(--code);border-radius:8px;margin-left:24px;align-self:stretch;white-space:pre-wrap}
+.thought .prose{gap:6px}
+.thought .prose h3,.thought .prose h4{font-size:var(--fs-13)}
+.steps.rt-prompt{font-size:var(--fs-13);padding:8px 10px;background:var(--code);border-radius:var(--r-8);margin-left:24px;align-self:stretch;white-space:pre-wrap}
 
 /* ---------- diffs: in a step, under a reply, in the Changes dialog ---------- */
-.dif{display:block;background:var(--code);border:0;border-radius:8px;padding:6px 0;font:12px/1.6 var(--mono);max-height:320px;overflow:auto;color:var(--tx)}
-.sbody .dif{padding:6px 0}
+.dif{display:block;background:var(--code);border:0;border-radius:var(--r-8);padding:6px 0;font:var(--fs-12)/1.6 var(--mono);max-height:320px;overflow:auto;color:var(--tx)}
 .dif .dl{display:flex;min-width:0;padding:0 10px 0 0}
-.dif .dl.add{background:var(--dif-add)}
-.dif .dl.del{background:var(--dif-del)}
+.dif .dl.add{background:var(--add-bg)}
+.dif .dl.del{background:var(--del-bg)}
 .dif i{font-style:normal;flex:none;user-select:none;color:var(--mut)}
 .dif .no{width:4.5ch;text-align:right;padding-right:1.5ch;opacity:.75}
 .dif .mk{width:2ch}
-.dif .add .mk{color:var(--ok)}
-.dif .del .mk{color:var(--dif-del-ink)}
-.dif .gap{color:var(--mut);padding-left:6ch}
-.pm{font:12px var(--mono);white-space:nowrap}
-.pm .add{color:var(--ok)}
-.pm .del{color:var(--dif-del-ink)}
+.dif .add .mk{color:var(--add)}
+.dif .del .mk{color:var(--del)}
+.dif .gap{color:var(--ico);padding-left:6ch;align-items:center;user-select:none}
+.pm{font:var(--fs-12) var(--mono);white-space:nowrap}
+.pm .add{color:var(--add)}
+.pm .del{color:var(--del)}
 .changed{gap:4px}
-.chg{font-size:13px;gap:6px;height:28px;padding:0 10px;border-radius:8px;box-sizing:border-box;color:var(--tx)}
-.chg .n{font:12px var(--mono)}
+.chg{font-size:var(--fs-13);gap:6px;height:var(--h-28);padding:0 10px;border-radius:var(--r-8);color:var(--tx)}
+.chg .n{font:var(--fs-12) var(--mono)}
 .chg svg{color:var(--ico);flex:none}
-.dfile summary{list-style:none;gap:6px;font-size:13px;min-height:28px}
+.dfile summary{list-style:none;gap:6px;font-size:var(--fs-13);min-height:var(--h-28)}
 .dfile summary::-webkit-details-marker{display:none}
-.dfile summary::before,.dfile[open] summary::before{content:none;display:none}
-.dfile summary .n{font:12px var(--mono)}
+.dfile summary .n{font:var(--fs-12) var(--mono)}
 .diff-dlg .dif{max-height:none;margin:2px 0 10px}
 
-/* ---------- a task's line, and a picture a run of work made ---------- */
-.slabel{font-size:13px;margin-left:0;padding:2px 6px 2px 4px;gap:6px}
-
+/* ---------- a task's line ---------- */
+.slabel{font-size:var(--fs-13);margin-left:0;padding:2px 6px 2px 4px;gap:6px}
 
 /* ---------- long things never widen the column ---------- */
 .col>*{min-width:0;max-width:100%}
-.prose,.bub{min-width:0}
 .prose a,.prose .tl{overflow-wrap:anywhere}
 
 /* a block of code with no language: no bar, Copy in its corner while the pointer is on it */
 .code.bare{position:relative}
-.code.bare>.code-hd{position:absolute;top:5px;right:5px;height:24px;padding:0;border:0;background:var(--code);border-radius:6px;opacity:0;transition:opacity 80ms cubic-bezier(.4,0,.2,1)}
+.code.bare>.code-hd{position:absolute;top:5px;right:5px;height:var(--h-24);padding:0;border:0;background:var(--code);border-radius:var(--r-6);opacity:0;transition:opacity var(--t-fast) var(--ease)}
 .code.bare>.code-hd>span:first-child{display:none}
 .code.bare:hover>.code-hd,.code.bare:focus-within>.code-hd{opacity:1}
 @media (hover:none){.code.bare>.code-hd{opacity:1}}
 .code.bare pre{padding-right:64px}
+/* a step's command and output, each with its copy */
+.cpw{position:relative;min-width:0}
+.cpw>.code-cp{position:absolute;top:4px;right:4px;background:var(--card);opacity:0}
+.cpw:hover>.code-cp,.cpw>.code-cp:focus-visible{opacity:1}
+@media (hover:none){.cpw>.code-cp{opacity:1}}
 
 @media (max-width:600px){.msg.reply{max-width:100%}}
 .pan .msg.reply,.pan-feed .msg.reply{max-width:100%}

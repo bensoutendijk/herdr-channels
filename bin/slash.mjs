@@ -33,7 +33,7 @@ export const WEB = {
   usage: { form: 'usage' },
   btw: { form: 'btw' },
   diff: { form: 'diff' }, plan: { form: 'plan' }, status: { form: 'status' }, permissions: { form: 'permissions' }, 'allowed-tools': { form: 'permissions' }, memory: { form: 'memory' }, hooks: { form: 'hooks' }, plugin: { form: 'plugins' }, 'add-dir': { form: 'permissions' },
-  copy: { form: 'copy' }, export: { form: 'export' }, help: { form: 'help' }, skills: { form: 'skills' }, rename: { form: 'rename' }, tasks: { form: 'tasks' }, bashes: { form: 'tasks' }, cost: { form: 'usage' }, stats: { form: 'usage' },
+  copy: { form: 'copy' }, export: { form: 'export' }, help: { form: 'help' }, skills: { form: 'skills' }, rename: { form: 'rename' }, tasks: { form: 'tasks' }, bashes: { form: 'tasks' }, cost: { form: 'usage' }, stats: { form: 'usage' }, theme: { form: 'theme' },
   effort: { arg: true }, advisor: { arg: true }, autocompact: { arg: true }, config: { arg: true }, fast: { arg: true },
   focus: { no: TERMINAL }, color: { no: TERMINAL }, heapdump: { no: TERMINAL }, 'skill-doctor': { no: TERMINAL },
   'usage-credits': { no: 'opens a browser on the computer it runs on' }, 'extra-usage': { no: 'opens a browser on the computer it runs on' },
@@ -42,7 +42,7 @@ export const WEB = {
   'workflow-launch-exec': { no: TERMINAL },
 };
 
-const OWN_FIRST = new Set(['btw', 'copy', 'export', 'help', 'skills', 'rename', 'tasks', 'bashes', 'cost', 'stats']);
+const OWN_FIRST = new Set(['btw', 'copy', 'export', 'help', 'skills', 'rename', 'tasks', 'bashes', 'cost', 'stats', 'theme']);
 
 // What would swap or end the session under the app is never typed into it, whatever Claude Code says it has: a
 // channel's chat is one long conversation, and a task keeps its own. Each name (aliases too) with why.
@@ -108,6 +108,7 @@ const SCREENS = [
   ['hooks', 'hooks', 'The hooks set here', ''],
   ['plugin', 'plugins', 'Installed plugins, on or off', ''],
   ['add-dir', 'permissions', 'Let it work in another folder too', '<folder>'],
+  ['theme', 'theme', 'Light, dark, or as the system is, on this device', '[light|dark|system]'],
 ];
 
 // The models a session can switch to, as the page's picker lists them (the ones Claude Code itself lists first).

@@ -1069,12 +1069,25 @@ function sideHtml() {
 <div class="sect">Channels</div>
 <div class="nav grow">${pinnedFirst(openChannels(), (c) => markOf(S.data, channelKey(c)).pinned).map(row).join('')}
 <button class="row" data-act="new-channel" title="New channel" aria-label="New channel"><span class="chi">${ic('plus', 16)}</span><span class="nm">New channel</span></button>${archivedHtml()}</div>
-<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 16)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'Not answering' : HERE ? 'This computer' : 'Connected'}</span></div>${v || moving ? `<div class="mach ver" style="margin-top:4px" title="${esc(`Channels ${v ?? ''}${S.ver?.since ? `, running since ${new Date(S.ver.since).toLocaleString()}` : ''}. New versions install by themselves.`)}"><span>${v ? `Channels ${esc(vs(v))}` : 'Channels'}</span><span class="sp"></span>${moving ? `<span>${esc(moving)}</span>` : ''}</div>` : ''}${updateFailedHtml()}${themeHtml()}</div>`;
+<div class="side-foot"><div class="mach"><span class="led${S.offline ? ' amber' : ''}"></span>${ic(HERE ? 'laptop' : 'server', 16)}<span>${esc(S.data?.machine ?? '')}</span><span class="sp"></span><span>${S.offline ? 'Not answering' : HERE ? 'This computer' : 'Connected'}</span></div>${v || moving ? `<div class="mach ver" style="margin-top:4px" title="${esc(`Channels ${v ?? ''}${S.ver?.since ? `, running since ${new Date(S.ver.since).toLocaleString()}` : ''}. New versions install by themselves.`)}"><span>${v ? `Channels ${esc(vs(v))}` : 'Channels'}</span><span class="sp"></span>${moving ? `<span>${esc(moving)}</span>` : ''}</div>` : ''}${updateFailedHtml()}${themeHtml()}</div>
+<button type="button" class="ib side-theme" data-act="theme-menu" aria-label="Appearance" title="Appearance" aria-haspopup="menu">${ic('gear', 18)}</button>`;
 }
 
 // Light, dark or the system's, kept on this device (index.html puts it on the page before it draws).
 const themeNow = () => { try { return localStorage.getItem('theme') || 'system'; } catch { return 'system'; } };
-const themeHtml = () => `<div class="seg theme" role="group" aria-label="Appearance">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, label]) => `<button type="button" data-act="theme" data-v="${v}" aria-pressed="${themeNow() === v}"${themeNow() === v ? ' class="on"' : ''}>${label}</button>`).join('')}</div>`;
+const THEMES = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']];
+function setThemeTo(v) {
+  try { if (v === 'system') localStorage.removeItem('theme'); else localStorage.setItem('theme', v); } catch { /* not kept: still shown now */ }
+  window.setTheme?.(v);
+  render();
+}
+// The same choice as a menu, where the sidebar's foot isn't shown (a narrow window, the sidebar hidden, /theme).
+function themeMenu(x, y, { above = false } = {}) {
+  openMenu(x, y, [{ head: 'Appearance' }, ...THEMES.map(([v, label]) => ({ label, checked: themeNow() === v, run: () => setThemeTo(v) }))]);
+  const pop = $('#menu .pop');
+  if (above && pop) pop.style.top = `${Math.max(8, y - pop.getBoundingClientRect().height)}px`;
+}
+const themeHtml = () => `<div class="seg theme" role="group" aria-label="Appearance">${THEMES.map(([v, label]) => `<button type="button" data-act="theme" data-v="${v}" aria-pressed="${themeNow() === v}"${themeNow() === v ? ' class="on"' : ''}>${label}</button>`).join('')}</div>`;
 
 // An update that didn't go through is said at the foot, with why, and can be asked for again.
 function updateFailedHtml() {
@@ -1820,9 +1833,9 @@ function tip(text) {
   clearTimeout(tip.timer);
   tip.timer = setTimeout(() => { el.hidden = true; }, 1500);
 }
-// A copy button answers on itself: "Copy" reads "Copied" (an icon button shows a tick) for a moment. Copying from a
-// menu, or anything without a button of its own, says so by the pointer.
-async function copy(text, said = 'Copied') {
+// A copy button answers on itself: "Copy" reads "Copied" (an icon button shows a tick) for 1.5 s. Copying from a
+// menu, or anything without a button of its own, says the same words by the pointer, or (`at`) by a message box.
+async function copy(text, said = 'Copied', { at } = {}) {
   const btn = S.acting?.matches?.('button, a.code-cp') && !S.acting.closest('.pop, #menu') ? S.acting : null;
   let ok = true;
   try { await navigator.clipboard.writeText(text); } catch {
@@ -1833,14 +1846,14 @@ async function copy(text, said = 'Copied') {
     try { document.execCommand('copy'); } catch { said = 'Couldn’t copy'; ok = false; }
     ta.remove();
   }
-  if (ok && btn) copiedOn(btn, said); else tip(said);
+  if (ok && btn) copiedOn(btn, said); else if (at) boxTip(at, said); else tip(said);
 }
 function copiedOn(btn, said) {
   if (btn.copied) return;
   const icon = Boolean(btn.querySelector('svg'));
   const was = { html: btn.innerHTML, label: btn.getAttribute('aria-label'), title: btn.getAttribute('title') };
   btn.copied = true;
-  if (icon) btn.innerHTML = ic('check', 14); else btn.textContent = said;
+  if (icon) btn.innerHTML = ic('check', Number(btn.querySelector('svg').getAttribute('width')) || 16); else btn.textContent = said;
   if (was.label != null) btn.setAttribute('aria-label', said);
   if (was.title != null) btn.setAttribute('title', said);
   btn.classList.add('done');
@@ -2473,7 +2486,7 @@ function pickSlash(box, c) {
 function openForm(box, form, arg = '') {
   const q = box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`;
   if (VIEWS.some(([v]) => v === form)) { openClaude(box === 'say' ? { channel: current()?.name } : { ref: S.route.task }, form, arg); return true; }
-  if (['btw', 'copy', 'export', 'help', 'skills', 'rename', 'tasks'].includes(form)){ pageDo(box, { what: form, args: arg }); return true; }
+  if (['btw', 'copy', 'export', 'help', 'skills', 'rename', 'tasks', 'theme'].includes(form)) { pageDo(box, { what: form, args: arg }); return true; }
   if (form === 'plan') { if (!canControl(box)) return false; planFirst(box, arg); return true; }
   if (form === 'diff') { openDiff(box === 'say' ? current()?.chat?.session_id ?? null : taskByRef(S.route.task)?.session_id ?? null); return true; }
   if (form === 'model') { if (!canPick(box) && !canControl(box)) return false; openCtl(box, 'model'); return true; }
@@ -2510,10 +2523,15 @@ async function pageDo(box, { what, args }) {
   const title = inTask ? t?.name || 'Task' : c?.everything ? 'Everything' : `#${c?.name}`;
   if (what === 'usage') { openForm(box, 'usage'); return; }
   if (what === 'btw') { openSide(box, args); return; }
+  if (what === 'theme') {
+    if (THEMES.some(([v]) => v === args.toLowerCase())) setThemeTo(args.toLowerCase());
+    else { const r = $(`#${box}`).getBoundingClientRect(); themeMenu(r.left, r.top - 8, { above: true }); }
+    return;
+  }
   if (what === 'copy') {
     const text = replyAt(S.threads.get(sid)?.items, args ? Number(args) : 1);
     if (text == null) trouble(args ? `There’s no reply number ${args}, counting back from the latest.` : 'There’s no reply to copy yet.');
-    else { await copy(text); boxTip(box, 'Reply copied'); }
+    else await copy(text, 'Reply copied', { at: box });
     return;
   }
   if (what === 'export') {
@@ -3017,7 +3035,7 @@ function claudeHtml(o) {
 const ROUTINE_TONE = { broken: 'warn-tx', failed: 'warn-tx', failing: 'warn-tx', unreported: 'warn-tx', undelivered: 'warn-tx', waiting: 'need-tx', missed: 'need-tx', late: 'need-tx', overdue: 'need-tx' };
 const stamp = (iso) => { const t = Date.parse(iso ?? ''); return Number.isFinite(t) ? new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''; };
 const RUN_WORDS = { queued: 'Waiting', delivered: 'Running', ok: 'Done', failed: 'Failed', unreported: 'No report', undelivered: 'Not delivered', missed: 'Missed', cancelled: 'Cancelled' };
-const runLine = (x) => `<span class="mut">${esc(stamp(x.due_at ?? x.queued_at ?? x.ended_at))}</span><span class="${x.state === 'ok' ? 'ok-tx' : x.state === 'queued' || x.state === 'delivered' || x.state === 'missed' ? 'need-tx' : x.state === 'cancelled' ? 'mut' : 'warn-tx'}">${esc(RUN_WORDS[x.state] ?? x.state)}${x.duration_min != null ? ` · ${x.duration_min} min` : ''}</span><span>${esc(x.note ?? x.error ?? (x.state === 'queued' ? x.waiting?.why ?? 'for the chat' : x.state === 'delivered' ? 'waiting for the chat’s report' : ''))}${x.trigger?.kind === 'manual' ? ' <span class="mut">· run by hand</span>' : ''}</span>`;
+const runLine = (x) => `<span class="mut">${esc(stamp(x.due_at ?? x.queued_at ?? x.ended_at))}</span><span class="${x.state === 'ok' ? 'ok-tx' : x.state === 'queued' || x.state === 'delivered' || x.state === 'missed' ? 'need-tx' : x.state === 'cancelled' ? 'mut' : 'warn-tx'}">${esc(RUN_WORDS[x.state] ?? x.state)}${x.duration_min != null ? ` · ${took(x.duration_min * 60_000)}` : ''}</span><span>${esc(x.note ?? x.error ?? (x.state === 'queued' ? x.waiting?.why ?? 'for the chat' : x.state === 'delivered' ? 'waiting for the chat’s report' : ''))}${x.trigger?.kind === 'manual' ? ' <span class="mut">· run by hand</span>' : ''}</span>`;
 function routineHistoryHtml(o, r) {
   const h = o.runs;
   if (!h || h.name !== r.name) return '<div class="rt-runs"><span class="mut">Looking…</span></div>';
@@ -3257,7 +3275,8 @@ const ACTS = {
   fold: (el) => { const id = el.dataset.id; if (S.open.has(id)) S.open.delete(id); else S.open.add(id); render(); },
   pill: (el) => say(el.dataset.text),
   archived: () => { S.archivedOpen = !S.archivedOpen; render(); },
-  theme: (el) => { const v = el.dataset.v; try { if (v === 'system') localStorage.removeItem('theme'); else localStorage.setItem('theme', v); } catch { /* not kept: still shown now */ } window.setTheme?.(v); render(); },
+  theme: (el) => setThemeTo(el.dataset.v),
+  'theme-menu': (el) => { const r = el.getBoundingClientRect(); themeMenu(r.right + 6, r.bottom, { above: true }); },
   restore: async () => { const c = current(); if (c) await post('channel-restore', { channel: c.name }); },
   'edit-channel': async () => {
     const c = current();

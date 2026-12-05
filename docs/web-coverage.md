@@ -159,7 +159,8 @@ before the terminal parts were removed.
 | `/btw` | works | works | A side chat (⌘; or /btw): answered beside the turn, without tools, and nothing is added to the conversation. On a session the host runs; an older host says to restart it. Tried in a chat. In a task, here and on another computer: by test, not in a browser. |
 | `/agents` | missing | missing | Claude Code says it was removed. |
 | `/subtask` | missing | missing | Typed, it says it only works in a terminal. |
-| `/theme, /color` | missing | missing | The page is dark only. |
+| `/theme` | works | works | Opens System, Light and Dark; /theme light (or dark, system) sets it at once. Kept in this browser. Also at the foot of the sidebar, or behind its gear when the sidebar is narrow (tried in a chat). |
+| `/color` | missing | missing | Typed, it says it only works in a terminal. |
 | `/statusline` | missing | missing | Typed, it says it only works in a terminal. |
 | `/sandbox` | missing | missing | Typed, it says it only works in a terminal. |
 | `/release-notes` | missing | missing | Typed, it says it only works in a terminal. |
@@ -291,11 +292,16 @@ they run is pull request 140, so it has no row.
 - Empty and search states said "No X found", "Nothing called", "Nothing here" → "No X yet" for empty lists, "Nothing matches …" for searches.
 - Placeholders and statuses ended in "…" or "." ("Add a task…", "Nothing printed yet.") → no ellipsis except for something under way, no full stop on one-line statuses; straight apostrophes made curly.
 - Dialogs: "What it's for" and "Instructions" named one field; "Delete"; "Archive channel"; routines titled "Routines in demo" → "Instructions" in both; "Delete routine"; "Archive #demo"; "Routines in #demo", and "Create routine" for a new one.
-- A reply was a string of separate bubbles (a heading alone in a pill, a table and a code block each inside a bubble) → its prose is one bubble, and a table, code block or picture stands on its own between bubbles; the reply being written is cut the same way, so nothing moves when it finishes
-- Inline code had a border and its own darker box, so table cells and paths read as buttons → a soft tint, no edge, 0.9em; a file path reads as a link
-- A task started with its name in bold and its id was named twice ("Add subtract Add subtract") → one link
-- Reading text was 14.5px and headings 16.5/14.5/13.5 by level → replies 15/1.5, # to ### 16, #### 15, ##### 13 muted, more space above a heading than below
-- Copy on a code block, a step and the message bar answered with a word by the pointer → the button itself reads "Copied" (or shows a tick) for 1.5 s; a block with no language has no empty bar
-- Opened steps were a left-ruled list with boxes of different widths and no icons → each step an icon and a 13px line, its count or time at the right, every detail in one box style at one inset; folds share one chevron that turns
-- Diff tints and the − count were colour literals and the Changes dialog used ▸ ▾ → tints from the theme, one style for a file line and its +N −N everywhere
-- Footnotes were drawn as a column of file-card text (a class shared with file cards) → a muted note line
+- A reply was a string of separate bubbles (a heading alone in a pill, a table and a code block each inside a bubble) → its prose is one bubble, and a table, code block or picture stands on its own between bubbles; the reply being written is cut the same way, so nothing moves when it finishes.
+- Inline code had a border and its own darker box, so table cells and paths read as buttons → a soft tint, no edge, 0.9em; a file path reads as a link.
+- A task started with its name in bold and its id was named twice ("Add subtract Add subtract") → one link.
+- Reading text was 14.5px and headings 16.5/14.5/13.5 by level → replies 15/1.5, # to ### 16, #### 15, ##### 13 muted, more space above a heading than below.
+- Copy on a code block, a step and the message bar answered with a word by the pointer → the button itself reads "Copied" (or shows a tick) for 1.5 s; a block with no language has no empty bar.
+- Opened steps were a left-ruled list with boxes of different widths and no icons → each step an icon and a 13px line, its count or time at the right, every detail in one box style at one inset; folds share one chevron that turns.
+- The Changes dialog used ▸ ▾ and the − count had a colour of its own → one turning chevron, and a file line with its +N −N in one style everywhere, coloured from the theme.
+- Footnotes were drawn as a column of file-card text (a class shared with file cards) → a muted note line.
+- Three stylesheets set the same parts of a conversation (bubbles, code blocks, tables, steps, diffs, notices) two or three times over, each overriding the last → each property set once, in `web/talk.css`, from the tokens; the shared states and motion come last and reach every new control.
+- A checklist’s tick, a to-do’s tick and the gap between a diff’s hunks were text glyphs (✓, ⋯) → a drawn tick and the dots icon.
+- Lengths of time were written three ways ("1m 05s", "1m 5s", "3 min") and a moment ago was "now" → one way: "5s", "1m 5s", "2h 3m", "just now".
+- The light and dark switch sat only in the sidebar’s foot, which is hidden below 1180 px → also behind a gear in the narrow sidebar, and /theme at any width.
+- /copy answered twice (by the pointer and by the message box) → once, by the box: "Reply copied"; a copied icon button keeps its icon size.

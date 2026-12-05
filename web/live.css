@@ -19,7 +19,7 @@ a.tl{text-decoration:underline}
 .tl.done{color:var(--mut)}
 .cmp textarea{height:auto;min-height:40px;max-height:240px;overflow-y:auto;width:100%;display:block}
 .task .acts{display:none}.task:hover .acts{display:flex}.task:hover .age{display:none}
-.slabel{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-14);font-weight:500;color:var(--tx);background:none;border:0;padding:2px 4px;border-radius:var(--r-6);margin-left:14px;max-width:100%}
+.slabel{display:inline-flex;align-items:center;font-weight:500;color:var(--tx);background:none;border:0;border-radius:var(--r-6);max-width:100%}
 .slabel:hover{background:var(--hover)}
 .slabel .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .slabel .stt{font-weight:400;color:var(--mut);white-space:nowrap}
@@ -38,8 +38,8 @@ a.tl{text-decoration:underline}
 .pan .cmp-wrap{padding:0 16px 16px}
 .addbox{margin:10px 14px 16px;border:1px solid var(--line2);border-radius:var(--r-8);background:var(--card);display:flex;align-items:center}
 .addbox input{flex:1;height:var(--h-36);border:0;outline:0;background:none;color:var(--tx);font:inherit;padding:0 14px}
-.trouble{align-self:center;font-size:var(--fs-13);color:var(--warn);padding:4px 0}
-.live{align-self:flex-start;display:flex;align-items:center;gap:8px;font-size:var(--fs-13);color:var(--mut);padding:2px 4px}
+.trouble{color:var(--warn)}
+.live{display:flex;align-items:center;gap:8px;font-size:var(--fs-13);color:var(--mut);padding:2px 4px}
 .fld input,.fld textarea{border:1px solid var(--line2);border-radius:var(--r-8);background:var(--bg);color:var(--tx);font:inherit;padding:7px 11px;outline:0;width:100%}
 .fld input:not([type=checkbox]):not([type=radio]),.fld select{height:var(--h-36);padding-top:0;padding-bottom:0}
 .fld textarea{min-height:84px;resize:vertical}
@@ -47,23 +47,10 @@ a.tl{text-decoration:underline}
 .err{color:var(--warn);font-size:var(--fs-13)}
 .hl .bub{outline:2px solid var(--acc-ink);outline-offset:3px}
 .emo{font-size:var(--fs-14);line-height:1}
-/* markdown inside a bubble */
-.bub ul,.bub ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:3px}
-.bub h4{margin:0;font-size:var(--fs-15);font-weight:600}
-.bub pre{margin:0;background:var(--code);border:1px solid var(--line);border-radius:var(--r-12);padding:10px 12px;font:var(--fs-13)/1.65 var(--mono);overflow-x:auto;white-space:pre}
-.bub a{color:var(--acc-ink);text-underline-offset:3px}
-.me .bub a{color:var(--on-acc)}
-.bub .tw{overflow-x:auto;max-width:100%}
-.bub blockquote{margin:0;padding-left:10px;border-left:2px solid var(--line2);color:var(--mut)}
-@media (max-width:1180px){.side{width:56px}.side .nm,.side .brand,.side .sect,.side .side-foot{display:none}.side-top{padding:0;justify-content:center}.side .row{padding:0;justify-content:center;position:relative}.side .tail{position:absolute;top:1px;right:3px;gap:0!important}.side .tail>:not(.badge):not(.dot){display:none!important}.side .row .badge{min-width:15px;height:15px;line-height:15px;font-size:var(--fs-11);padding:0 4px}.side .nav{overflow-x:hidden}}
+@media (max-width:1180px){.side{width:56px}.side .nm,.side .brand,.side .sect,.side .side-foot{display:none}.side-top{padding:0;justify-content:center}.side .row{padding:0;justify-content:center;position:relative}.side .tail{position:absolute;top:1px;right:3px;gap:0!important}.side .tail>:not(.badge):not(.dot){display:none!important}.side .row .badge{min-width:15px;height:15px;line-height:15px;font-size:var(--fs-11);padding:0 4px}.side .nav{overflow-x:hidden}.side .side-theme{display:grid;margin:4px auto 10px}}
 .slabel .stt.need-tx{color:var(--need-dot)}.slabel .stt.acc-tx{color:var(--acc-ink)}.slabel .stt.ok-tx{color:var(--ok)}
 #above .dock{align-self:center;width:100%;max-width:720px;margin:0 0 10px}
 .pan-hd{position:relative}
-.steps{gap:6px}
-.stepd{display:flex;flex-direction:column;gap:4px;min-width:0}
-.sfile{font:var(--fs-12)/1.5 var(--mono);color:var(--mut);word-break:break-all}
-.scode{margin:0;background:var(--code);border:1px solid var(--line);border-radius:var(--r-8);padding:7px 10px;font:var(--fs-12)/1.6 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:260px;overflow:auto;color:var(--tx)}
-.scode.out{color:var(--mut)}
 .facts{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px;border-bottom:1px solid var(--line)}
 .fact{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border:1px solid var(--line);border-radius:var(--r-12);font-size:var(--fs-12);color:var(--mut);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 a.fact.pr{color:var(--acc-ink);border-color:var(--line2)}
@@ -87,14 +74,13 @@ a.fact.pr:hover{background:var(--hover)}
 .pg-off{display:flex;align-items:flex-start;gap:8px;margin:14px 20px 12px;flex:none;padding:9px 12px;border:1px dashed var(--line2);border-radius:var(--r-8);color:var(--mut);font-size:var(--fs-13);line-height:1.45}.pg-off svg{color:var(--warn);flex:none;margin-top:2px}
 .mach.ver{color:var(--mut)}
 .side-foot .seg.theme{margin:6px 0 0}
+.side-theme{display:none}
 .pan .acard{width:100%;max-width:100%}
 #pan-top.list{flex:1}
 .conn{display:flex;gap:10px;align-items:center;padding:8px 20px;border-bottom:1px solid var(--line);background:var(--need-bg);color:var(--need);font-size:var(--fs-13);flex:none}
 .conn .q{color:var(--mut)}
 .bub,.brief,.gist,.dock,.qopt,.task .t,.notice,.steps .s,.rstrip,.trouble{overflow-wrap:anywhere}
-.brief>span,.qopt>span{min-width:0}
-.steps .s{height:auto;min-height:24px;align-items:baseline;flex-wrap:wrap}
-.steps .s b{min-width:0;overflow-wrap:anywhere}
+.qopt>span{min-width:0}
 .hd-title{min-width:0}
 .hd-title>span:not(.chi){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pan{max-width:calc(100vw - 56px)}
@@ -147,16 +133,6 @@ a.fact.pr:hover{background:var(--hover)}
 .mk-c{max-width:100%;max-height:calc(100vh - 90px);cursor:crosshair;touch-action:none;background:var(--lbx-canvas);border-radius:var(--r-4)}
 .cmp-ft .hint{white-space:nowrap}
 .vstat:not([hidden])~.hint{display:none}
-.code{border:1px solid var(--line);border-radius:var(--r-12);background:var(--code);overflow:hidden;max-width:100%}
-.code-hd{display:flex;align-items:center;gap:8px;height:28px;padding:0 6px 0 12px;border-bottom:1px solid var(--line);font:500 var(--fs-12) var(--mono);color:var(--mut)}
-.code-hd span{flex:1}
-.code-cp{border:0;background:transparent;color:var(--mut);font:inherit;font-family:inherit;height:var(--h-24);padding:0 8px;border-radius:var(--r-6);cursor:pointer}
-.code-cp:hover{background:var(--hover);color:var(--tx)}
-.bub .code pre{border:0;border-radius:0;background:transparent}
-.plan-bd .code pre{margin:0;padding:10px 12px;overflow-x:auto}
-.msg.me .code{background:var(--on-acc-deep);border-color:var(--on-acc-soft)}
-.msg.me .code-hd{border-color:var(--on-acc-soft);color:var(--on-acc-mut)}
-.msg.me .code-cp{color:var(--on-acc-mut)}
 .jump-at{position:relative;height:0;display:flex;justify-content:center;z-index:3}
 .jump-at .jump{position:absolute;bottom:12px;cursor:pointer;box-shadow:var(--shadow)}
 .jump.new{border-color:var(--acc);color:var(--acc-ink)}
@@ -207,7 +183,6 @@ a.fact.pr:hover{background:var(--hover)}
 .work-row:hover{background:var(--hover)}
 .work-cap{padding:8px 12px 0;font-size:var(--fs-12);color:var(--mut)}
 .work-open .ln span{overflow-wrap:anywhere}
-.stepd .did{display:flex;flex-direction:column;gap:4px;padding:2px 0 2px 12px;border-left:1px solid var(--line);color:var(--mut);font-size:var(--fs-13)}
 #pan-dock .work{margin:0 16px 8px}
 .work{width:100%;max-width:720px;align-self:center;box-sizing:border-box;flex:none}
 #pan-dock .work{width:auto;align-self:stretch}
@@ -252,7 +227,7 @@ a.fact.pr:hover{background:var(--hover)}
 .argline span:last-child{overflow:hidden;text-overflow:ellipsis}
 .argline .mono{color:var(--tx)}
 .bub .sl{font-size:var(--fs-13)}
-.outl{align-self:center;max-width:86%;font-size:var(--fs-13);color:var(--mut);text-align:center;padding:2px 0;overflow-wrap:anywhere}
+.outl{max-width:86%;text-align:center;overflow-wrap:anywhere}
 .outl b{color:var(--tx);font-weight:500}
 .mdl{cursor:pointer;font-family:inherit;white-space:nowrap;margin-right:2px}
 .mdl:disabled{cursor:default}
@@ -282,7 +257,7 @@ a.fact.pr:hover{background:var(--hover)}
 .bar i{display:block;height:100%;background:var(--acc);border-radius:var(--r-full)}
 
 /* The top of the run of a conversation the page holds, while older messages are fetched. */
-.older{align-self:center;display:flex;align-items:center;gap:8px;font-size:var(--fs-13);color:var(--mut);padding:10px 0 2px}
+.older{display:flex;align-items:center;gap:8px}
 /* A line that only shows when what it waits for is slow. */
 .notice.late{animation:late .2s 1.2s both}
 @keyframes late{from{opacity:0;max-height:0;padding:0}to{opacity:1;max-height:40px}}
@@ -294,7 +269,6 @@ a.fact.pr:hover{background:var(--hover)}
 .plan-hd{display:flex;gap:7px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);font-size:var(--fs-13);font-weight:500}
 .plan-hd .sp{flex:1}
 .plan-hd .mut{color:var(--mut);font-weight:400}
-.plan-bd{padding:2px 14px;font-size:var(--fs-14)}
 .dock-plan{max-height:45vh;overflow-y:auto;border:1px solid var(--line);border-radius:var(--r-8)}
 .msg.pics{align-items:flex-start}
 .thumbs.left{justify-content:flex-start}
@@ -314,7 +288,7 @@ a.fact.pr:hover{background:var(--hover)}
 .fld select{border:1px solid var(--line2);border-radius:var(--r-8);background:var(--bg);color:var(--tx);font:inherit;padding:8px 11px;outline:0;width:100%}
 .fld[hidden]{display:none}
 .dlg .btn.warn-tx{color:var(--warn)}
-.steps.rt-prompt{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--mut)}
+.steps.rt-prompt{overflow-wrap:anywhere}
 
 /* What only the terminal drew: one dialog with a tab for each. */
 .dlg.cc-dlg{width:640px;max-width:calc(100vw - 32px);height:min(640px,86vh)}
@@ -339,23 +313,19 @@ a.fact.pr:hover{background:var(--hover)}
 .work-line+.work-line,.work-line+.work-row,.work-row+.work-line,.work-open+.work-line,.work-line+.work-open{border-top:1px solid var(--line)}
 .work-stop{flex:none;margin-right:6px}
 .work-stop .sq{width:9px;height:9px;border-radius:var(--r-xs);background:currentColor;display:block}
-.steps .scode.out{max-height:320px}
 
 /* a change to a file (diff.js), the files a turn changed, and the Changes view */
-.pm{font-size:.92em;white-space:nowrap}.pm .add{color:var(--ok)}.pm .del{color:var(--del)}
-.dif{display:block;flex:none;background:var(--code);border:1px solid var(--line);border-radius:var(--r-8);padding:5px 0;font:var(--fs-12)/1.6 var(--mono);max-height:320px;overflow:auto;color:var(--tx)}
-.dif .dl{display:flex;min-width:0;padding:0 8px}.dif .dl.add{background:var(--add-bg)}.dif .dl.del{background:var(--del-bg)}
-.dif i{font-style:normal;flex:none;user-select:none;color:var(--mut)}.dif .no{width:4.2ch;text-align:right;padding-right:1ch}.dif .mk{width:2ch}
-.dif .add .mk{color:var(--ok)}.dif .del .mk{color:var(--del)}.dif .tx{white-space:pre-wrap;word-break:break-word;min-width:0}.dif .gap{color:var(--mut);user-select:none}
-.changed{display:flex;flex-direction:column;align-items:flex-start;gap:2px;max-width:100%}
-.chg{display:inline-flex;align-items:center;gap:8px;max-width:100%;background:var(--card);border:1px solid var(--line);border-radius:var(--r-8);padding:4px 10px;color:var(--tx);font-size:var(--fs-13)}
-.chg:hover{background:var(--hover)}.chg .n,.dfile summary .n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dif{flex:none}
+.dif .tx{white-space:pre-wrap;word-break:break-word;min-width:0}
+.changed{display:flex;flex-direction:column;align-items:flex-start;max-width:100%}
+.chg{display:inline-flex;align-items:center;max-width:100%;background:var(--card);border:1px solid var(--line)}
+.chg .n,.dfile summary .n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button.fact{background:none;font-family:inherit;cursor:pointer}button.fact:hover{background:var(--hover)}
 .stepd .mut,.diff-dlg .mut{color:var(--mut);font-weight:400}.dfile summary .tag{flex:none;font-size:var(--fs-12);color:var(--mut);border:1px solid var(--line);border-radius:var(--r-6);padding:0 6px}
 .dlg.diff-dlg{width:900px;max-width:calc(100vw - 32px);max-height:86vh}
-.diff-dlg .dlg-bd{overflow:auto;gap:10px;min-height:0}.diff-dlg .dif{max-height:none}
+.diff-dlg .dlg-bd{overflow:auto;gap:10px;min-height:0}
 .dtabs{display:flex;gap:6px;flex:none}.dtabs .btn.on{background:var(--sel)}
-.dfile{flex:none;display:block}.dfile summary{display:flex;align-items:center;gap:8px;cursor:pointer;padding:4px 0;font-size:var(--fs-13)}.dfile summary::before{content:"▸";color:var(--mut)}.dfile[open] summary::before{content:"▾"}
+.dfile{flex:none;display:block}.dfile summary{display:flex;align-items:center;cursor:pointer;padding:4px 0}
 
 /* The controls by the message box (web/controls.js). */
 .mdl.ctl.plan{color:var(--acc-ink)}
@@ -390,19 +360,6 @@ textarea.ask-in{resize:vertical}
 .dock>*{flex-shrink:0}
 
 /* Markdown: headings, rules, checklists, footnotes, pictures. */
-.bub h3{margin:0;font-size:var(--fs-16);font-weight:600}
-.bub h5{margin:0;font-size:var(--fs-14);font-weight:600;color:var(--mut)}
-.bub hr,.plan-bd hr{border:0;border-top:1px solid var(--line2);margin:2px 0;width:100%}
-.bub blockquote>*+*{margin-top:6px}
-li.check{list-style:none;position:relative}
-.cbx{position:absolute;left:-18px;top:.22em;width:13px;height:13px;border:1.5px solid var(--ico);border-radius:var(--r-4);box-sizing:border-box;font:600 var(--fs-11)/10px var(--sans);text-align:center}
-li.check.done>.cbx{background:var(--acc);border-color:var(--acc);color:var(--on-acc)}
-.me li.check>.cbx{border-color:var(--on-acc)}
-.fnref{color:var(--acc-ink);font-size:var(--fs-11)}.fn{font-size:var(--fs-13);color:var(--mut)}
-.mdimg{display:block;max-width:100%;max-height:360px;border-radius:var(--r-8)}
-.tl.path{color:inherit;font-weight:400;text-decoration:underline;text-decoration-color:var(--acc-ink);text-underline-offset:3px;overflow-wrap:anywhere;user-select:text}
-.tl.path:hover{color:var(--acc-ink)}
-.me .tl.path{text-decoration-color:var(--on-acc)}.me .tl.path:hover{color:var(--on-acc)}
 /* Syntax colours. */
 .tk-c{color:var(--tk-c);font-style:italic}
 .tk-s{color:var(--tk-s)}
@@ -413,13 +370,6 @@ li.check.done>.cbx{background:var(--acc);border-color:var(--acc);color:var(--on-
 .tk-v{color:var(--tk-v)}
 .tk-add{color:var(--ok)}.tk-del{color:var(--del)}
 .me .code [class^="tk-"]{color:inherit}
-/* A code block's heading is not part of what is selected and copied. */
-.code-hd{user-select:none;-webkit-user-select:none}
-/* A step's command and output, each with its copy. */
-.cpw{position:relative;min-width:0}
-.cpw>.code-cp{position:absolute;top:4px;right:6px;background:var(--card);opacity:0}
-.cpw:hover>.code-cp,.cpw>.code-cp:focus-visible{opacity:1}
-@media (hover:none){.cpw>.code-cp{opacity:1}}
 .acts .when{font-size:var(--fs-12);color:var(--mut);align-self:center;padding:0 6px;white-space:nowrap;user-select:none;-webkit-user-select:none}
 /* The files of a session. */
 .dlg.fv{width:min(1100px,94%);height:86%}
@@ -474,10 +424,8 @@ li.check.done>.cbx{background:var(--acc);border-color:var(--acc);color:var(--on-
 .out-row .fc-open{flex:1}
 .dlg.pv{width:min(860px,94vw);height:min(700px,86vh)}
 .pv-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.dlg.pv .code-cp,.fv-hd a.code-cp{text-decoration:none;display:inline-flex;align-items:center;font-size:var(--fs-12);flex:none}
+.dlg.pv .code-cp,.fv-hd a.code-cp{text-decoration:none;display:inline-flex;align-items:center}
 .pv-bd{flex:1;min-height:0;overflow:auto;padding:12px 16px}
-.pv-md.bub{background:transparent;max-width:none;padding:0}
-.fv-scroll>.pv-md.bub{padding:10px 14px}
 .pv-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--fs-13)}
 .pv-table{overflow:auto}
 .pv-table table{border-collapse:collapse;font-size:var(--fs-13)}
@@ -505,15 +453,11 @@ li.check.done>.cbx{background:var(--acc);border-color:var(--acc);color:var(--on-
 .live .bgrun{margin-left:10px;white-space:nowrap}
 .mention .mi{flex:none}
 /* While it works: the reply being written, the turn's line, thinking, and the strip's jobs. */
-.writing{display:contents}
 .live .e:empty{display:none}
 button.live{border:0;background:none;font-family:inherit;cursor:pointer;border-radius:var(--r-6)}
 button.live:hover{background:var(--hover);color:var(--tx)}
 .live.waits{color:var(--tx)}
 .thinking{align-self:stretch;display:flex;flex-direction:column;gap:4px;min-width:0;flex:none}
-.thought-now{max-height:160px;overflow-y:auto;margin-left:10px;padding:2px 4px 2px 14px;border-left:1px solid var(--line2);color:var(--mut);font-size:var(--fs-13);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
-.stepd .thought{color:var(--mut);padding-left:12px;border-left:1px solid var(--line);overflow-wrap:anywhere}
-.stepd .thought p{margin:0 0 6px}
 .work{max-height:min(46vh,420px);overflow-y:auto}
 .work>*{flex:none}
 .work-row .who{display:flex;flex-direction:column;gap:1px;flex:1;min-width:0}
@@ -587,7 +531,7 @@ button.live:hover{background:var(--hover);color:var(--tx)}
 .side-form textarea{flex:1;min-width:0;border:0;outline:0;background:none;color:var(--tx);font:inherit;resize:none}
 
 /* Pinned chapters. */
-.chapter{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:var(--fs-13);font-weight:600;margin-top:8px}
+.chapter{display:flex;align-items:center;gap:6px;color:var(--mut)}
 .pins-at{position:sticky;top:6px;z-index:3;align-self:flex-start;height:0;overflow:visible}
 .pins-at .btn{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-12);background:var(--card)}
 

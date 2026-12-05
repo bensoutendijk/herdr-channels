@@ -4,6 +4,7 @@
 // `oldStart` null means the place in the file isn't known (an edit not made yet), and no numbers are shown.
 // Plain functions with no DOM, so the tests run them in Node.
 import { highlightLines, langOfFile } from './highlight.js';
+import { ic } from './icons.js';
 import { esc } from './text.js';
 
 const CELLS = 4_000_000; // beyond this many pairs of lines, a change is shown as all out, all in
@@ -85,7 +86,7 @@ export function diffHtml(hunks, { max = 1500, file = '' } = {}) {
     const numbered = Number.isFinite(h.newStart) && Number.isFinite(h.oldStart);
     let o = h.oldStart;
     let w = h.newStart;
-    if (n && left > 0) rows.push('<span class="dl gap">⋯</span>');
+    if (n && left > 0) rows.push(`<span class="dl gap" aria-label="Lines not shown">${ic('more', 14)}</span>`);
     const painted = lang && left > 0 ? colours(h.lines, lang) : null;
     for (const [at, l] of h.lines.entries()) {
       const mark = l[0] === '+' || l[0] === '-' ? l[0] : l[0] === '\\' ? '\\' : ' ';
@@ -98,7 +99,7 @@ export function diffHtml(hunks, { max = 1500, file = '' } = {}) {
       rows.push(`<span class="dl${mark === '+' ? ' add' : mark === '-' ? ' del' : ''}">${numbered ? `<i class="no">${no}</i>` : ''}<i class="mk">${mark === ' ' ? ' ' : mark === '-' ? '−' : '+'}</i><span class="tx">${(painted ? painted[at] : esc(l.slice(1))) || ' '}</span></span>`);
     }
   });
-  if (over) rows.push(`<span class="dl gap">… ${over} more line${over === 1 ? '' : 's'}</span>`);
+  if (over) rows.push(`<span class="dl gap">${over} more line${over === 1 ? '' : 's'} not shown</span>`);
   return rows.length ? `<div class="dif">${rows.join('')}</div>` : '';
 }
 

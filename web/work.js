@@ -83,7 +83,7 @@ export function workHtml({ sid, th, live = {}, open = {}, unseen = null, cleared
     const at = todos.find((t) => t.state === 'in_progress');
     const shown = isOpen('todos', todos.length <= WORK.todosOpen);
     out.push(toggle('todos', shown, '', `${ic('list', 16)}<span class="n">To do</span><span class="d">${todos.length - left.length} of ${todos.length} done${at && !shown ? ` · ${esc(at.active || at.text)}` : ''}</span>`));
-    if (shown) out.push(`<div class="work-open todos">${todos.map((t) => `<div class="todo ${t.state === 'completed' ? 'done' : t.state === 'in_progress' ? 'now' : ''}"><span class="bx">${t.state === 'completed' ? ic('check', 9) : ''}</span><span>${esc(t.state === 'in_progress' ? t.active || t.text : t.text)}</span></div>`).join('')}</div>`);
+    if (shown) out.push(`<div class="work-open todos">${todos.map((t) => `<div class="todo ${t.state === 'completed' ? 'done' : t.state === 'in_progress' ? 'now' : ''}"><span class="bx"></span><span>${esc(t.state === 'in_progress' ? t.active || t.text : t.text)}</span></div>`).join('')}</div>`);
   }
   const job = (j) => {
     const f = live[j.id] ?? {};

@@ -163,7 +163,7 @@ function item(t, links) {
   const m = /^\[([ xX])\](?:\s+(.*))?$/.exec(t.text);
   if (!m) return `<li>${inline(t.text, links)}${t.more}</li>`;
   const done = m[1] !== ' ';
-  return `<li class="check${done ? ' done' : ''}"><span class="cbx" role="checkbox" aria-checked="${done}" aria-disabled="true">${done ? '✓' : ''}</span>${inline(m[2] ?? '', links)}${t.more}</li>`;
+  return `<li class="check${done ? ' done' : ''}"><span class="cbx" role="checkbox" aria-checked="${done}" aria-disabled="true"></span>${inline(m[2] ?? '', links)}${t.more}</li>`;
 }
 
 // A list that opens at lines[i]: items at its indent, lists inside items, code inside items, and blank lines
@@ -375,16 +375,17 @@ export function promptOptions(lines = []) {
   return out;
 }
 
-// How long something has been going: "42s", "5m 07s", "3h 05m", and in days once it is past one ("16d 14h").
+// A length of time, one way everywhere: "42s", "5m 7s", "3h 5m", and in days once it is past one ("16d 14h").
+const span = (s) => s < 60 ? `${s}s`
+  : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s`
+  : s < 86_400 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
+  : `${Math.floor(s / 86_400)}d ${Math.floor((s % 86_400) / 3600)}h`;
+
+// How long something has been going.
 export function running(iso, now = Date.now()) {
   const t = Date.parse(iso ?? '');
   if (!Number.isFinite(t)) return '';
-  const s = Math.max(0, Math.round((now - t) / 1000));
-  const two = (n) => String(n).padStart(2, '0');
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ${two(s % 60)}s`;
-  if (s < 86_400) return `${Math.floor(s / 3600)}h ${two(Math.floor((s % 3600) / 60))}m`;
-  return `${Math.floor(s / 86_400)}d ${Math.floor((s % 86_400) / 3600)}h`;
+  return span(Math.max(0, Math.round((now - t) / 1000)));
 }
 
 // "2m", "3h", "4d": how long ago, in the fewest characters.
@@ -415,7 +416,7 @@ export function age(iso, now = Date.now()) {
   const t = Date.parse(iso ?? '');
   if (!Number.isFinite(t)) return '';
   const min = Math.max(0, Math.round((now - t) / 60_000));
-  if (min < 1) return 'now';
+  if (min < 1) return 'just now';
   if (min < 60) return `${min}m`;
   if (min < 48 * 60) return `${Math.round(min / 60)}h`;
   return `${Math.round(min / 1440)}d`;
@@ -484,6 +485,5 @@ export function modelName(id) {
 // How long something took: "8s", "2m 3s", "1h 12m".
 export function took(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '';
-  const s = Math.max(1, Math.round(ms / 1000));
-  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return span(Math.max(1, Math.round(ms / 1000)));
 }

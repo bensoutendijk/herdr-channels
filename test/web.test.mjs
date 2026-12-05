@@ -219,7 +219,7 @@ test('a held question gives its options, and a time its age', () => {
   assert.deepEqual(promptOptions(['Which one?', '   - alpha: Choose alpha.', '   - beta']), [{ question: 'Which one?', options: [{ label: 'alpha', description: 'Choose alpha.' }, { label: 'beta', description: '' }] }]);
   assert.equal(promptOptions(['1. First?', '   - a', '2. Second?', '   - b']).length, 2);
   const now = Date.parse('2026-01-05T12:00:00Z');
-  assert.deepEqual(['2026-01-05T11:59:50Z', '2026-01-05T11:40:00Z', '2026-01-05T07:00:00Z', '2026-01-01T12:00:00Z'].map((t) => age(t, now)), ['now', '20m', '5h', '4d']);
+  assert.deepEqual(['2026-01-05T11:59:50Z', '2026-01-05T11:40:00Z', '2026-01-05T07:00:00Z', '2026-01-01T12:00:00Z'].map((t) => age(t, now)), ['just now', '20m', '5h', '4d']);
 });
 
 const question = { v: 1, id: 'aaaaaaaaaaaa', session_id: SID, kind: 'question', tool: 'AskUserQuestion', digest: 'd', asked_at: '2026-01-05T10:00:00.000Z', pid: process.pid, input: { questions: [{ question: 'Which carrier?', options: [{ label: 'UPS', description: 'Cheaper' }, { label: 'Both' }] }, { question: 'Which days?', multiSelect: true, options: [{ label: 'Mon' }, { label: 'Tue' }] }] } };
@@ -703,8 +703,8 @@ test('what a session left running drops off when it has ended, however the end i
   // A long wait reads in days, not hundreds of hours.
   const now = Date.parse('2026-01-22T00:00:00.000Z');
   assert.equal(running('2026-01-21T23:59:18.000Z', now), '42s');
-  assert.equal(running('2026-01-21T23:54:53.000Z', now), '5m 07s');
-  assert.equal(running('2026-01-21T20:55:00.000Z', now), '3h 05m');
+  assert.equal(running('2026-01-21T23:54:53.000Z', now), '5m 7s');
+  assert.equal(running('2026-01-21T20:55:00.000Z', now), '3h 5m');
   assert.equal(running('2026-01-05T09:10:00.000Z', now), '16d 14h');
   assert.equal(running('nonsense', now), '');
 });
