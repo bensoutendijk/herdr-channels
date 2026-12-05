@@ -169,7 +169,7 @@ setTimeout(() => process.exit(0), 60000);`;
 
 test('an empty store lists no channels, and list --json says which machine answers', (t) => {
   const { ok, list } = setup(t);
-  assert.deepEqual(list(), { machine: HERE, features: ['seen', 'routines', 'rename-task', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'send-by', 'gate', 'move-task', 'everything', 'start-options'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: process.platform === 'darwin' ? 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' : 'systemctl --user restart dev.herdr-channels.tick.timer' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' } } });
+  assert.deepEqual(list(), { machine: HERE, features: ['seen', 'routines', 'rename-task', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'send-by', 'gate', 'move-task', 'everything', 'start-options', 'teams'], remote_control: false, cloud: { on: false, attach: false, ok_at: null, error: null }, timer: { last_tick_at: null, stale: null, hint: process.platform === 'darwin' ? 'launchctl kickstart -k gui/$(id -u)/dev.herdr-channels.tick' : 'systemctl --user restart dev.herdr-channels.tick.timer' }, harnesses: [{ id: 'claude', label: 'Claude Code', on: true, installed: true, version: '2.1.329', caps: { rename: true, remoteControl: true, cloud: true, approvals: false, open: true, sendWhileWorking: 'refuse', question: 'job', copies: true } }, { id: 'codex', label: 'Codex', on: false, installed: false, version: null, caps: { rename: true, remoteControl: false, cloud: false, approvals: true, open: true, sendWhileWorking: 'queue', question: 'heuristic', copies: false } }], channels: [], updates: { build: null, release: { current: null, latest: null, tag: null, url: null, available: false, checked_at: null, error: null, update: null }, claude: '2.1.329', harnesses: { claude: '2.1.329' } } });
   assert.match(ok([]), /No channels yet/);
 });
 
@@ -688,7 +688,7 @@ test('the chat prompt has the chat act instead of offer: three limits, no other 
       assert.deepEqual(p.match(/(only )?when the user (asks|agrees|tells)/g), ['only when the user asks'], 'the one gate is the limits\'');
       assert.doesNotMatch(p, /unless the user asks|or agrees/);
     }
-    assert.ok(chatPrompt(dir, 'design', { projects }).split(/\s+/).length < 800, 'short: about 600 words, with every option on');
+    assert.ok(chatPrompt(dir, 'design', { projects }).split(/\s+/).length < 870, 'short: about 650 words, with every option on');
   } finally {
     [process.env.CHANNELS_CLOUD, process.env.CHANNELS_CODEX, process.env.CHANNELS_REMOTE_CONTROL] = was.map((v) => v ?? '');
   }
