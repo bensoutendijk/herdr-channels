@@ -291,3 +291,11 @@ they run is pull request 140, so it has no row.
 - Empty and search states said "No X found", "Nothing called", "Nothing here" → "No X yet" for empty lists, "Nothing matches …" for searches.
 - Placeholders and statuses ended in "…" or "." ("Add a task…", "Nothing printed yet.") → no ellipsis except for something under way, no full stop on one-line statuses; straight apostrophes made curly.
 - Dialogs: "What it's for" and "Instructions" named one field; "Delete"; "Archive channel"; routines titled "Routines in demo" → "Instructions" in both; "Delete routine"; "Archive #demo"; "Routines in #demo", and "Create routine" for a new one.
+- A reply was a string of separate bubbles (a heading alone in a pill, a table and a code block each inside a bubble) → its prose is one bubble, and a table, code block or picture stands on its own between bubbles; the reply being written is cut the same way, so nothing moves when it finishes
+- Inline code had a border and its own darker box, so table cells and paths read as buttons → a soft tint, no edge, 0.9em; a file path reads as a link
+- A task started with its name in bold and its id was named twice ("Add subtract Add subtract") → one link
+- Reading text was 14.5px and headings 16.5/14.5/13.5 by level → replies 15/1.5, # to ### 16, #### 15, ##### 13 muted, more space above a heading than below
+- Copy on a code block, a step and the message bar answered with a word by the pointer → the button itself reads "Copied" (or shows a tick) for 1.5 s; a block with no language has no empty bar
+- Opened steps were a left-ruled list with boxes of different widths and no icons → each step an icon and a 13px line, its count or time at the right, every detail in one box style at one inset; folds share one chevron that turns
+- Diff tints and the − count were colour literals and the Changes dialog used ▸ ▾ → tints from the theme, one style for a file line and its +N −N everywhere
+- Footnotes were drawn as a column of file-card text (a class shared with file cards) → a muted note line

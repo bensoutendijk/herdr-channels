@@ -10,12 +10,14 @@ const SEPARATOR = /^\s*\|?[\s:|-]*-[\s:|-]*\|\s*$/;
 export function tidyPartial(text) {
   const lines = `${text ?? ''}`.split('\n');
   let fence = null;
-  for (const l of lines) {
+  let opened = -1;
+  for (const [i, l] of lines.entries()) {
     const m = FENCE.exec(l);
     if (!m) continue;
-    if (!fence) fence = m[1];
-    else if (m[1][0] === fence[0] && m[1].length >= fence.length && l.trim() === m[1]) fence = null;
+    if (!fence) { fence = m[1]; opened = i; } else if (m[1][0] === fence[0] && m[1].length >= fence.length && l.trim() === m[1]) fence = null;
   }
+  // A block of code shows once its first line (and the language it names) is whole.
+  if (fence && opened === lines.length - 1) return lines.slice(0, -1).join('\n');
   if (fence) return lines.join('\n');
   // A table: nothing until the line under its head is there, then a row at a time.
   let from = lines.length;
@@ -23,12 +25,16 @@ export function tidyPartial(text) {
   if (from < lines.length) {
     const table = lines.slice(from);
     if (table.length < 2 || !SEPARATOR.test(table[1])) return lines.slice(0, from).join('\n');
-    if (table.length > 2 && !/\|\s*$/.test(table.at(-1))) lines[lines.length - 1] = `${table.at(-1)} |`;
+    // A row only begun ("|") waits; one cut mid-cell is closed.
+    if (table.length > 2 && /^\s*\|\s*$/.test(table.at(-1))) lines.pop();
+    else if (table.length > 2 && !/\|\s*$/.test(table.at(-1))) lines[lines.length - 1] = `${table.at(-1)} |`;
     return lines.join('\n');
   }
   let last = lines.pop() ?? '';
   if (/^\s*(#{1,6}|[-*+>]|\d+[.)]|`{1,3}|~{1,3})\s*$/.test(last)) last = '';
-  last = last.replace(/!?\[([^\]\n]*)\]\([^)\n]*$/, '$1');
+  // A picture shows when its address is whole (it stands on its own, so its words first would jump); a link's
+  // words show at once.
+  last = last.replace(/!\[[^\]\n]*(?:\]\([^)\n]*)?$/, '').replace(/\[([^\]\n]*)\]\([^)\n]*$/, '$1');
   // A backtick or ** with no partner yet.
   if ((last.match(/`/g)?.length ?? 0) % 2) last = last.endsWith('`') ? last.slice(0, -1) : `${last}\``;
   const code = last.replace(/`[^`]*`/g, '');

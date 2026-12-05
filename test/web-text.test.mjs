@@ -18,8 +18,8 @@ test('checklists, headings, rules, strikethrough, quotes and footnotes are drawn
   const list = html('- [x] done\n- [ ] to do');
   assert.match(list, /<li class="check done"><span class="cbx"[^>]*aria-checked="true"[^>]*>✓<\/span>done<\/li>/);
   assert.match(list, /<li class="check"><span class="cbx"[^>]*aria-checked="false"[^>]*><\/span>to do<\/li>/);
-  assert.equal(html('# One\n## Two\n### Three'), '<h3>One</h3><h4>Two</h4><h5>Three</h5>');
-  assert.equal(html('Title\n---'), '<h4>Title</h4>');
+  assert.equal(html('# One\n## Two\n### Three\n#### Four\n##### Five'), '<h3>One</h3><h3>Two</h3><h3>Three</h3><h4>Four</h4><h5>Five</h5>');
+  assert.equal(html('Title\n---'), '<h3>Title</h3>');
   assert.equal(html('---'), '<hr>');
   assert.equal(html('* * *'), '<hr>');
   assert.deepEqual(blocksOf('a\n\n---\n\nb'), ['a', '---\nb']);
@@ -27,7 +27,7 @@ test('checklists, headings, rules, strikethrough, quotes and footnotes are drawn
   assert.equal(html('> - a\n> - b'), '<blockquote><ul><li>a</li><li>b</li></ul></blockquote>');
   assert.equal(html('> > deep'), '<blockquote><blockquote>deep</blockquote></blockquote>');
   assert.match(html('Said.[^1]'), /Said\.<sup class="fnref">1<\/sup>/);
-  assert.match(html('[^1]: Where.'), /<p class="fn"><sup>1<\/sup> Where\.<\/p>/);
+  assert.match(html('[^1]: Where.'), /<p class="fnote"><sup>1<\/sup> Where\.<\/p>/);
   assert.match(html('| a | b |\n|:-:|--:|\n| 1 | 2 |'), /<th class="al-c">a<\/th><th class="al-r">b<\/th>/);
   // A fence closes only on its own mark, so one can hold another.
   assert.equal(html('````\n```\nx\n```\n````'), codeHtml('```\nx\n```'));

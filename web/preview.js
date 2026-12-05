@@ -4,7 +4,7 @@
 import { ic } from './icons.js';
 import { withKeys } from './keys.js';
 import { highlight, langOfFile } from './highlight.js';
-import { blockHtml, blocksOf, esc } from './text.js';
+import { esc, mdHtml } from './text.js';
 
 export const PREVIEW = { text: 1024 * 1024, fetch: 20 * 1024 * 1024, rows: 500, cols: 50 };
 const extOf = (name) => /\.([^./]+)$/.exec(`${name ?? ''}`)?.[1].toLowerCase() ?? '';
@@ -46,7 +46,7 @@ export function parseTable(text, sep = ',') {
 // A file's text as it is meant to be read: markdown drawn, a table as a table; else (or with `source`) as written.
 export function richHtml(name, text, { source = false } = {}) {
   const ext = extOf(name);
-  if (!source && (ext === 'md' || ext === 'markdown')) return `<div class="pv-md bub">${blocksOf(text).map((b) => blockHtml(b, (s) => s).html).join('')}</div>`;
+  if (!source && (ext === 'md' || ext === 'markdown')) return `<div class="pv-md">${mdHtml(text)}</div>`;
   if (!source && (ext === 'csv' || ext === 'tsv')) {
     const [head = [], ...rows] = parseTable(text, ext === 'tsv' ? '\t' : ',');
     const cut = (r) => r.slice(0, PREVIEW.cols);

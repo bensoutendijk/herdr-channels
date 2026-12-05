@@ -44,7 +44,7 @@ import { highlight } from './highlight.js';
 import { ic, st } from './icons.js';
 import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
 import { jobsOf, workHtml as stripHtml } from './work.js';
-import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
+import { age, blockHtml, blocksOf, dayLine, mdHtml, pieceHtml, pieces, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
 import { answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
 import { joinWords, listen, listMics, openMic, unheard, WHY } from './voice.js';
 import { keys, MAC, withKeys } from './keys.js';
@@ -699,19 +699,26 @@ function labelFor(t) {
   return `<a class="slabel${t.dismissed ? ' done' : ''}" href="${esc(href({ pane: 'tasks', task: refOf(t) }))}" data-nav><span class="corner">${ic('corner', 14)}</span>${ringOf(t)}<span class="nm">${esc(t.name || 'Task')}</span>${words ? `<span class="stt">·</span><span class="stt ${stateClass(t)}">${words}</span>` : ''}</a>`;
 }
 
-function bubbles(text, links) {
-  return blocksOf(text).map((b) => blockHtml(b, links));
-}
+// The chevron of every fold in a conversation: one icon, turned a quarter when the fold is open (talk.css).
+const CHEV = `<span class="chev">${ic('right', 14)}</span>`;
+// What the person said: one bubble whole, its code and tables inside it.
+const saidHtml = (text, links) => `<div class="bub prose">${blocksOf(text).map((b) => blockHtml(b, links).html).join('')}</div>`;
+// A reply's pieces: its prose in bubbles, a table, code or picture standing on its own between them (text.js pieces).
+const replyHtml = (text, links) => pieces(text, links).map((p) => pieceHtml(p, 'bub prose'));
 
 // One step of work, opened: what it did in a line, then the command and what it printed, or the lines of a file it
 // changed.
+// Each kind of step by its icon.
+const STEP_ICON = { command: 'term', read: 'file', fetch: 'link', edit: 'pencil', write: 'pencil', search: 'search', agent: 'chat', workflow: 'flow', send: 'out', ask: 'reply', thought: 'list', tool: 'wrench' };
 function stepHtml(s) {
   const d = s.detail;
-  const changes = s.add != null ? ` ${countHtml(s)}` : '';
   const about = [s.kind === 'agent' && s.agent && s.agent !== 'general-purpose' ? s.agent : '', s.kind === 'agent' ? modelName(s.model) : '', s.kind === 'agent' && s.ms != null ? took(s.ms) : '', s.note ?? ''].filter(Boolean).join(' · ');
-  if (s.kind === 'thought') return `<div class="stepd"><span class="s">Thought</span>${d?.out ? `<div class="thought">${bubbles(d.out, (x) => x).map((b) => b.html).join('')}</div>` : ''}</div>`;
-  const head = `<span class="s">${esc(s.running ? doingWords(s.verb) : s.verb)} <b>${esc(s.what)}</b>${changes}${about ? ` <span class="mut">· ${esc(about)}</span>` : ''}${s.failed ? ' <span class="warn-tx">· failed</span>' : ''}</span>`;
-  if (!d) return head;
+  // One line: its icon, what it did, and at the right how much it changed or how long it took.
+  const line = (words, side = '') => `<span class="s"><span class="step-ic">${ic(STEP_ICON[s.kind] ?? 'wrench', 14)}</span><span class="step-w">${words}</span>${side ? `<span class="step-x">${side}</span>` : ''}</span>`;
+  if (s.kind === 'thought') return `<div class="stepd">${line('Thought')}${d?.out ? `<div class="sbody"><div class="thought">${mdHtml(d.out)}</div></div>` : ''}</div>`;
+  const side = [s.add != null ? countHtml(s) : '', about ? esc(about) : ''].filter(Boolean).join(' · ');
+  const head = line(`${esc(s.running ? doingWords(s.verb) : s.verb)} <b>${esc(s.what)}</b>${s.failed ? ' <span class="warn-tx">· failed</span>' : ''}`, side);
+  if (!d) return `<div class="stepd">${head}</div>`;
   const body = [];
   if (d.file) body.push(`<span class="sfile">${esc(d.file)}</span>`);
   const copyable = (pre) => `<div class="cpw"><button type="button" class="code-cp" data-act="pre-copy">Copy</button>${pre}</div>`;
@@ -729,7 +736,7 @@ function stepHtml(s) {
   if (d.out && !quiet && !d.links?.length) body.push(copyable(`<pre class="scode out">${esc(d.out)}</pre>`));
   // Never opens onto nothing.
   if (!body.length && !s.running) body.push('<span class="mut">It answered with nothing to show here.</span>');
-  return `<div class="stepd">${head}${body.join('')}</div>`;
+  return `<div class="stepd">${head}<div class="sbody">${body.join('')}</div></div>`;
 }
 // What an opened run of work is asked for again by: it changes when a step of it ends or changes.
 const stepsSig = (steps) => JSON.stringify(steps.map((s) => [s.what, s.running ?? false, s.failed ?? false, s.add, s.ms]));
@@ -772,7 +779,7 @@ function diffViewHtml(o) {
   const tab = git ? o.tab ?? (git.length || !edited.length ? 'git' : 'edits') : 'edits';
   const files = tab === 'git' ? git : edited;
   const total = sum(files);
-  const section = (f) => `<details class="dfile"${files.length <= 5 || o.file === f.full ? ' open' : ''}><summary><span class="n">${esc(f.file)}</span>${f.made ? '<span class="tag">new</span>' : f.gone ? '<span class="tag">deleted</span>' : ''}${countHtml(f)}</summary>${f.binary ? '<span class="help">Not text, or too large to show.</span>' : diffHtml(f.hunks, { file: f.full }) ||'<span class="help">No lines changed.</span>'}${f.cut ? `<span class="help">${f.cut} more lines not shown.</span>` : ''}</details>`;
+  const section = (f) => `<details class="dfile"${files.length <= 5 || o.file === f.full ? ' open' : ''}><summary>${CHEV}<span class="n">${esc(f.file)}</span>${f.made ? '<span class="tag">new</span>' : f.gone ? '<span class="tag">deleted</span>' : ''}${countHtml(f)}</summary>${f.binary ? '<span class="help">Not text, or too large to show.</span>' : diffHtml(f.hunks, { file: f.full }) ||'<span class="help">No lines changed.</span>'}${f.cut ? `<span class="help">${f.cut} more lines not shown.</span>` : ''}</details>`;
   const note = !d ? '' : tab === 'git' ? `What differs in the folder from ${esc(d.git.base)}.${d.git.more ? ` ${d.git.more} more files not shown.` : ''}` : o.runs ? 'What was edited in this turn.' : `The edits made in this conversation. Changes made by commands aren’t among them.${d.git?.why ? ` ${esc(d.git.why)}` : ''}`;
   const tabs = git ? `<div class="dtabs" role="tablist">${[['git', 'In the folder'], ['edits', 'Edited here']].map(([k, label]) => `<button type="button" class="btn${tab === k ? ' on' : ''}" role="tab" aria-selected="${tab === k}" data-act="diff-tab" data-tab="${k}">${label}</button>`).join('')}</div>` : '';
   return `<div class="scrim" data-act="close-overlay"><div class="dlg diff-dlg" role="dialog" aria-label="Changes"><div class="dlg-hd"><span style="flex:1">Changes ${files.length ? `<span class="mut">${files.length} file${files.length === 1 ? '' : 's'}</span> ${countHtml(total)}` : ''}</span><button type="button" class="ib sm" data-act="close-overlay" data-force aria-label="Close" title="${withKeys('Close', 'esc')}">${ic('x', 16)}</button></div><div class="dlg-bd">${tabs}${o.loading ? '<span class="help">Reading the changes…</span>' : o.error ? `<span class="err">${esc(o.error)}</span>` : `<span class="help">${note}</span>${files.map(section).join('') || '<span class="help">No changes.</span>'}`}</div></div></div>`;
@@ -813,8 +820,8 @@ function mineHtml(it, { cls = '', attrs = '', cap = '', bar = true, sid = null }
   const acts = bar ? actbar(it.at, { sid, id: it.id }) : '';
   const { quote, text } = quoted(it.text);
   // A slash command reads as one: its name as it was typed, then its arguments.
-  if (it.cmd) return `<div class="msg me${cls}" ${attrs} data-kind="me"><div class="bub"><p><span class="sl">/${esc(it.cmd.name)}</span>${it.cmd.args ? ` ${esc(it.cmd.args)}` : ''}</p></div>${cap}${acts}</div>`;
-  return `<div class="msg me${cls}" ${attrs} data-kind="me">${quote ? `<div class="quote"><span class="bar"></span>${ic('reply', 14)}<span class="qt">${esc(quote)}</span></div>` : ''}${filesHtml(it.files)}${text ? `<div class="bub">${bubbles(text, (s) => s).map((b) => b.html).join('')}</div>` : ''}${cap}${acts}</div>`;
+  if (it.cmd) return `<div class="msg me${cls}" ${attrs} data-kind="me"><div class="bub prose"><p><span class="sl">/${esc(it.cmd.name)}</span>${it.cmd.args ? ` ${esc(it.cmd.args)}` : ''}</p></div>${cap}${acts}</div>`;
+  return `<div class="msg me${cls}" ${attrs} data-kind="me">${quote ? `<div class="quote"><span class="bar"></span>${ic('reply', 14)}<span class="qt">${esc(quote)}</span></div>` : ''}${filesHtml(it.files)}${text ? saidHtml(text, (s) => s) : ''}${cap}${acts}</div>`;
 }
 
 // What to do about an error that ends a turn, where there is something to do.
@@ -839,7 +846,7 @@ function errorActionsHtml(it, last, box, wait) {
 }
 
 // A plan the session asks to start on, as the form above the message box: the plan whole, then yes or no.
-const planDock = (plan, who, yes, no) => `<div class="dock" role="group" aria-label="${who} asks to start on a plan"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('file', 16)}</span><span>${who} has a plan. Start on it?</span></div><div class="plan-bd dock-plan">${bubbles(plan, (s) => s).map((b) => b.html).join('')}</div><div class="btns"><button class="btn pri" data-go ${yes}>Start on the plan</button><button class="btn" ${no}>Keep planning</button><span class="help" style="flex:1;text-align:right">Or say what to change below.</span></div></div>`;
+const planDock = (plan, who, yes, no) => `<div class="dock" role="group" aria-label="${who} asks to start on a plan"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('file', 16)}</span><span>${who} has a plan. Start on it?</span></div><div class="plan-bd dock-plan">${mdHtml(plan)}</div><div class="btns"><button class="btn pri" data-go ${yes}>Start on the plan</button><button class="btn" ${no}>Keep planning</button><span class="help" style="flex:1;text-align:right">Or say what to change below.</span></div></div>`;
 
 // A conversation's items as HTML. `chat` is the channel whose chat this is (null for a task's own view).
 function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
@@ -867,7 +874,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     const pinned = th.session ? pins.get(th.session, it.id) : null;
     if (pinned) out.push(`<div class="chapter">${ic('pin', 14)}<span>${esc(pinned.title)}</span></div>`);
     if (it.t === 'me') {
-      if (idx === first) { out.push(`<div class="brief" ${mark}><span style="display:flex;gap:8px;align-items:center">${ic('file', 16)}<b>Brief</b></span><span>${bubbles(it.text, links).map((b) => b.html).join('')}</span></div>`); return; }
+      if (idx === first) { out.push(`<div class="brief" ${mark}><span style="display:flex;gap:8px;align-items:center">${ic('file', 16)}<b>Brief</b></span><div class="brief-bd">${mdHtml(it.text, links)}</div></div>`); return; }
       out.push(mineHtml(it, { cls: hl, attrs: `${mark} data-mid="${esc(it.id)}"`, sid: th.session }));
     } else if (it.t === 'peer' || (it.t === 'relay' && it.via === 'chat')) {
       // Another session's words, never yours: the channel's chat writing to its task, or a session that messaged
@@ -879,7 +886,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       out.push(mineHtml(it, { sid: th.session, cls: `${it.via === 'panel' ? '' : ' relay'}${hl}`,attrs: `${mark} data-mid="${esc(it.id)}"`, cap: it.via === 'panel' ? '' : `<span class="cap">${ic('chat', 14)}You, passed on by ${it.channel ? `the #${esc(it.channel)} chat` : 'the chat'}</span>` }));
     } else if (it.t === 'ai') {
       seen.clear();
-      for (const b of bubbles(it.text, links)) out.push(`<div class="msg${b.wide ? ' wide' : ''}${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="ai"><div class="bub">${b.html}</div>${actbar(it.at, { sid: th.session, id: it.id, ai: true })}</div>`);
+      out.push(`<div class="msg reply${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="ai">${replyHtml(it.text, links).join('')}${actbar(it.at, { sid: th.session, id: it.id, ai: true })}</div>`);
       lastSeen = [...seen];
     } else if (it.t === 'steps') {
       const open = S.open.has(it.id);
@@ -888,7 +895,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       const going = th.working ? it.steps.filter((s) => s.running).length : 0;
       edits.push(...it.steps.filter((s) => s.path && s.add != null).map((s) => ({ ...s, run: it.id })));
       const lines = it.steps.filter((s) => s.add != null);
-      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}">${ic(open ? 'down' : 'right', 14)}<span>${esc(it.line || `${it.steps.length} steps`)}${lines.length ? ` ${countHtml(sum(lines))}` : ''}${going ? ` · ${going} still running` : ''}</span></button>`);
+      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}" aria-expanded="${open}">${CHEV}<span>${esc(it.line || `${it.steps.length} steps`)}${lines.length ? ` ${countHtml(sum(lines))}` : ''}${going ? ` · ${going} still running` : ''}</span></button>`);
       if (it.pics?.length && th.session) out.push(`<div class="msg pics">${picsHtml(th.session, it.pics)}</div>`);
       if (open) {
         const sig = stepsSig(it.steps);
@@ -900,7 +907,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'routine') {
       // A routine's run is a line, not a message of yours: what it asked opens under it.
       const open = S.open.has(it.id);
-      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}" id="m-${esc(it.id)}" aria-expanded="${open}">${ic(open ? 'down' : 'right', 14)}<span>Routine <b>${esc(it.name)}</b> · ${esc(it.why)}</span></button>`);
+      out.push(`<button class="fold" data-act="fold" data-id="${esc(it.id)}" id="m-${esc(it.id)}" aria-expanded="${open}">${CHEV}<span>Routine <b>${esc(it.name)}</b> · ${esc(it.why)}</span></button>`);
       if (open) out.push(`<div class="steps rt-prompt">${esc(it.text)}</div>`);
     } else if (it.t === 'started' || it.t === 'notice') {
       const t = it.t === 'started' ? taskByRef(it.ref) : it.task ? taskByRef(it.task) : null;
@@ -919,7 +926,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
       out.push(`<div class="msg wide shout"><div class="code"><div class="code-hd"><span>${running ? 'Running' : it.stopped ? 'Shell · Stopped' : it.failed ? 'Shell · Failed' : 'Shell'}</span>${it.out ? '<button class="code-cp" data-act="code-copy">Copy</button>' : ''}</div><pre data-end>${it.out ? esc(it.out) : `<span class="mut">${running ? 'Nothing printed yet' : 'Printed nothing'}</span>`}</pre></div></div>`);
     } else if (it.t === 'out') {
       // What a command printed: a line under it when it is one line, else its text (as markdown when it is).
-      if (it.md) for (const b of bubbles(it.text, (s) => s)) out.push(`<div class="msg wide" data-kind="ai"><div class="bub">${b.html}</div></div>`);
+      if (it.md) out.push(`<div class="msg reply" data-kind="ai">${replyHtml(it.text, (s) => s).join('')}</div>`);
       else if (!it.text.includes('\n') && it.text.length <= 200) out.push(`<div class="outl${it.failed ? ' warn-tx' : ''}" ${mark}>${esc(it.text).replace(/`([^`]+)`/g, '<b>$1</b>')}</div>`);
       else out.push(`<div class="msg wide shout" ${mark}><div class="code"><div class="code-hd"><span>${it.name ? `/${esc(it.name)}` : 'Command'}</span><button class="code-cp" data-act="code-copy">Copy</button></div><pre>${esc(it.text)}</pre></div></div>`);
     } else if (it.t === 'info') {
@@ -933,12 +940,12 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'plan') {
       const waiting = it.state === 'asked' && (chat ? chatPrompt(chat)?.plan : task && (taskAsk(task)?.plan || S.reads.get(refOf(task))?.summary?.prompt?.plan));
       if (waiting && idx === items.length - 1) return; // it is in the form above the message box
-      out.push(`<div class="plan" ${mark}><div class="plan-hd">${ic('file', 14)}<span>Plan</span><span class="sp"></span><span class="mut">${it.state === 'approved' ? 'Approved' : it.state === 'declined' ? 'Not approved' : 'Not answered yet'}</span></div><div class="plan-bd">${bubbles(it.text, links).map((b) => b.html).join('')}</div></div>`);
+      out.push(`<div class="plan" ${mark}><div class="plan-hd">${ic('file', 14)}<span>Plan</span><span class="sp"></span><span class="mut">${it.state === 'approved' ? 'Approved' : it.state === 'declined' ? 'Not approved' : 'Not answered yet'}</span></div><div class="plan-bd">${mdHtml(it.text, links)}</div></div>`);
     } else if (it.t === 'stopped') {
       out.push(`<div class="notice">${ic('stopc', 14)}<span>You stopped this</span></div>`);
     } else if (it.t === 'asked') {
       if (chat && chatPrompt(chat) && idx === items.length - 1) return; // it is the form above the message box
-      for (const q of it.questions) out.push(`<div class="msg" ${mark}><div class="bub"><p>${esc(q.question)}</p>${q.options.length ? `<ul>${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? `: ${esc(o.description)}` : ''}</li>`).join('')}</ul>` : ''}</div></div>`);
+      for (const q of it.questions) out.push(`<div class="msg reply" ${mark}><div class="bub prose"><p>${esc(q.question)}</p>${q.options.length ? `<ul>${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? `: ${esc(o.description)}` : ''}</li>`).join('')}</ul>` : ''}</div></div>`);
     }
   });
   if (!th?.working) changed();
@@ -961,7 +968,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     const writing = whole && !(last?.t === 'ai' && whole.trim().endsWith(last.text));
     if (writing) {
       S.links.set(sid, links);
-      out.push(`<div class="writing" data-writing="${esc(sid)}">${writingHtml(sid).join('')}</div>`);
+      out.push(`<div class="msg reply writing" data-kind="ai" data-writing="${esc(sid)}">${writingHtml(sid).join('')}</div>`);
     }
     // Its reply is done and only what it left running keeps it going: the strip says that, not "Working".
     const behind = !whole && !pending.length && th?.replied && jobsOf(th, S.live.get(sid) ?? {}).running.length;
@@ -981,7 +988,8 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
 // The turn under way: each call it waits on, how long for, and what a command has printed so far; or just how long
 // it has been working.
 const clock = (at) => (at ? `<span class="e" data-since="${esc(at)}">${elapsed(at)}</span>` : '');
-const writingHtml = (sid) => bubbles(tidyPartial(pacer.text(sid)), S.links.get(sid) ?? ((x) => x)).map((b) => `<div class="msg${b.wide ? ' wide' : ''}"><div class="bub">${b.html}</div></div>`);
+// Drawn as the finished reply is, piece for piece, so it takes the reply's place without anything moving.
+const writingHtml = (sid) => replyHtml(tidyPartial(pacer.text(sid)), S.links.get(sid) ?? ((x) => x));
 // More of a reply shown: only its own bubbles are touched, and a chat read at its end stays there.
 const pacer = createPacer({
   draw: (sid) => {
@@ -1013,7 +1021,7 @@ function progressed({ session, ...at }) {
 function liveHtml(th, sid) {
   const calls = th?.working ? (th.running ?? []).slice(-4) : [];
   const open = S.open.has(`think:${sid}`);
-  if (!calls.length) return [turnLine({ sid: sid ?? '', spin: st.w, clock: clock(th?.turnAt), at: S.doing.get(sid), open, chevron: ic(open ? 'down' : 'right', 14) })];
+  if (!calls.length) return [turnLine({ sid: sid ?? '', spin: st.w, clock: clock(th?.turnAt), at: S.doing.get(sid), open, chevron: CHEV })];
   return calls.map((c) => {
     // A command or helper the turn waits on can be left running beside it.
     const aside = ['Bash', 'Agent', 'Task'].includes(c.tool) && !c.background && canQueue(S.data?.hosted?.[th.session]) ? `<button type="button" class="lk bgrun" data-act="run-bg" data-sid="${esc(th.session)}" data-use="${esc(c.use)}" title="Leave it running, and let the turn go on">Run in background</button>` : '';
@@ -1191,7 +1199,7 @@ function hostLinesHtml(sid, what, said = null) {
 }
 
 // A request the page holds whole (web/ask.js): the chat's, or a task's that the session host runs.
-const heldAsk = (p, who) => askHtml(p, { who, state: S.asks.get(p.id), typed: S.typed, md: (text) => bubbles(text, (s) => s).map((b) => b.html).join(''), mod: keys('mod+enter') });
+const heldAsk = (p, who) => askHtml(p, { who, state: S.asks.get(p.id), typed: S.typed, md: (text) => mdHtml(text), mod: keys('mod+enter') });
 const askOf = (id) => Object.values(S.data?.chat_prompts ?? {}).find((p) => p.id === id) ?? null;
 const taskAsk = (t) => (t?.session_id && !t.dismissed ? S.data?.chat_prompts?.[t.session_id] ?? null : null);
 const askStateOf = (id) => { if (!S.asks.has(id)) S.asks.set(id, askState()); return S.asks.get(id); };
@@ -1810,28 +1818,49 @@ function tip(text) {
   el.style.top = `${S.pt.y}px`;
   el.hidden = false;
   clearTimeout(tip.timer);
-  tip.timer = setTimeout(() => { el.hidden = true; }, 1300);
+  tip.timer = setTimeout(() => { el.hidden = true; }, 1500);
 }
+// A copy button answers on itself: "Copy" reads "Copied" (an icon button shows a tick) for a moment. Copying from a
+// menu, or anything without a button of its own, says so by the pointer.
 async function copy(text, said = 'Copied') {
+  const btn = S.acting?.matches?.('button, a.code-cp') && !S.acting.closest('.pop, #menu') ? S.acting : null;
+  let ok = true;
   try { await navigator.clipboard.writeText(text); } catch {
     const ta = Object.assign(document.createElement('textarea'), { value: text });
     ta.style.cssText = 'position:fixed;opacity:0';
     document.body.append(ta);
     ta.select();
-    try { document.execCommand('copy'); } catch { said = 'Couldn’t copy'; }
+    try { document.execCommand('copy'); } catch { said = 'Couldn’t copy'; ok = false; }
     ta.remove();
   }
-  tip(said);
+  if (ok && btn) copiedOn(btn, said); else tip(said);
+}
+function copiedOn(btn, said) {
+  if (btn.copied) return;
+  const icon = Boolean(btn.querySelector('svg'));
+  const was = { html: btn.innerHTML, label: btn.getAttribute('aria-label'), title: btn.getAttribute('title') };
+  btn.copied = true;
+  if (icon) btn.innerHTML = ic('check', 14); else btn.textContent = said;
+  if (was.label != null) btn.setAttribute('aria-label', said);
+  if (was.title != null) btn.setAttribute('title', said);
+  btn.classList.add('done');
+  setTimeout(() => {
+    btn.copied = false;
+    btn.innerHTML = was.html;
+    btn.classList.remove('done');
+    if (was.label != null) btn.setAttribute('aria-label', was.label);
+    if (was.title != null) btn.setAttribute('title', was.title);
+  }, 1500);
 }
 const selectionIn = (el) => { const s = getSelection(); return s && !s.isCollapsed && s.anchorNode && el.contains(s.anchorNode) && el.contains(s.focusNode) ? s.toString().trim() : ''; };
 
 // A message's words as drawn, without the headings and buttons of its code blocks.
 function wordsOf(msg) {
-  const bub = msg.querySelector('.bub');
-  if (!bub) return '';
-  const heads = [...bub.querySelectorAll('.code-hd')];
+  // A reply is its pieces: bubbles of prose, and the tables, code and pictures between them.
+  const parts = [...msg.children].filter((el) => el.matches('.bub, .tw, .code, .pic'));
+  const heads = parts.flatMap((p) => [...p.querySelectorAll('.code-hd')]);
   for (const h of heads) h.style.display = 'none';
-  const text = bub.innerText.trim();
+  const text = parts.map((p) => p.innerText.trim()).filter(Boolean).join('\n\n');
   for (const h of heads) h.style.display = '';
   return text;
 }
@@ -2286,7 +2315,7 @@ const clearedAt = (sid) => { try { return Number(localStorage.getItem(`cleared:$
 function workHtml(sid, th) {
   // The host that runs a session can end one of these; one running anywhere else is stopped there.
   const here = S.data?.hosted?.[sid] && !S.data.hosted[sid].down && !S.data.hosted[sid].old;
-  return stripHtml({ sid, th, live: S.live.get(sid) ?? {}, open: S.workOpen, unseen: S.unseen.get(sid) ?? null, cleared: clearedAt(sid), stoppable: (j) => Boolean(here) && !j.fg, md: (text) => bubbles(text, (x) => x).map((b) => b.html).join('') });
+  return stripHtml({ sid, th, live: S.live.get(sid) ?? {}, open: S.workOpen, unseen: S.unseen.get(sid) ?? null, cleared: clearedAt(sid), stoppable: (j) => Boolean(here) && !j.fg, md: (text) => mdHtml(text) });
 }
 // The conversations on screen that have something running are asked how it is going: every second for a command the
 // turn waits on (every few for one on another computer), every three for what runs beside it.
@@ -2760,7 +2789,7 @@ const side = createSide({
   target: sideTarget,
   shown: () => ['say', 'tsay'].map((box) => sideTarget(box)?.sid).filter(Boolean),
   ask: (body) => post('side', body, { quiet: true }),
-  md: (text) => bubbles(text, (x) => x).map((b) => b.html).join(''),
+  md: (text) => mdHtml(text),
   host: () => $('#app'),
 });
 function openSide(box, question = '') {
@@ -3353,7 +3382,7 @@ function start() {
     const nav = e.target.closest('[data-nav]');
     if (nav && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(nav.getAttribute('href')); return; }
     const el = e.target.closest('[data-act]');
-    if (el && ACTS[el.dataset.act]) { if ((el.tagName === 'BUTTON' && el.type !== 'submit') || el.getAttribute('href') === '#') e.preventDefault(); ACTS[el.dataset.act](el, e); return; }
+    if (el && ACTS[el.dataset.act]) { if ((el.tagName === 'BUTTON' && el.type !== 'submit') || el.getAttribute('href') === '#') e.preventDefault(); S.acting = el; try { ACTS[el.dataset.act](el, e); } finally { S.acting = null; } return; }
     if (S.overlay?.kind === 'pages') { S.overlay = null; render(); }
   });
   app.addEventListener('mousedown', (e) => {

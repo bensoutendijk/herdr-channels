@@ -146,7 +146,8 @@ function cells(line) {
 
 // A fenced block that opens at lines[i]: its HTML and the line after it. Its own indent comes off every line.
 // A block of code: what it is written in when the fence says, a button to copy it, and the code.
-export const codeHtml = (code, lang = '') => `<div class="code"><div class="code-hd"><span>${esc(lang)}</span><button type="button" class="code-cp" data-act="code-copy">Copy</button></div><pre>${highlight(code, lang)}</pre></div>`;
+// With no language named there is no label: Copy sits in the block's corner instead of over an empty bar.
+export const codeHtml = (code, lang = '') => `<div class="code${lang ? '' : ' bare'}"><div class="code-hd"><span>${esc(lang)}</span><button type="button" class="code-cp" data-act="code-copy">Copy</button></div><pre>${highlight(code, lang)}</pre></div>`;
 function fenced(lines, i) {
   const pad = indentOf(lines[i]);
   const open = FENCE.exec(lines[i])[1];
@@ -199,17 +200,25 @@ function list(lines, i, links) {
 // One block to HTML, and whether it wants a wide bubble (a table or code).
 export function blockHtml(block, links) {
   const lines = block.split('\n');
-  const html = [];
+  const parts = [];
+  // A piece of prose, or a card that stands on its own (a table, a block of code, a picture alone on its line).
+  const html = { push: (h, card = false) => parts.push({ html: h, card }) };
   let wide = false;
   let i = 0;
   const para = [];
-  const flushPara = () => { if (para.length) html.push(`<p>${para.map((l) => inline(l, links)).join('<br>')}</p>`); para.length = 0; };
+  const flushPara = () => {
+    if (!para.length) return;
+    const body = para.map((l) => inline(l, links)).join('<br>');
+    para.length = 0;
+    if (PICTURES.test(body)) html.push(`<div class="pic">${body}</div>`, true);
+    else html.push(`<p>${body}</p>`);
+  };
   while (i < lines.length) {
     const line = lines[i];
     if (FENCE.test(line)) {
       flushPara();
       const f = fenced(lines, i);
-      html.push(f.html);
+      html.push(f.html, true);
       i = f.next;
       wide = true;
       continue;
@@ -221,17 +230,17 @@ export function blockHtml(block, links) {
       i += 2;
       const rows = [];
       while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
-      html.push(`<div class="tw"><table class="tbl"><thead><tr>${head.map((c, n) => `<th${align[n] ?? ''}>${inline(c, links)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c, n) => `<td${align[n] ?? ''}>${inline(c, links)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      html.push(`<div class="tw"><table class="tbl"><thead><tr>${head.map((c, n) => `<th${align[n] ?? ''}>${inline(c, links)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c, n) => `<td${align[n] ?? ''}>${inline(c, links)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`, true);
       wide = true;
       continue;
     }
-    if (para.length && /^\s{0,3}(=+|-{3,})\s*$/.test(line)) { const title = para.pop(); flushPara(); const tag = line.trim()[0] === '=' ? 'h3' : 'h4'; html.push(`<${tag}>${inline(title, links)}</${tag}>`); i++; continue; }
+    if (para.length && /^\s{0,3}(=+|-{3,})\s*$/.test(line)) { const title = para.pop(); flushPara(); html.push(`<h3>${inline(title, links)}</h3>`); i++; continue; }
     if (RULE.test(line)) { flushPara(); html.push('<hr>'); i++; continue; }
     if (!para.length && INDENTED.test(line) && line.trim() && (i === 0 || !lines[i - 1].trim() || /^#{1,6}\s/.test(lines[i - 1]))) {
       const body = [];
       while (i < lines.length && (INDENTED.test(lines[i]) || !lines[i].trim())) body.push(lines[i++].replace(INDENTED, ''));
       while (body.length && !body[body.length - 1].trim()) body.pop();
-      html.push(codeHtml(body.join('\n')));
+      html.push(codeHtml(body.join('\n')), true);
       wide = true;
       continue;
     }
@@ -244,26 +253,49 @@ export function blockHtml(block, links) {
       continue;
     }
     const h = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line);
-    if (h) { flushPara(); const tag = h[1].length === 1 ? 'h3' : h[1].length === 2 ? 'h4' : 'h5'; html.push(`<${tag}>${inline(h[2], links)}</${tag}>`); i++; continue; }
+    if (h) { flushPara(); const tag = h[1].length <= 3 ? 'h3' : h[1].length === 4 ? 'h4' : 'h5'; html.push(`<${tag}>${inline(h[2], links)}</${tag}>`); i++; continue; }
     if (/^\s{0,3}>/.test(line)) {
       flushPara();
       const said = [];
       while (i < lines.length && /^\s{0,3}>/.test(lines[i])) said.push(lines[i++].replace(/^\s{0,3}> ?/, ''));
       // What is quoted is markdown too: lists, code and quotes within it. A plain line or two stays bare.
       const inner = blocksOf(said.join('\n')).map((x) => blockHtml(x, links));
+      // Inside a quote, a table or code is part of what is quoted, not a card of its own.
       const one = inner.length === 1 ? /^<p>((?:(?!<\/?p>)[\s\S])*)<\/p>$/.exec(inner[0].html) : null;
       html.push(`<blockquote>${one ? one[1] : inner.map((x) => x.html).join('')}</blockquote>`);
       wide = wide || inner.some((x) => x.wide);
       continue;
     }
     const foot = /^\[\^([\w-]{1,24})\]:\s*(.*)$/.exec(line);
-    if (foot) { flushPara(); html.push(`<p class="fn"><sup>${foot[1]}</sup> ${inline(foot[2], links)}</p>`); i++; continue; }
+    if (foot) { flushPara(); html.push(`<p class="fnote"><sup>${foot[1]}</sup> ${inline(foot[2], links)}</p>`); i++; continue; }
     if (line.trim()) para.push(line);
     i++;
   }
   flushPara();
-  return { html: html.join(''), wide };
+  return { html: parts.map((p) => p.html).join(''), wide, parts };
 }
+
+// A paragraph that is only pictures (each a link around an image), drawn as a card of its own.
+const PICTURES = /^(?:<a [^>]*><img [^>]*><\/a>(?:<br>|\s)*)+$/;
+
+// A message as the page draws it: its prose in runs, each run one piece (one bubble in a chat), and each table, block
+// of code or picture a piece of its own between them. A reply being written is cut the same way at every point, so
+// the finished reply takes its place without anything moving: only its last piece grows.
+export function pieces(text, links) {
+  const out = [];
+  for (const b of blocksOf(text)) {
+    for (const p of blockHtml(b, links).parts) {
+      const last = out[out.length - 1];
+      if (!p.card && last && !last.card) last.html += p.html;
+      else out.push({ ...p });
+    }
+  }
+  return out;
+}
+// Each piece as HTML: a run of prose in a box of class `cls` (a chat's bubble, or plain where the place has its own
+// edge), a card as it is.
+export const pieceHtml = (p, cls = 'prose') => (p.card ? p.html : `<div class="${cls}">${p.html}</div>`);
+export const mdHtml = (text, links = (s) => s, cls = 'prose') => pieces(text, links).map((p) => pieceHtml(p, cls)).join('');
 
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -280,22 +312,26 @@ export function linker({ tasks = [], channels = [], taskHtml, channelHtml }) {
   const named = tasks.map((t, i) => ({ t, i })).filter(({ t }) => t.name && t.name.length >= 3)
     .sort((a, b) => (b.t.name.length - a.t.name.length) || (Number(b.t.live ?? true) - Number(a.t.live ?? true)) || (b.i - a.i)).map(({ t }) => t);
   const chans = new Map(channels.map((c) => [c.toLowerCase(), c]));
-  const link = (s, hold) => {
+  const link = (s, holdHtml) => {
     let out = s;
+    // Which task each link put in stands for, so a task named twice running ("**Fix login** (studio/…)": its name,
+    // then its id) is one link, not two.
+    const of = new Map();
+    const hold = (html, t) => { const mark = holdHtml(html); if (t) of.set(mark, t.ref); return mark; };
     // "name" (machine/id), `machine/id` alone, and Task "name" (machine/id). The name never crosses a quote.
     out = out.replace(/(?:(?:&quot;|“)((?:(?!&quot;)[^“”\n]){1,120}?)(?:&quot;|”)\s*)?\(?\b([\w.-]+\/(?:job:)?[0-9a-f]{8}-[0-9a-f-]{20,60})\)?/gi, (m, _name, ref) => {
       const t = byRef.get(ref.toLowerCase());
       if (!t) return m;
       seen.add(t.ref);
-      return hold(taskHtml(t));
+      return hold(taskHtml(t), t);
     });
     for (const t of named) {
       const n = reEsc(esc(t.name));
       const quoted = new RegExp(`(?:&quot;|“|<b>|\\*\\*)${n}(?:&quot;|”|</b>|\\*\\*)`, 'g');
-      out = out.replace(quoted, () => { seen.add(t.ref); return hold(taskHtml(t)); });
+      out = out.replace(quoted, () => { seen.add(t.ref); return hold(taskHtml(t), t); });
       if (/\s/.test(t.name)) {
         const bare = new RegExp(`(^|[^\\w/-])${n}(?![\\w-])`, 'g');
-        out = out.replace(bare, (m, pre) => { seen.add(t.ref); return `${pre}${hold(taskHtml(t))}`; });
+        out = out.replace(bare, (m, pre) => { seen.add(t.ref); return `${pre}${hold(taskHtml(t), t)}`; });
       }
     }
     // A short id after the name ("the pick a word task (studio/e350c233)") is the terminal's way of pointing: the
@@ -305,8 +341,13 @@ export function linker({ tasks = [], channels = [], taskHtml, channelHtml }) {
       if (!t) return m;
       if (seen.has(t.ref)) return '';
       seen.add(t.ref);
-      return ` ${hold(taskHtml(t))}`;
+      return ` ${hold(taskHtml(t), t)}`;
     });
+    const twice = /(\u0000\d+\u0000)(\s*)(\u0000\d+\u0000)/g;
+    for (let again = true; again;) {
+      again = false;
+      out = out.replace(twice, (m, a, gap, b) => { if (!of.has(a) || of.get(a) !== of.get(b)) return m; again = true; return a; });
+    }
     out = out.replace(/(^|[^\w&/])#([\w.-]{1,64})\b/g, (m, pre, name) => (chans.has(name.toLowerCase()) ? `${pre}${hold(channelHtml(chans.get(name.toLowerCase())))}` : m));
     return out;
   };
