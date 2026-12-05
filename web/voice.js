@@ -1,7 +1,8 @@
-// Talking in place of typing: the browser's own speech recogniser turns what the microphone hears into words.
+// Talking in place of typing, with Claude Code's own dictation: the browser only records. What the microphone hears
+// goes to the page's server, where Claude Code turns it into words (bin/dictate.mjs).
 // Nothing here knows about the page; the app gives it callbacks and puts the words in a message box.
 
-// Why listening stopped or never began, in words for the person, by the recogniser's error code.
+// Why listening stopped or never began, in words for the person, by code. Anything else is the server's own line.
 export const WHY = {
   'not-allowed': 'The browser hasn’t let Channels use the microphone. Allow it from the address bar, then try again.',
   'service-not-allowed': 'The browser hasn’t let Channels use the microphone. Allow it from the address bar, then try again.',
@@ -9,8 +10,8 @@ export const WHY = {
   'mic-busy': 'The microphone couldn’t be opened. Another app may be holding it.',
   'mic-lost': 'The microphone was disconnected.',
   'no-speech': 'Heard nothing.',
-  network: 'The browser’s speech service can’t be reached right now.',
-  unsupported: 'This browser can’t turn speech into words. Chrome, Edge and Safari can.',
+  network: 'Channels didn’t answer, so listening stopped.',
+  'no-capture': 'This browser can’t record from a microphone here. Open Channels over https, or on the computer it runs on.',
 };
 
 // Words heard after words already there, with one space between.
@@ -37,17 +38,44 @@ export async function listMics(md = navigator.mediaDevices) {
 // Why nothing was written down, naming the microphone that was listened to. `mic.level` is what it gave: 'silent'
 // (no sound at all), 'sound', or 'unknown' (not listened to for long enough, or not measured).
 export function unheard(mic) {
-  if (mic?.takes === false) return 'Heard nothing. This browser only listens to the system’s default microphone.';
   if (!mic?.name) return WHY['no-speech'];
   if (mic.level === 'silent') return `No sound from “${mic.name}”. Pick another microphone with the arrow beside the microphone button.`;
   return `Heard no words from “${mic.name}”.`;
 }
 
+// Sound at the browser's rate made into what dictation takes: 16 kHz, 16-bit samples. Answers a function to give
+// each stretch of sound to, in order; what is left over from one stretch goes into the next.
+export function downsampler(rate, to = 16000) {
+  const step = rate / to;
+  let rest = new Float32Array(0);
+  let at = 0;
+  return (wave) => {
+    const all = new Float32Array(rest.length + wave.length);
+    all.set(rest);
+    all.set(wave, rest.length);
+    const n = Math.max(0, Math.floor((all.length - at) / step));
+    const out = new Int16Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor(at + i * step);
+      const b = Math.max(a + 1, Math.floor(at + (i + 1) * step));
+      let sum = 0;
+      for (let j = a; j < b; j++) sum += all[j];
+      const v = Math.max(-1, Math.min(1, sum / (b - a)));
+      out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+    }
+    const used = at + n * step;
+    rest = all.slice(Math.floor(used));
+    at = used - Math.floor(used);
+    return out;
+  };
+}
+
 const QUIET = 0.002; // the loudest sample a dead or muted microphone gives; a live one in a quiet room is above it
 
 // Opens the picked microphone ({ id, label }, or null for the system's default) and watches how loud it is. Answers
-// { track, name, missing, level(), watch(cb), close() }; `missing` names a picked one that isn't there, with the
-// default open in its place.
+// { track, name, missing, level(), watch(cb), tap(cb), close() }; `missing` names a picked one that isn't there, with
+// the default open in its place. `tap(cb)` gives cb what it hears from then on, as 16 kHz samples (Int16Array), and
+// answers false where the browser can't.
 export async function openMic(choice, { md = navigator.mediaDevices, Context = globalThis.AudioContext, every = 100 } = {}) {
   const get = (id) => md.getUserMedia({ audio: id ? { deviceId: { exact: id } } : true });
   let stream = null;
@@ -69,6 +97,7 @@ export async function openMic(choice, { md = navigator.mediaDevices, Context = g
   let timer = null;
   let ctx = null;
   let heard = () => {};
+  let source = null;
   // Silence is only claimed once it has been listened to for a while.
   const level = (least = 1500) => (peak >= QUIET ? 'sound' : heardFor >= least ? 'silent' : 'unknown');
   try {
@@ -76,7 +105,8 @@ export async function openMic(choice, { md = navigator.mediaDevices, Context = g
     ctx.resume?.()?.catch(() => {});
     const meter = ctx.createAnalyser();
     meter.fftSize = 8192;
-    ctx.createMediaStreamSource(stream).connect(meter);
+    source = ctx.createMediaStreamSource(stream);
+    source.connect(meter);
     const wave = new Float32Array(meter.fftSize);
     timer = setInterval(() => {
       if (ctx.state !== 'running') return;
@@ -93,6 +123,18 @@ export async function openMic(choice, { md = navigator.mediaDevices, Context = g
     missing,
     level: () => level(),
     watch: (cb) => { heard = cb; },
+    tap: (cb) => {
+      if (!source || !ctx.createScriptProcessor) return false;
+      const down = downsampler(ctx.sampleRate);
+      const node = ctx.createScriptProcessor(4096, 1, 1);
+      const mute = ctx.createGain(); // it only runs while it leads to the speakers: silently
+      mute.gain.value = 0;
+      node.onaudioprocess = (e) => { const pcm = down(e.inputBuffer.getChannelData(0)); if (pcm.length) cb(pcm); };
+      source.connect(node);
+      node.connect(mute);
+      mute.connect(ctx.destination);
+      return true;
+    },
     close: () => {
       clearInterval(timer);
       ctx?.close?.()?.catch(() => {});
@@ -101,88 +143,89 @@ export async function openMic(choice, { md = navigator.mediaDevices, Context = g
   };
 }
 
-// Whether a recogniser can be handed the microphone to listen to. One that can't ignores what start() is given and
-// listens to the system's default; one that can refuses something that isn't a microphone's track.
-const takes = new WeakMap();
-function startedAnyway(rec, Recogniser) {
-  try { rec.start({}); } catch (e) {
-    if (e?.name !== 'TypeError') throw e;
-    takes.set(Recogniser, true);
-    return false;
-  }
-  takes.set(Recogniser, false);
-  return true; // it is listening now, to the default
-}
-export function takesTrack(Recogniser) {
-  if (!takes.has(Recogniser)) {
-    const rec = new Recogniser();
-    if (startedAnyway(rec, Recogniser)) rec.abort();
-  }
-  return takes.get(Recogniser);
-}
-
 // Starts listening. `onWords(final, interim)` is called as words arrive: `final` are settled, `interim` may still
-// change. `onEnd({ final, error, mic })` is called once, when it stops for any reason (`error` is null, a recogniser
-// code, 'cancelled', or 'unstarted' when stopped before it was listening; `mic` is { name, level, takes } where one
-// was asked for). `open` opens the microphone to listen to (openMic), used where the browser can be handed one;
-// `onMic({ name, missing, level })` is called when it opens and when it turns out silent or not.
-// Answers { stop, cancel }, or null when the browser has no recogniser.
-export function listen({ lang = 'en-US', onWords, onEnd, onMic, open, Recogniser = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition }) {
-  if (!Recogniser) return null;
-  const rec = new Recogniser();
-  rec.continuous = true;
-  rec.interimResults = true;
-  rec.lang = lang;
+// change. `onEnd({ final, error, mic })` is called once, when it stops for any reason (`error` is null, a code in WHY,
+// the server's own line, 'cancelled', or 'unstarted' when stopped before the microphone was open; `mic` is
+// { name, level } once one was open). `open` opens the microphone to listen to (openMic); `onMic({ name, missing,
+// level })` is called when it opens and when it turns out silent or not. `send(op, { id, pcm })` asks the server:
+// 'start' answers { id }, 'audio' (pcm: Int16Array) and 'stop' answer { text, interim, done }, each may hold `error`.
+// Answers { stop, cancel }.
+export function listen({ onWords, onEnd, onMic, open, send, every = 250 }) {
   let final = '';
   let error = null;
   let ended = false;
-  let started = false;
+  let stopping = false;
   let mic = null;
+  let id = null;
+  let timer = null;
+  let chunks = [];
+  let chain = Promise.resolve();
   const end = () => {
     if (ended) return;
     ended = true;
-    const about = mic ? { name: mic.name, level: mic.level(), takes: true } : open && takes.get(Recogniser) === false ? { takes: false } : null;
+    clearInterval(timer);
+    const about = mic ? { name: mic.name, level: mic.level() } : null;
     mic?.close();
     onEnd({ final: final.trim(), error, ...(about ? { mic: about } : {}) });
   };
-  rec.onresult = (e) => {
-    let interim = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const r = e.results[i];
-      if (r.isFinal) final += r[0].transcript; else interim += r[0].transcript;
-    }
-    if (!ended) onWords(final, interim);
+  const lost = () => { if (!ended) { error = 'network'; end(); } };
+  const took = (r) => {
+    if (ended || !r) return;
+    if (typeof r.text === 'string') { final = r.text; if (!r.done) onWords(final, `${r.interim ?? ''}`); }
+    if (r.error) error = r.error;
+    if (r.error || r.done) end();
   };
-  rec.onerror = (e) => { if (error !== 'cancelled') error = e.error === 'aborted' ? error : e.error; };
-  rec.onend = end;
-  const begin = (track) => {
-    try { if (track) rec.start(track); else rec.start(); started = true; } catch { error = 'not-allowed'; end(); }
+  // What was heard since the last time, sent in order.
+  const flush = () => {
+    if (!id || !chunks.length) return;
+    const pcm = new Int16Array(chunks.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const c of chunks) { pcm.set(c, at); at += c.length; }
+    chunks = [];
+    chain = chain.then(() => (ended ? null : send('audio', { id, pcm }))).then(took, lost);
   };
-  const withMic = async () => {
+  const finish = () => {
+    clearInterval(timer);
+    flush();
+    chain = chain.then(() => (ended ? null : send('stop', { id }))).then((r) => took({ ...r, done: true }), lost);
+  };
+  (async () => {
     let got;
     try { got = await open(); } catch (e) {
       if (ended) return;
-      const why = { NotAllowedError: 'not-allowed', SecurityError: 'not-allowed', NotFoundError: 'audio-capture', NotReadableError: 'mic-busy' }[e?.name];
-      if (why) { error = why; end(); } else begin(); // no way to open one here: the recogniser's own default
+      error = { NotAllowedError: 'not-allowed', SecurityError: 'not-allowed', NotFoundError: 'audio-capture', NotReadableError: 'mic-busy' }[e?.name] ?? 'no-capture';
+      end();
       return;
     }
     if (ended) { got.close(); return; }
     mic = got;
     const tell = (level) => { if (!ended) onMic?.({ name: got.name, missing: got.missing, level }); };
     got.watch(tell);
-    got.track.addEventListener?.('ended', () => { if (!ended) { error = 'mic-lost'; rec.stop(); } });
+    got.track.addEventListener?.('ended', () => { if (!ended && !stopping) { error = 'mic-lost'; stopping = true; if (id) finish(); else end(); } });
     tell('unknown');
-    begin(got.track);
-  };
-  if (!open || takes.get(Recogniser) === false) begin();
-  else {
-    try {
-      if (takes.get(Recogniser) || !startedAnyway(rec, Recogniser)) withMic(); else started = true;
-    } catch { error = 'not-allowed'; end(); }
-  }
+    // It listens from now: what is said while Claude Code starts is kept and sent once it has.
+    if (!got.tap((pcm) => { if (!ended && !stopping) chunks.push(pcm); })) { error = 'no-capture'; end(); return; }
+    let r;
+    try { r = await send('start', {}); } catch { lost(); return; }
+    if (ended) { if (r?.id) send('cancel', { id: r.id }).catch(() => {}); return; }
+    if (r?.error || !r?.id) { error = r?.error ?? 'network'; end(); return; }
+    id = r.id;
+    if (stopping) { finish(); return; }
+    timer = setInterval(flush, every);
+  })();
   return {
     // Stopped while the microphone was still opening, there is nothing to wait for.
-    stop: () => { if (!started) { error = 'unstarted'; end(); return; } try { rec.stop(); } catch { end(); } },
-    cancel: () => { error = 'cancelled'; try { rec.abort(); } catch { /* ended below */ } end(); },
+    stop: () => {
+      if (ended || stopping) return;
+      if (!mic) { error = 'unstarted'; end(); return; }
+      stopping = true;
+      if (id) finish(); // else it finishes as soon as Claude Code has started
+    },
+    cancel: () => {
+      if (ended) return;
+      error = 'cancelled';
+      if (id) send('cancel', { id }).catch(() => {});
+      end();
+    },
   };
 }

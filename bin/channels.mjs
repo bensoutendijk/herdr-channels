@@ -3505,6 +3505,8 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
           // What a session can run (its slash commands, models, MCP servers): a headless Claude Code says.
           ask: (cwd, wants) => askClaude(deps.claude, cwd, wants, { env: cleanEnv(process.env) }),
           chatCwd: opts.command != null ? null : deps.projects,
+          // Dictation is this computer's own Claude Code writing down what the page's microphone hears.
+          dictation: { bin: deps.claude, cwd: deps.home, env: cleanEnv(process.env) },
           run,
           opener: (url) => { deps.run(deps.open, [url]).catch(() => {}); },
         });
