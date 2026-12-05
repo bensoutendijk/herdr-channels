@@ -32,7 +32,7 @@ import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
 import { jobsOf, workHtml as stripHtml } from './work.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
 import { answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
-import { joinWords, listen, listMics, openMic, takesTrack, unheard, WHY } from './voice.js';
+import { joinWords, listen, listMics, openMic, unheard, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const EVERYTHING = 'everything';
@@ -1369,6 +1369,7 @@ function render() {
     shellCards($('#tshells'), inTask && t ? `task:${refOf(t)}` : null, t?.session_id);
     put('pan-dock', inTask && t ? `${S.trouble && S.troublePan ? `<div class="trouble" role="alert">${esc(S.trouble)}</div>` : ''}${(hostedHere(t) || farHosted(t)) && !t.dismissed ? hostLinesHtml(t.session_id, 'task') : ''}${inTask && t && !t.dismissed ? warnHtml('tsay') : ''}${workHtml(t.session_id, t.session_id ? S.threads.get(t.session_id) : null)}${taskAsk(t) ? heldAsk(taskAsk(t), 'This task') : promptHtml(t, S.reads.get(refOf(t))?.summary)}${hostedHere(t) ? queueHtml({ sid: t.session_id, box: 'tsay', info: S.data?.hosted?.[t.session_id] }) : ''}` : '');
     $('#addbox').hidden = inTask || Boolean(c.archived_at);
+    $('#add-talk').hidden = !canTalk();
     if (inTask && tstick) tfeed.scrollTop = tfeed.scrollHeight;
     // After a reload, a task that was being read further back opens where it was.
     if (inTask && S.tanchor && t?.session_id === S.tanchor.sid && S.threads.has(S.tanchor.sid)) {
@@ -1396,6 +1397,7 @@ function render() {
       hint.textContent = hint.title = `${which}${how}`;
       hint.classList.toggle('silent', m?.level === 'silent');
     }
+    $(`#${box}-mic`).hidden = $(`#${box}-pick`).hidden = !canTalk();
     $(`#${box}-pick`).title = micChoice() ? `Microphone: ${micChoice().label}` : 'Choose microphone';
     $(`#${box}-mic`).classList.toggle('rec', on);
     $(`#${box}`).closest('.cmp').classList.toggle('drop', S.dropBox === box);
@@ -2081,12 +2083,9 @@ function pickMic(box, mic) {
 async function micMenu(button) {
   const box = button.dataset.box;
   const only = (text) => [{ head: 'Microphone' }, { text }];
-  const Recogniser = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
   let items;
   try {
-    if (!Recogniser) items = only(WHY.unsupported);
-    else if (!navigator.mediaDevices) items = only('Microphones can only be chosen over https, or on the computer the app runs on.');
-    else if (!takesTrack(Recogniser)) items = only('This browser only listens to the system’s default microphone. Change it in the computer’s sound settings, or use Chrome to pick one here.');
+    if (!navigator.mediaDevices) items = only(WHY['no-capture']);
     else {
       let list = await listMics();
       if (!list) {
@@ -2117,24 +2116,34 @@ async function micMenu(button) {
   if (pop) pop.style.top = `${Math.max(8, r.top - pop.offsetHeight - 6)}px`; // above the button, not over it
 }
 
+// Whether there is dictation: Claude Code on the page's server does it, and says whether it will (bin/dictate.mjs).
+const canTalk = () => Boolean(S.ver?.dictation?.on);
+const talkOff = () => S.ver?.dictation?.why ?? 'Dictation isn’t ready yet.';
+async function dictate(op, { id = null, pcm = null } = {}) {
+  const r = await fetch(`/api/dictate/${op}${id ? `?id=${encodeURIComponent(id)}` : ''}`, { method: 'POST', ...(pcm ? { headers: { 'content-type': 'application/octet-stream' }, body: pcm } : {}) });
+  return r.json();
+}
+
 function startVoice(box, held = false) {
   if (S.voice || !boxOpen(box)) return;
+  if (!canTalk()) { note(box, talkOff()); return; }
+  if (!navigator.mediaDevices?.getUserMedia) { note(box, WHY['no-capture']); return; }
   const ta = $(`#${box}`);
   delete S.notes[box];
   S.hearing = null;
   const base = ta.value;
   const h = listen({
-    lang: navigator.language || 'en-US',
-    open: navigator.mediaDevices?.getUserMedia ? () => openMic(micChoice()) : null,
+    send: dictate,
+    open: () => openMic(micChoice()),
     onMic: (m) => { S.hearing = m; render(); },
-    onWords: (final, interim) => { ta.value = joinWords(base, `${final}${interim}`); grow(ta); ta.scrollTop = ta.scrollHeight; },
+    onWords: (final, interim) => { ta.value = joinWords(joinWords(base, final), interim); grow(ta); ta.scrollTop = ta.scrollHeight; },
     onEnd: ({ final, error, mic }) => {
       S.voice = null;
       S.hearing = null;
       if (error === 'cancelled') ta.value = base;
       else if (error !== 'unstarted') {
         ta.value = joinWords(base, final);
-        if (error && error !== 'no-speech') S.notes[box] = WHY[error] ?? 'Listening stopped.';
+        if (error && error !== 'no-speech') S.notes[box] = WHY[error] ?? error;
         else if (!final) S.notes[box] = unheard(mic);
       }
       grow(ta);
@@ -2143,7 +2152,6 @@ function startVoice(box, held = false) {
       render();
     },
   });
-  if (!h) { note(box, WHY.unsupported); return; }
   if (!S.voice && h) S.voice = { box, held, ...h }; // unless it ended at once (not allowed)
   if (S.notes[box]) S.voice = null;
   render();
@@ -2485,7 +2493,7 @@ function pageCommandHtml(o) {
     return jobsDialog({ sid: o.sid, jobs: th?.jobs ?? [], running: new Set(jobsOf(th, S.live.get(o.sid) ?? {}).running.map((j) => j.id)), stoppable: Boolean(h && !h.down && !h.old), age });
   }
   const d = S.cmds.get(keyOf(o.box));
-  return commandsDialog({ box: o.box, only: o.what, commands: d?.commands ?? [], loading: !d || d.loading, keys: KEYS.filter(([what]) => /Send|new line|commands|shell|Talk|last message|Stop/.test(what)) });
+  return commandsDialog({ box: o.box, only: o.what, commands: d?.commands ?? [], loading: !d || d.loading, keys: keysNow().filter(([what]) => /Send|new line|commands|shell|Talk|last message|Stop/.test(what)) });
 }
 
 // ---------- the controls by a message box: mode, model and effort, context, usage limits (web/controls.js) ----------
@@ -2732,6 +2740,8 @@ const MOD = MAC ? '⌘' : 'Ctrl ';
 // The key the page's shortcuts take. On a Mac only ⌘: Control there edits text (Ctrl+K cuts to the end of the line,
 // Ctrl+F and Ctrl+B move along it).
 const cmdKey = (e) => (MAC ? e.metaKey : e.ctrlKey || e.metaKey);
+// The keys as they are now: with no dictation, the line for it says why.
+const keysNow = () => KEYS.map(([what, key]) => (what === 'Talk' && !canTalk() ? [`Talk: ${talkOff()}`, 'off'] : [what, key]));
 const KEYS = [
   ['Go to a channel, task or page', `${MOD}K`],
   ['Find in the conversation', `${MOD}F`],
@@ -2796,7 +2806,7 @@ function drawLayer() {
   const el = $('#layer');
   if (!L) { el.innerHTML = ''; return; }
   if (L.kind === 'keys') {
-    el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg" style="width:460px" role="dialog" aria-modal="true" aria-label="Keys"><div class="dlg-hd"><span style="flex:1">Keys</span><button class="ib sm" data-act="layer-close" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="keys">${KEYS.map(([what, key]) => `<div><span>${esc(what)}</span><kbd>${esc(key)}</kbd></div>`).join('')}</div></div></div>`;
+    el.innerHTML = `<div class="scrim top" data-act="layer-close"><div class="dlg" style="width:460px" role="dialog" aria-modal="true" aria-label="Keys"><div class="dlg-hd"><span style="flex:1">Keys</span><button class="ib sm" data-act="layer-close" data-force aria-label="Close">${ic('x', 15)}</button></div><div class="keys">${keysNow().map(([what, key]) => `<div><span>${esc(what)}</span><kbd>${esc(key)}</kbd></div>`).join('')}</div></div></div>`;
     el.querySelector('[data-force]').focus();
     return;
   }
@@ -3284,7 +3294,7 @@ function start() {
 <div class="cmp-wrap" id="cmp">${boxHtml('say', 'Message', 'model', 'stop', 'stop')}</div></main>
 <main class="pgs" id="pgs" aria-label="Pages" hidden><div class="pgs-hd"><span class="ttl">Pages</span><label class="find">${ic('search', 14)}<input id="pg-q" placeholder="Find a page" aria-label="Find a page" autocomplete="off" spellcheck="false"></label></div><div class="pchips" id="pg-chips"></div><div class="pgs-sc"><div class="pg-off" id="pg-off" role="status" hidden></div><div class="pgs-bd" id="pg-bd"></div><div id="pg-none" hidden></div></div></main>
 <section class="art" id="art" aria-label="Page" hidden><div class="art-hd" id="art-hd"></div><div class="art-bd" id="art-bd"></div></section>
-<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div><div class="col shells" id="tshells"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"><button type="button" class="ib sm" data-act="new-task-talk" aria-label="Say the task" title="Say the task">${ic('mic', 15)}</button><button type="button" class="ib sm" data-act="new-task-more" aria-label="Files, folder, model and mode" title="Files, folder, model and mode">${ic('sliders', 15)}</button></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
+<aside class="pan" id="pan" aria-label="Tasks" hidden><div id="pan-top"></div><div class="pan-feed" id="tfeed" hidden><div class="col" id="tcol"></div><div class="col shells" id="tshells"></div></div><div class="jump-at"><button class="jump" id="tfeed-jump" data-act="jump" data-feed="tfeed" hidden></button></div><div id="pan-dock"></div><form class="addbox" id="addbox" data-form="add-task" hidden><input name="brief" placeholder="Add a task…" aria-label="Add a task" autocomplete="off"><button type="button" class="ib sm" id="add-talk" data-act="new-task-talk" aria-label="Say the task" title="Say the task" hidden>${ic('mic', 15)}</button><button type="button" class="ib sm" data-act="new-task-more" aria-label="Files, folder, model and mode" title="Files, folder, model and mode">${ic('sliders', 15)}</button></form><div class="cmp-wrap" id="pan-cmp" hidden>${boxHtml('tsay', 'Message this task', 'tmodel', 'tstop', 'task-stop')}</div></aside>
 <div id="newtask"></div><div id="over"></div><div id="layer"></div><div id="lightbox"></div><div id="menu"></div><div id="tipl" class="tipl" role="status" hidden></div>`;
   const app = $('#app');
   Object.assign(ACTS, files.acts, preview.acts);
@@ -3534,7 +3544,7 @@ function start() {
   });
   const spaceDown = (e) => {
     if (S.voice?.held || space) { e.preventDefault(); return true; }
-    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || S.overlay || S.menu || S.lightbox || S.voice) return false;
+    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || S.overlay || S.menu || S.lightbox || S.voice || !canTalk()) return false;
     const t = e.target;
     const inBox = t.matches?.('#say, #tsay, #nsay');
     if (inBox ? t.value !== '' : t !== document.body && Boolean(t.closest?.('input, textarea, select, button, a, [contenteditable], [role="menuitem"], [role="menuitemradio"]'))) return false;

@@ -12,7 +12,7 @@ import { chatSettings } from '../bin/channels.mjs';
 import { commandsDialog, exportName, jobsDialog, pageCommand, replyAt, transcriptMarkdown } from '../web/commands.js';
 import { createLimitWaits, resetOf, WAIT } from '../bin/limit-wait.mjs';
 import { age, blockHtml, blocksOf, codeHtml, esc, inline, linker, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, waitsOf } from '../web/text.js';
-import { joinWords, listen, listMics, micName, openMic, takesTrack, unheard } from '../web/voice.js';
+import { downsampler, joinWords, listen, listMics, micName, openMic, unheard } from '../web/voice.js';
 import { decisionFor, hold } from '../bin/prompts.mjs';
 
 const SID = 'e350c233-7594-4135-b290-406b603cb84b';
@@ -473,68 +473,94 @@ test('a reply opens with the words it answers, and spoken words join what was ty
   assert.equal(joinWords('', ' hello'), 'hello');
   assert.equal(joinWords('Typed so far ', ' and spoken'), 'Typed so far and spoken');
   assert.equal(joinWords('kept', ''), 'kept');
-
-  const seen = [];
-  let rec;
-  class Recogniser { constructor() { rec = this; } start() {} stop() { this.onend(); } abort() { this.onend(); } }
-  const result = (text, isFinal) => ({ resultIndex: 0, results: [Object.assign([{ transcript: text }], { isFinal })] });
-  let h = listen({ Recogniser, onWords: (f, i) => seen.push([f, i]), onEnd: (e) => seen.push(e) });
-  rec.onresult(result('ship the', false));
-  rec.onresult(result('ship the fix', true));
-  h.stop();
-  assert.deepEqual(seen, [['', 'ship the'], ['ship the fix', ''], { final: 'ship the fix', error: null }]);
-  seen.length = 0;
-  h = listen({ Recogniser, onWords: () => {}, onEnd: (e) => seen.push(e) });
-  h.cancel();
-  h = listen({ Recogniser, onWords: () => {}, onEnd: (e) => seen.push(e) });
-  rec.onerror({ error: 'not-allowed' });
-  rec.onend();
-  assert.deepEqual(seen.map((e) => e.error), ['cancelled', 'not-allowed']);
-  assert.equal(listen({ Recogniser: undefined, onWords: () => {}, onEnd: () => {} }), null);
 });
 
-test('a picked microphone is the one listened to, where the browser can be handed one', async () => {
-  const started = [];
-  let rec;
-  // Chrome refuses what isn't a track; a browser that takes none ignores it and listens to the default.
-  class Takes { constructor() { rec = this; } start(track) { if (track && !track.kind) throw new TypeError('not a track'); started.push(track?.label ?? 'default'); } stop() { this.onend(); } abort() { this.onend(); } }
-  class Ignores { constructor() { rec = this; } start() { started.push('default'); } stop() { this.onend(); } abort() { this.onend(); } }
-  const mic = (label, level, extra = {}) => ({ track: { kind: 'audio', label }, name: label, missing: null, level: () => level, watch: () => {}, close: () => started.push(`closed ${label}`), ...extra });
-  const tick = () => new Promise((done) => setImmediate(done));
-  const hear = async (Recogniser, open) => {
+// A microphone as openMic gives it: `say(n)` is n samples heard.
+const fakeMic = (label, level = 'sound', log = []) => {
+  let heard = null;
+  return { track: { kind: 'audio', label }, name: label, missing: null, level: () => level, watch: () => {}, tap: (cb) => { heard = cb; return true; }, close: () => log.push(`closed ${label}`), say: (n) => heard?.(new Int16Array(n).fill(7)) };
+};
+const tick = () => new Promise((done) => setImmediate(done));
+
+test('what the microphone hears goes to Claude Code’s dictation, and its words come back as they settle', async () => {
+  const log = [];
+  const asked = [];
+  const answers = { start: { id: 'd1', text: '', interim: '', done: false }, audio: { text: 'ship the', interim: 'fix', done: false }, stop: { text: 'ship the fix', interim: '', done: true } };
+  const send = async (op, more) => { asked.push([op, more.id ?? null, more.pcm?.length ?? null]); return answers[op]; };
+  const seen = [];
+  const mic = fakeMic('Headset', 'sound', log);
+  const h = listen({ send, open: async () => mic, every: 5, onWords: (f, i) => seen.push([f, i]), onEnd: (e) => seen.push(e) });
+  await tick();
+  // What is said while Claude Code starts is kept, and sent in one piece once it has.
+  mic.say(100);
+  mic.say(60);
+  await new Promise((done) => setTimeout(done, 30));
+  assert.deepEqual(asked, [['start', null, null], ['audio', 'd1', 160]]);
+  assert.deepEqual(seen, [['ship the', 'fix']]);
+  mic.say(40);
+  h.stop();
+  mic.say(999); // after letting go: not listened to
+  await new Promise((done) => setTimeout(done, 20));
+  assert.deepEqual(asked.slice(2), [['audio', 'd1', 40], ['stop', 'd1', null]]);
+  assert.deepEqual(seen.at(-1), { final: 'ship the fix', error: null, mic: { name: 'Headset', level: 'sound' } });
+  assert.deepEqual(log, ['closed Headset']);
+  assert.equal(unheard({ name: 'Headset', level: 'silent' }).startsWith('No sound from “Headset”'), true);
+  assert.equal(unheard({ name: 'Headset', level: 'sound' }), 'Heard no words from “Headset”.');
+
+  // Thrown away: Claude Code is told, and nothing more is asked of it.
+  asked.length = 0;
+  const ends = [];
+  const h2 = listen({ send, open: async () => fakeMic('Headset'), every: 5, onWords: () => {}, onEnd: (e) => ends.push(e) });
+  await new Promise((done) => setTimeout(done, 10));
+  h2.cancel();
+  await tick();
+  assert.deepEqual([ends.map((e) => e.error), asked], [['cancelled'], [['start', null, null], ['cancel', 'd1', null]]]);
+});
+
+test('listening that can’t begin or go on says why, and never leaves a microphone open', async () => {
+  const log = [];
+  const hear = async (open, send) => {
     const ends = [];
-    const h = listen({ Recogniser, open, onWords: () => {}, onEnd: (e) => ends.push(e) });
-    await tick();
-    h.stop();
+    listen({ send, open, every: 5, onWords: () => {}, onEnd: (e) => ends.push(e) });
+    await new Promise((done) => setTimeout(done, 20));
     return ends;
   };
-
-  let ends = await hear(Takes, async () => mic('Headset', 'silent'));
-  assert.deepEqual(started, ['Headset', 'closed Headset']);
-  assert.deepEqual(ends, [{ final: '', error: null, mic: { name: 'Headset', level: 'silent', takes: true } }]);
-  assert.match(unheard(ends[0].mic), /^No sound from “Headset”/);
-  assert.equal(unheard({ name: 'Headset', level: 'sound' }), 'Heard no words from “Headset”.');
-  assert.equal(takesTrack(Takes), true);
-
-  started.length = 0;
-  let asked = 0;
-  ends = await hear(Ignores, async () => { asked++; return mic('Headset', 'sound'); });
-  assert.deepEqual([started, asked], [['default'], 0]);
-  assert.match(unheard(ends[0].mic), /only listens to the system’s default/);
-  assert.equal(takesTrack(Ignores), false);
-
-  // Refused, and stopped while still opening: neither starts the recogniser, and a microphone opened late is closed.
-  started.length = 0;
-  ends = await hear(Takes, async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); });
-  assert.deepEqual([ends[0].error, started], ['not-allowed', []]);
+  // The browser refuses the microphone; Claude Code refuses the dictation; the server is gone; the browser can't record.
+  let ends = await hear(async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); }, async () => assert.fail('asked'));
+  assert.deepEqual(ends, [{ final: '', error: 'not-allowed' }]);
+  ends = await hear(async () => fakeMic('A', 'sound', log), async () => ({ error: 'Dictation is off for now.' }));
+  assert.deepEqual([ends[0].error, log], ['Dictation is off for now.', ['closed A']]);
+  ends = await hear(async () => fakeMic('B', 'sound', log), async () => { throw new TypeError('fetch failed'); });
+  assert.deepEqual([ends[0].error, log.at(-1)], ['network', 'closed B']);
+  ends = await hear(async () => ({ ...fakeMic('C', 'sound', log), tap: () => false }), async () => assert.fail('asked'));
+  assert.deepEqual([ends[0].error, log.at(-1)], ['no-capture', 'closed C']);
+  // It ends by itself (the time limit, or the service lost) with the words it had.
+  ends = await hear(async () => { const m = fakeMic('D', 'sound', log); setTimeout(() => m.say(10), 2); return m; }, async (op) => (op === 'start' ? { id: 'd' } : { text: 'so far', interim: '', done: true, error: 'Claude’s speech service couldn’t be reached. Try again.' }));
+  assert.deepEqual([ends[0].final, ends[0].error], ['so far', 'Claude’s speech service couldn’t be reached. Try again.']);
+  // Stopped while the microphone was still opening: nothing is asked, and the one opened late is closed.
   let open;
   ends = [];
-  const h = listen({ Recogniser: Takes, open: () => new Promise((done) => { open = done; }), onWords: () => {}, onEnd: (e) => ends.push(e) });
+  const h = listen({ send: async () => assert.fail('asked'), open: () => new Promise((done) => { open = done; }), onWords: () => {}, onEnd: (e) => ends.push(e) });
   h.stop();
-  open(mic('Late', 'unknown'));
+  open(fakeMic('Late', 'unknown', log));
   await tick();
-  assert.deepEqual([ends.map((e) => e.error), started], [['unstarted'], ['closed Late']]);
-  assert.ok(rec);
+  assert.deepEqual([ends.map((e) => e.error), log.at(-1)], [['unstarted'], 'closed Late']);
+});
+
+test('sound at the browser’s rate becomes 16 kHz samples, whatever the pieces it comes in', () => {
+  const wave = Float32Array.from({ length: 4800 }, (_, i) => Math.sin(i / 20) * 0.5);
+  const whole = downsampler(48000)(wave);
+  assert.equal(whole.length, 1600);
+  const down = downsampler(48000);
+  const parts = [down(wave.subarray(0, 1001)), down(wave.subarray(1001, 2500)), down(wave.subarray(2500))];
+  assert.deepEqual([...parts.flatMap((p) => [...p])], [...whole]);
+  // 44.1 kHz gives as many samples as the time it lasts, and loud sound stays within 16 bits.
+  const odd = downsampler(44100);
+  let n = 0;
+  for (let i = 0; i < 10; i++) n += odd(new Float32Array(4410).fill(2)).length;
+  assert.ok(Math.abs(n - 16000) <= 1);
+  assert.equal(downsampler(16000)(new Float32Array([2, -2]))[0], 32767);
+  assert.equal(downsampler(16000)(new Float32Array([-2]))[0], -32768);
 });
 
 test('a picked microphone that went away gives way to the default, and one with a new id is found by name', async () => {

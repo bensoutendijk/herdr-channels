@@ -37,6 +37,7 @@ import { createThreads, readLines, THREADS } from './threads.mjs';
 import { createCatalog } from './catalog.mjs';
 import { createMarks } from './web-marks.mjs';
 import { createSearch } from './web-search.mjs';
+import { createDictation, DICTATE, OFF as DICTATION_OFF } from './dictate.mjs';
 import { ART_ID, artifactsOffBySettings, keepArtifacts, pageHtml, pagePolicy, OFF, publishOf, publishTracker, readMeta } from './artifacts.mjs';
 import { cloneVersion } from './release.mjs';
 import { hostClient } from './host/client.mjs';
@@ -1034,7 +1035,7 @@ export const denyWords = (said) => `The user doesn't want to proceed with this t
 // `ask(cwd, wants)` asks a headless Claude Code started in `cwd` (bin/slash.mjs, askClaude); `chatCwd` is the folder
 // a chat runs in before it has said anything. `warm` keeps the list, and the open channels' chats, ready while no page
 // is open, so the first page to open waits for neither (what `channels web` runs with).
-export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null, startCommand = startShell, pushing = null }) {
+export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT, log = () => {}, sh = shellRun, origins = [], far = null, features = null, promptDir = dir, running = null, code = null, restart = null, managed = undefined, selfUpdate = false, keepUpdating = false, ask = null, chatCwd = null, warm = false, host = null, startCommand = startShell, pushing = null, dictation = null }) {
   // Notifications with no page open (bin/web-push.mjs), kept in the store: a server without one sends none.
   const pushes = dir ? createPush({ dir, log, ...pushing }) : null;
   const can = (f) => !features || features.includes(f);
@@ -1275,7 +1276,9 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   let leaving = false;
   let active = 0; // requests being answered (the pages' open event streams aside)
   // What every page is told when it connects, and again when the page's code changes: what is running.
-  const hello = () => ({ version: running?.version ?? null, build: running?.server ?? null, page: pageNow, since });
+  const hello = () => ({ version: running?.version ?? null, build: running?.server ?? null, page: pageNow, since, dictation: talking?.state() ?? { on: false, why: DICTATION_OFF.nowhere } });
+  // Dictation through this computer's Claude Code; a page is told when it turns on or off.
+  const talking = dictation ? createDictation({ ...dictation, log, onChange: () => { for (const c of clients) event(c.res, 'hello', hello()); } }) : null;
   const leave = () => {
     // A command still running would die with the server: the update waits for it.
     if (leaving || !restart || active > 0 || shells.busy()) return;
@@ -1792,6 +1795,21 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     return r.code;
   }
 
+  // Dictation (bin/dictate.mjs): the page sends what its microphone hears, this computer's Claude Code writes it down.
+  async function dictateApi(req, res, op, url) {
+    if (req.method !== 'POST') return send(res, 405, { error: 'Not something this page can do.' });
+    if (!talking) return send(res, 200, { error: DICTATION_OFF.nowhere, done: true });
+    const id = url.searchParams.get('id') ?? '';
+    if (op === 'start') return send(res, 200, await talking.begin());
+    if (op === 'stop') return send(res, 200, await talking.stop(id));
+    if (op === 'cancel') return send(res, 200, talking.cancel(id));
+    if (op !== 'audio') return send(res, 404, { error: 'Not something this page can do.' });
+    let size = 0;
+    const parts = [];
+    for await (const chunk of req) { size += chunk.length; if (size > DICTATE.bodyMax) throw new Error('That is too much sound at once.'); parts.push(chunk); }
+    return send(res, 200, await talking.audio(id, Buffer.concat(parts)));
+  }
+
   async function body(req) {
     let size = 0;
     const parts = [];
@@ -1828,6 +1846,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (req.method === 'GET' && path === 'state') return send(res, 200, await fresh());
     if (req.method === 'GET' && path === 'version') return send(res, 200, hello());
     if (path === 'push' || path.startsWith('push-')) return pushApi(req, res, path);
+    if (path.startsWith('dictate/')) return dictateApi(req, res, path.slice('dictate/'.length), url);
     let farTrouble = null;
     if (req.method === 'GET' && FAR_WEB.GET.includes(path)) {
       const away = await farTask(url.searchParams.get('ref') ?? url.searchParams.get('session'));
@@ -2517,7 +2536,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     }
   });
   app.on('listening', () => { if (warm) { timers(); warmUp(); } });
-  app.once('close', () => { closed = true; shells.close(); stopWatch?.(); clearTimeout(listSoon); clearInterval(codeTimer); clearInterval(waitTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); });
+  app.once('close', () => { closed = true; shells.close(); stopWatch?.(); clearTimeout(listSoon); clearInterval(codeTimer); clearInterval(waitTimer); clearInterval(listTimer); clearInterval(threadTimer); clearInterval(releaseTimer); catalog.flush(); talking?.close(); });
   app.lookCode = lookCode; // one look, as the timer takes (tests)
   // One request answered without listening, for another computer's page (`worker serve`): { code, type, body }.
   app.answer = async ({ method = 'GET', path, query = {}, data = null }) => {
@@ -2552,11 +2571,11 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
 // with RESTART once nothing is being answered. The first then starts it again, on the new code, at the same address.
 // The open pages see the address answer again a moment later and, when the page's own code changed, reload
 // themselves (web/app.js: what is typed is kept).
-export async function web({ dir = null, run, home, port = WEB.port, open = false, opener = null, origins = [], far = null, features = null, promptDir = dir, listen = '127.0.0.1', again = false, version = null, ask = null, chatCwd = null }) {
+export async function web({ dir = null, run, home, port = WEB.port, open = false, opener = null, origins = [], far = null, features = null, promptDir = dir, listen = '127.0.0.1', again = false, version = null, ask = null, chatCwd = null, dictation = null }) {
   const running = { version: cloneVersion(CODE) ?? version, ...codeOf() };
   let restart = null;
   const asked = new Promise((done) => { restart = () => done(RESTART); });
-  const app = createApp({ dir, run, home, port, origins, far, features, promptDir, ask, chatCwd, warm: true, host: (!features || features.includes('session-host')) && dir ? hostClient(dir) : null, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir), keepUpdating: Boolean(process.env.CHANNELS_WEB_SERVICE) });
+  const app = createApp({ dir, run, home, port, origins, far, features, promptDir, ask, chatCwd, dictation, warm: true, host: (!features || features.includes('session-host')) && dir ? hostClient(dir) : null, log: (m) => console.error(m), running, code: codeOf, restart, selfUpdate: !features && Boolean(dir), keepUpdating: Boolean(process.env.CHANNELS_WEB_SERVICE) });
   await new Promise((done, fail) => { app.once('error', fail); app.listen(port, listen, done); });
   const at = `http://${listen === '127.0.0.1' ? 'localhost' : listen}:${port}`;
   const v = running.version ? ` ${running.version}` : '';

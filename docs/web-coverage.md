@@ -17,7 +17,7 @@ what couldn't be set up there; things that are the page's own (paste, copy, dict
 host doesn't run (Codex, or a computer where the host can't run) lacks what the host adds. "Design limit" below is from
 before the terminal parts were removed.
 
-152 rows. In a chat: 84 work, 34 partly, 22 missing, 0 silent, 12 n/a. In a task: 83 work, 35 partly, 22 missing, 0 silent, 12 n/a.
+152 rows. In a chat: 83 work, 34 partly, 23 missing, 0 silent, 12 n/a. In a task: 82 work, 35 partly, 23 missing, 0 silent, 12 n/a.
 
 | What | Chat | Task | In the web app |
 | --- | --- | --- | --- |
@@ -49,7 +49,7 @@ before the terminal parts were removed.
 | Paste or drop an image | works | works | Attached and shown as a picture. |
 | Attach any file | works | works | Pick, paste or drop, up to 12 a message (more are said to be left out). A click on one waiting or sent looks at it: pictures large, a PDF in the browser’s viewer, markdown, tables and text in a preview with a download. |
 | Paste a very long text | works | works | Becomes an attached file. |
-| Dictation | works | works | The microphone button, or hold Space. The arrow beside it picks the microphone (Chrome; Safari only listens to the system’s default, and says so; Edge not tried), and one that gives no sound is named. |
+| Dictation | missing | missing | Off, and the page says why (⌘/, under Talk): it is done by Claude Code’s own dictation (the `dictate` request of a headless Claude Code on the page’s server: the service and sign-in of /voice), which Claude Code 2.1.337 answers only for its VS Code extension. No microphone button, and Space types a space. Each new Claude Code version is asked by itself, and the button, hold Space and the microphone picker come back the day it answers. Tried in a browser against the real 2.1.337 (off) and, with a fake microphone, against a stand-in that answers as Claude Code describes (words appear as spoken, typed words kept, Esc throws away). Never tried against the real service. The browser’s own speech recognition is no longer used. |
 | Recall sent messages (↑ ↓) | works | works | Walks back and forward through what you sent here. |
 | Search past prompts (Ctrl+R) | missing | missing | No history search. |
 | Stop the turn (Esc) | works | works | Esc or the Stop button. Also for a task on another computer (not tried live). |
@@ -256,8 +256,8 @@ they run is pull request 140, so it has no row.
 | 48 | The list of helpers and commands | "Running N" with each one’s name, time and stop; a helper’s own sub-jobs nested under it. | A count of what is working, each with its name, kind, what it is on, time and stop; a helper’s own background commands are under it, and a helper waiting on one stays working. Tried in a chat (stopping a nested command not tried). | closed |
 | 49 | Compacting | "Compacting session" while it runs, then how many tokens it compacted from. | The same two lines (tried in a chat). | closed |
 | 50 | After a reply, with work still running | A line saying what is still working, and no turn indicator. | The strip says it, and no "Working" line under the reply. | closed |
-| 51 | Starting a task | A new-session box: the prompt with files, pictures, dictation and /, and under it where it runs, repository, model, effort and permission mode. | New task (⌘⇧O, the + over the task list, the empty channel, a channel’s menu, the switcher): the brief with files, pictures, dictation, / skills and @, then folder, computer, model, effort and permissions; ⌘↵ starts and stays. A task on another computer takes no files, and says so; with another store’s command, the words only. Tried in a sandbox up to the folder-trust refusal; a start that goes through not tried live. | closed |
-| 52 | The quick add box | The same box everywhere a session is started. | “Add a task…” has a microphone and a button for the whole dialog; files pasted or dropped on it, or / typed first, open the dialog. | closed |
+| 51 | Starting a task | A new-session box: the prompt with files, pictures, dictation and /, and under it where it runs, repository, model, effort and permission mode. | New task (⌘⇧O, the + over the task list, the empty channel, a channel’s menu, the switcher): the brief with files, pictures, / skills and @ (dictation only once Claude Code offers it to this app: see Dictation above), then folder, computer, model, effort and permissions; ⌘↵ starts and stays. A task on another computer takes no files, and says so; with another store’s command, the words only. Tried in a sandbox up to the folder-trust refusal; a start that goes through not tried live. | closed |
+| 52 | The quick add box | The same box everywhere a session is started. | “Add a task…” has a button for the whole dialog (and a microphone once Claude Code offers dictation to this app); files pasted or dropped on it, or / typed first, open the dialog. | closed |
 | 53 | Searching inside conversations | Search finds words in what was said, with the line it was found in. | ⌘K also looks through every chat and task for what was said and opens at that message. A task on another computer is looked in once it has been read here; the others are counted. | closed |
 | 54 | Pinning and marking unread | Pin, and Mark as unread. | Both, on a channel or a task, from its menu; pinned ones come first. Kept by the web server, so every device sees them. | closed |
 | 55 | Status of each session in the list | Working, waiting and unread in the sidebar. | A channel shows it is working, that it needs you, or that something is unread, also when its chat finishes while you are elsewhere. | closed |
