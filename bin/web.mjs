@@ -51,7 +51,7 @@ import { createPush } from './web-push.mjs';
 import { FAR } from './far.mjs';
 import { relayOf as lineOf } from './relay.mjs';
 // A session host that keeps the ids of the messages it took, so one sent again is once (bin/host/host.mjs).
-const SEEN_PROTOCOL = 4;
+const SEEN_PROTOCOL = 5;
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for

@@ -24,7 +24,7 @@ import { readJournal, writeJournal } from './store.mjs';
 export const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, heldForMs: 3_600_000, backgroundMs: 4000, protocol: 4, seen: 200 };
+export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, heldForMs: 3_600_000, backgroundMs: 4000, protocol: 5, seen: 200 };
 
 // What a session that was cut off is told. The words are the host's, never the person's.
 export const RESUMED = '[from channels, not the user] This session was restarted while a turn was running. Nobody has sent anything new. Check what was already done before repeating any step, then finish the work.';
