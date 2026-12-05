@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [4.7.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.6.0...v4.7.0) (2026-12-05)
+
+### Features
+
+* A chat and its tasks talk through Claude Code's own messaging, and only your own answers count as yours ([#162](https://github.com/bensoutendijk/herdr-channels/issues/162)) ([23822d9](https://github.com/bensoutendijk/herdr-channels/commit/23822d95deb92dc6cfde58893299a86841c819db))
+
 ## [4.6.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.5.1...v4.6.0) (2026-12-05)
 
 ### Features
