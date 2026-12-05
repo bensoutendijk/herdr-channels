@@ -242,14 +242,16 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
       return { task: t };
     },
     read: async (a) => { seen(a); return C.read({ dir, deps, ref: ref(a), limit: a.limit }); },
-    send: async (a) => { seen(a); const out = await C.send({ dir, deps, ref: ref(a), text: `${a.text ?? ''}`, by: a.by === 'user' ? 'user' : 'chat', answer: Boolean(a.answer), asTyped: Boolean(a.asTyped), native: false }); await settle(); return { ...out, rec: mirrored(dir, out.id) }; },
+    // The upkeep a message may call for (the task moving to the host, what waits being handed over) follows the
+    // answer: the caller has it as soon as the message is taken.
+    send: async (a) => { seen(a); const out = await C.send({ dir, deps, ref: ref(a), text: `${a.text ?? ''}`, by: a.by === 'user' ? 'user' : 'chat', answer: Boolean(a.answer), asTyped: Boolean(a.asTyped), native: false }); settle(); return { ...out, rec: mirrored(dir, out.id) }; },
     approve: async (a) => { seen(a); return C.approve({ dir, deps, ref: ref(a), decision: a.decision, said: a.said ?? '' }); },
     rename: async (a) => { seen(a); return C.renameTask({ dir, deps, ref: ref(a), name: C.taskName(a.name) }); },
     dismiss: async (a) => {
       seen(a);
       const t = mirrored(dir, a.id);
       if (t && !t.dismissed_at) C.dismiss({ dir, ref: ref(a), by: a.by ?? null });
-      await settle();
+      settle();
       return { ok: true };
     },
     // A session here, to be filed as a task there.

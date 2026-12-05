@@ -3101,15 +3101,26 @@ export function inProcess({ dir, deps, run }) {
   const said = (v) => ({ code: 0, out: `${JSON.stringify(v)}\n`, err: '' });
   return async (args, o = {}) => {
     const [sub, ...rest] = args;
+    // A message the page sends a task on another computer (`send <ref> --by user [--as-typed] [--later] -`).
+    const farSend = () => {
+      if (sub !== 'send' || rest.at(-1) !== '-' || rest.some((a) => a.startsWith('--') && !['--by', '--as-typed', '--later'].includes(a))) return false;
+      const m = /^(\w[\w.-]*)\/(.+)$/.exec(`${rest[0] ?? ''}`);
+      return Boolean(m && SESSION.test(m[2]) && remote.farFiled(dir, m[1].toLowerCase(), m[2]));
+    };
     const own = (sub === 'list' && rest.length === 2 && rest.includes('--all') && rest.includes('--json'))
       || (sub === 'read' && rest.length === 2 && rest[1] === '--json')
-      || FAR_ASKS.includes(sub);
+      || FAR_ASKS.includes(sub) || farSend();
     if (!own) return run(args, o);
     try {
       if (sub === 'list') return said(await listOf({ dir, deps, all: true }));
       if (sub === 'read') return said(await read({ dir, deps, ref: rest[0], limit: 10 }));
       const { opts, pos } = parseArgs(rest);
       const input = o.input == null ? Buffer.alloc(0) : Buffer.isBuffer(o.input) ? o.input : Buffer.from(`${o.input}`);
+      if (sub === 'send') {
+        if (opts.by != null && opts.by !== 'chat' && opts.by !== 'user') fail('--by is chat (the default: the chat sent it, and hears how the turn ends) or user (the user sent it from the panel).');
+        const r = await send({ dir, deps, ref: pos[0], text: input.toString('utf8'), wake: null, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped), later: Boolean(opts.later) });
+        return { code: 0, out: `${r.delivered_as === 'copy_started' ? r.note : `${r.delivered_as === 'queued' ? 'Queued for' : 'Sent to'} ${r.machine}/${r.id}. ${r.note}`}\n`, err: '' };
+      }
       return said(await farAsk({ dir, deps, sub, pos, opts, stdin: () => input }));
     } catch (err) {
       return { code: 1, out: '', err: `${err?.message ?? err}` };

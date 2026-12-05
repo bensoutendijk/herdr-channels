@@ -125,6 +125,8 @@ out.transcript = (await run(['transcript', ref, '--from', '0'])).out;
 out.web = (await run(['task-web', ref, '-'], { input })).out;
 out.wrong = await run(['task-web', 'far/not-a-session!', '-'], { input });
 out.other = (await run(['create', 'x'])).out;
+// A message for a task here is the command's: only one for a task filed on another computer is sent from here.
+out.sendHere = (await run(['send', '0a1b2c3d-1111-4111-8111-111111111111', '--by', 'user', '-'], { input: 'hi' })).out;
 out.spawned = spawned;
 console.log(JSON.stringify(out));
 `;
@@ -149,7 +151,8 @@ test('what the web app asks over and over is answered in its own process, as the
   assert.equal(got.wrong.code, 1);
   assert.match(got.wrong.err, /isn't a session id/);
   assert.equal(got.other, 'spawned');
-  assert.deepEqual(got.spawned, ['create']);
+  assert.equal(got.sendHere, 'spawned');
+  assert.deepEqual(got.spawned, ['create', 'send']);
 });
 
 test('the chat hears a far task finish, and not what a store from elsewhere had already shown', (t) => {
