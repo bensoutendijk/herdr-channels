@@ -231,3 +231,36 @@ notices go that way), and whether an origin of our own choosing is honoured or o
 4. **Native messages into channel sessions: refuse, or show?** Recommended: refuse.
 5. **A chat app that reaches tasks through the hub**: does it get a direct answer path, or keep relaying answers as
    a marked exception? This one is outside this repo.
+
+## What was built (2026-12-05)
+
+The owner chose the other way round from the recommendation above: **Claude Code's own messaging is the main path
+between sessions on one computer**, and channels' delivery is kept only for what it can't carry. Built in one pull
+request, and tried with a throwaway chat and task on a sandbox host (Claude Code 2.1.337):
+
+- **Native first.** A chat messages a task that is up on its computer with `SendMessage`, to the task's name, and a
+  task can answer the same way. Every chat and task starts with `crossSessionInbound: accept`, so no message is held
+  for a dialog a session without a terminal can't show. `channels send` from a chat to a task that is up on the same
+  computer says to use `SendMessage` instead.
+- **Shown.** The web app draws a native message where it arrived, as the sender's by its name, "another session · not
+  your words".
+- **Still tracked.** The listener reads a chat's native message from the task's transcript and keeps it as the
+  chat's ask, so the turn's question or finish reaches the chat as before. A finish the task already told the chat in
+  a message of its own is not told twice.
+- **What channels' delivery still carries**, each because native can't:
+  - *A task whose process has ended* (resolved, or after a restart or update). `channels send` journals the message,
+    the host brings the task back, and it is handed over marked `#x chat (another session, not your user) — …`, never
+    as the person's (the host's third sender kind, protocol 4). Bringing it back and then sending natively would take
+    the sending Claude two steps and a wait for the inbox; this is one.
+  - *A task on another computer.* Native needs Remote Control on both ends. Same marked line.
+  - *The owner's own answer.* A native message can't answer a prompt, by design. `channels answer` (a question, or
+    the go-ahead a task asked for) and `channels approve` (a permission prompt) pass the owner's words on as theirs,
+    and are separate commands from a send so that a chat doesn't do it by accident.
+  - *Notices and their rules, wake-ons, routines.* An idle notice never fires for a question, costs a turn each time
+    and is gone with the process, so "needs you" and "finished" stay with the listener.
+- **Seen while trying it.** A native message, a `channels send` and `channels answer` all left a permission prompt
+  open; `channels approve allow` answered it. The task wrote, of the native "the user approves" message, that it
+  can't take a peer message as the user's approval.
+
+Not built: a session's own view of teammates, native messages across computers, and a way for one task to bring back
+another that has ended.

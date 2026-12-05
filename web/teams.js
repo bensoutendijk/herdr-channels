@@ -101,12 +101,3 @@ export function workListHtml(team, { open = true, key = `${team.id}:todos` } = {
   };
   return `<div class="work">${head}<div class="work-open todos">${work.map(row).join('')}</div></div>`;
 }
-
-// A message between sessions, in place in the conversation (`it` is a thread item of kind 'peer').
-// `body(text)` draws its words; `team` shortens a teammate's name to its role.
-export function peerHtml(it, { team = null, body = (s) => `<p>${esc(s)}</p>`, attrs = '' } = {}) {
-  if (it.idle) return `<div class="notice" ${attrs}>${ic('team', 13)}<span><b>${esc(displayName(it.from, team))}</b> is idle</span></div>`;
-  const who = it.out ? `To <b>${esc(displayName(it.to, team))}</b>` : `<b>${esc(displayName(it.from, team))}</b>`;
-  const failed = it.out && it.failed ? `<span class="cap warn-tx">Not delivered${typeof it.failed === 'string' ? `: ${esc(it.failed)}` : ''}</span>` : '';
-  return `<div class="msg peer${it.out ? ' out' : ''}" ${attrs} data-kind="peer"><span class="who">${ic('team', 12)}<span>${who}</span></span><div class="bub">${body(it.text)}</div>${failed}</div>`;
-}

@@ -22,7 +22,8 @@ chat says so, the channel list and the tasks panel mark it, and you answer it in
   fix, a report you already read.
 - **Answer tasks from the chat.** A task's question, permission prompt or Codex approval reaches the
   chat in one line, and the chat puts it to you one question at a time, with its own pick. Your reply
-  goes back to the task word for word and the task carries on, so you needn't open it. The tasks panel
+  goes back to the task word for word, as yours, and the task carries on, so you needn't open it. Nothing
+  else a chat tells a task counts as your word: see [Messages into a task](#messages-into-a-task). The tasks panel
   marks it *Needs input* too, and its channel is marked in the list, if you'd rather answer it
   in its own view.
 - **Routines.** Prompts a chat gets on a schedule ("every weekday at 9, ask me for my plan"). Set
@@ -304,7 +305,8 @@ saw. Nothing is saved up for later. It goes in this order, and the first rule th
 | 9 | The chat's turn finished | A judge decides. |
 
 Who started a turn: the chat asked for the task's first turn (`channels start`), and for each turn it
-sends with `channels send`. The store keeps each ask
+starts by messaging the task (with Claude Code's own `SendMessage`, which the listener reads from the task's
+transcript, or with `channels send`). The store keeps each ask
 on the task, and the first turn end after it answers it. A turn with no ask before its end is one you
 started. Say the task gives a long report and you type "rephrase that more concisely" in its view:
 the chat hears about the report and never about the rephrasing. Codex and cloud tasks work the same way.
@@ -381,9 +383,10 @@ to run something) in a turn the chat asked for is a notice too, saying what it a
 ```
 
 The chat puts it to you, one question at a time, and your answer goes back to the task, which carries
-on with the same turn: `channels send <task> -` answers a question with your words (or declines a
-permission prompt, with your words as what to do instead), and `channels approve <task> allow|deny`
-says yes or no to a permission prompt. `channels read <task>` shows the whole question with its
+on with the same turn: `channels answer <task> -` answers a question with your words, and
+`channels approve <task> allow|deny [--note <your words>]` says yes or no to a permission prompt. Those two are
+the only ways a chat speaks for you, and each is its own command: a message the chat writes itself never answers
+a question or a prompt. `channels read <task>` shows the whole question with its
 options, or what the prompt would run. A prompt in a turn you started in the task's view, or while you
 have the task open, stays in the panel: you were there, unless the chat registered for it (below).
 
@@ -425,8 +428,36 @@ it, and `channels seen <session>` clears a task's dot.
 
 ### Messages into a task
 
-A task [the session host](#the-session-host) runs takes each message as soon as it is sent, mid-turn too, as the line
-`#design chat — …` with the user's words as they said them.
+Whose words a message is goes with it, and only yours count as yours:
+
+| From | How it gets there | What the task takes it for |
+| --- | --- | --- |
+| You, in the task's own view | The web app hands it to the session host | Your words: `#design panel — …` |
+| You, answering in the chat what the task asked | The chat passes it on with `channels answer` (a question, or the go-ahead it asked for) or `channels approve` (a permission prompt) | Your words: `#design answer (your user's own words, passed on by the chat) — …` |
+| The chat itself, the task up on the same computer | Claude Code's own messaging between sessions: the chat's `SendMessage`, to the task's name | Another session's message. Claude Code marks it so, and it can't answer a prompt or stand for your consent |
+| The chat itself, the task ended or on another computer | `channels send`, which brings the task back or reaches the other computer | The same: `#design chat (another session, not your user) — …` |
+| Another task or any other Claude Code session here | Claude Code's own messaging | Another session's message |
+
+A task's first brief is its instruction. After it, a chat is a teammate to its tasks: it plans and rephrases, so what
+it writes is weighed as a colleague's request, inside what the task may already do. Where a task needs your say it
+asks, and the question reaches you through the chat or in the task's view. This is Claude Code's own rule for
+[messages between sessions](https://code.claude.com/docs/en/cross-session-messaging), and channels follows it
+([docs/native-messaging-spike.md](docs/native-messaging-spike.md) has what was tried, and what was built).
+
+Claude Code's messaging is the main way between sessions on one computer. Every chat and task starts set to take such
+a message (`crossSessionInbound: accept`, unless a task's own `--settings` says otherwise), since a session with no
+terminal can't approve a held one. `channels send` from a chat to a task that is up on the same computer says to use
+`SendMessage` instead (`--direct` sends anyway). The web app shows such a message in the receiving session as the
+sender's, never as yours:
+
+<img src="docs/web-task-other-session.png" width="720" alt="The #storefront chat with the pickup-banner task open beside it. In the chat, the person says to add a line with the opening hours and gives Orange as the answer to the task's colour question; the chat says the task has the answer and that it sent the request. In the task, Orange shows as the person's own message, and below it the chat's request sits in a dashed box under the line #storefront, another session, not your words.">
+
+What channels' own delivery still carries, because Claude Code's messaging can't: a message to a task whose process
+has ended (the host brings it back first) or that runs on another computer; your own words and answers; a task's
+"needs you" and "finished" notices to the chat, with their rules; and routines.
+
+A task [the session host](#the-session-host) runs takes what `channels send` and the web app hand it as soon as it is
+sent, mid-turn too.
 
 A computer where the host can't run (a Windows computer a [backend](#tasks-on-other-computers) reaches, or an install
 with `--no-host`) runs each Claude Code task as a background session (`claude --bg`) instead. It takes messages
@@ -1175,10 +1206,11 @@ channels team help
 channels work [add "<item>" [--for <role>] [--after <n,n>] | claim <n> | done <n> | give <n> <role> | drop <n>] [--team <team>]
 channels start <channel> --harness codex [--repo <project>] [--name <name>] [--model <model>] [--permission-mode <mode>] [--env KEY=VALUE]... [--wake-on <on>] <brief | ->
 channels harness <channel> [--tasks claude|codex]
-channels approve <session> allow|deny
+channels approve <session> allow|deny [--note <text>]
+channels answer <session> [--wake-on <on>] <text | ->
 channels file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>]
 channels read <session> [--limit <n>] [--json]
-channels send <session> [--wake-on <on>] <text | ->
+channels send <session> [--wake-on <on>] [--direct] <text | ->
 channels watch <session> --wake-on finish|question|any|none [--why <text>]
 channels seen <session>
 channels viewing <session> | --none
@@ -1231,8 +1263,9 @@ prompt points there instead of repeating them).
 only asks GitHub for it, and `--bg` runs the update in a process of its own. `channels list --json` reports the installed version and the latest release under
 `updates.release`.
 
-`channels send` gives a task its message (see [Messages into a task](#messages-into-a-task)). Sending to one that
-shows a question or a permission prompt answers it (see [Task events](#task-events)). A channel's chat is not sent to
+`channels send` gives a task the chat's own message, marked as the chat's; `channels answer` passes on your answer to
+what it asked, as yours (see [Messages into a task](#messages-into-a-task)). Only `answer` and `approve` answer a
+question or a permission prompt a task shows (see [Task events](#task-events)); a `send` waits behind it. A channel's chat is not sent to
 this way.
 
 `channels rename-task` renames a task, in the store and in its session.

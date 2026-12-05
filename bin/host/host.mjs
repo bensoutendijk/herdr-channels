@@ -24,7 +24,7 @@ import { readJournal, writeJournal } from './store.mjs';
 export const MODES = ['default', 'acceptEdits', 'plan', 'auto'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
-export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, heldForMs: 3_600_000, backgroundMs: 4000, protocol: 3 };
+export const HOST = { retries: 3, againMs: 2000, heldMs: 5000, heldForMs: 3_600_000, backgroundMs: 4000, protocol: 4 };
 
 // What a session that was cut off is told. The words are the host's, never the person's.
 export const RESUMED = '[from channels, not the user] This session was restarted while a turn was running. Nobody has sent anything new. Check what was already done before repeating any step, then finish the work.';
@@ -42,7 +42,12 @@ export const checkoutOf = (dir) => {
 // An SDK error in the words worth showing: without its wrapping, and said once.
 const plain = (error) => `${error ?? ''}`.replace(/^Claude Code returned an error result: /, '').split(/ (?=Error: )/)[0].replace(/^Error: /, '').trim().replace(/[^.!?]$/, '$&.');
 const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const FROM = new Set(['person', 'other', 'host']);
+// Who a message is from. 'person': the owner's own words, and the only kind that counts as theirs. 'chat': the
+// channel's chat, another session: handed over at once like the person's, mid-turn too, but never as their words
+// (protocol 4). 'other': channels' own notices, given once the session is idle. 'host': the host's own.
+const FROM = new Set(['person', 'chat', 'other', 'host']);
+// Sent to the session by someone, not noted by channels: it goes at once, and is a new try at a session given up.
+export const direct = (from) => from === 'person' || from === 'chat';
 const COMMAND = /^\/[A-Za-z0-9_][\w:.-]*(\s|$)/;
 
 export function createHost({ dir, home, env = () => process.env, query, log = () => {}, runner = createRunner, againMs = HOST.againMs, backgroundMs = HOST.backgroundMs, heldMs = HOST.heldMs, heldForMs = HOST.heldForMs, live = readLive, kill = killLeft }) {
@@ -440,7 +445,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     send(id, { uuid = randomUUID(), text, from = 'person', later = false }) {
       const r = record(id);
       if (typeof text !== 'string' || !text.trim()) throw new HostError('Nothing to send.');
-      if (!FROM.has(from)) throw new HostError('A message is from the person or from something else.');
+      if (!FROM.has(from)) throw new HostError('A message is from the person, the chat or something else.');
       if (!r.queue.some((i) => i.uuid === uuid)) {
         // Typed, these replace what was picked: a restart mustn't put the old pick back over them.
         if (from === 'person') {
@@ -449,10 +454,10 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
           else if (set && EFFORTS.includes(set[2])) r.effort = set[2];
           else if (set?.[2] === 'auto') delete r.effort;
         }
-        r.queue.push({ uuid, text, from, at: new Date().toISOString(), ...(later && from === 'person' ? { later: true } : {}) });
+        r.queue.push({ uuid, text, from, at: new Date().toISOString(), ...(later && direct(from) ? { later: true } : {}) });
         rt(id).suggestion = null;
-        // The person writing again is a new try at a session that had been given up.
-        if (from === 'person') { r.failed = null; r.recoveries = 0; r.stalled = false; r.off = false; rt(id).heldSince = null; }
+        // The person or the chat writing again is a new try at a session that had been given up.
+        if (direct(from)) { r.failed = null; r.recoveries = 0; r.stalled = false; r.off = false; rt(id).heldSince = null; }
         save();
       }
       changed(id);
@@ -598,7 +603,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
     // finishes; what waits is kept. Heard once for each dismissal, so a message sent after it is not stopped.
     async rest(id, { since }) {
       const r = journal.sessions[id];
-      if (!r || r.rested === since || r.queue.some((i) => i.from === 'person' && i.at > since)) return { ok: true };
+      if (!r || r.rested === since || r.queue.some((i) => direct(i.from) && i.at > since)) return { ok: true };
       Object.assign(r, { rested: since, off: true, stalled: false });
       save();
       const x = rt(id);

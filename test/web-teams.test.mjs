@@ -2,8 +2,7 @@
 // its members across an open member's conversation, and the shared work list.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseThread, peerOf } from '../bin/web.mjs';
-import { displayName, membersHtml, messageTo, peerHtml, roleLabel, teamMeta, teamRows, teamsOf, workListHtml } from '../web/teams.js';
+import { displayName, membersHtml, messageTo, roleLabel, teamMeta, teamRows, teamsOf, workListHtml } from '../web/teams.js';
 import { waitsOf } from '../web/text.js';
 
 const line = (o) => JSON.stringify(o);
@@ -30,59 +29,6 @@ const TEAM = {
 };
 const task = (sid, role, extra = {}) => ({ id: sid, session_id: sid, machine: 'studio', name: `cart-badge ${role}`, standing: 'idle', team: { id: 'tm1', role, kind: 'claude' }, ...extra });
 const refOf = (t) => `${t.machine}/${t.session_id}`;
-
-test('a message between sessions is read from its wrapper; a helper’s report is not one', () => {
-  assert.deepEqual(peerOf(wrapped('cart-badge builder', 'The count is in &amp; tested.')), { from: 'cart-badge builder', text: 'The count is in & tested.', key: null });
-  // What the session recorded about it wins over the wrapper's own words.
-  assert.deepEqual(peerOf(wrapped('x', 'escaped'), { kind: 'peer', name: 'cart-badge lead', body: 'Plain body', msg_id: 'm7' }), { from: 'cart-badge lead', text: 'Plain body', key: 'm7' });
-  assert.deepEqual(peerOf('[Cross-session idle notice] "cart-badge builder" (uds:/tmp/s.sock) is idle now'), { idle: true, from: 'cart-badge builder', key: null });
-  assert.equal(peerOf('<agent-message from="x">a helper reporting</agent-message>', { kind: 'peer' }), null);
-  assert.equal(peerOf('Just words.'), null);
-  assert.equal(peerOf(wrapped('x', '   ')), null);
-});
-
-test('a conversation shows what it sent another session and what it heard, each once', () => {
-  const queued = (prompt, origin, extra = {}) => line({ type: 'attachment', uuid: `q${Math.random()}`, timestamp: '2026-01-05T10:00:07.000Z', attachment: { type: 'queued_command', prompt, commandMode: 'prompt', origin, ...extra } });
-  const th = parseThread([
-    user('Build the badge.'),
-    said({ type: 'text', text: 'Asking the builder.' }, use('s1', 'SendMessage', { to: 'cart-badge builder', message: 'Start on item 2.' })),
-    result('s1', 'Sent.'),
-    turnEnd,
-    // Heard between turns: its own record. The same message queued mid-turn must not show twice.
-    user(wrapped('cart-badge builder', 'Item 2 is done.'), { isMeta: true, origin: { kind: 'peer', name: 'cart-badge builder', msg_id: 'p1' } }),
-    queued(wrapped('cart-badge builder', 'Item 2 is done.'), { kind: 'peer', name: 'cart-badge builder', msg_id: 'p1' }, { isMeta: true }),
-    queued(wrapped('cart-badge reviewer', 'Reviewing now.'), { kind: 'peer', name: 'cart-badge reviewer', msg_id: 'p2' }, { isMeta: true }),
-    user('[Cross-session idle notice] "cart-badge builder" (uds:/tmp/s.sock) is idle now', { isMeta: true, origin: { kind: 'peer' } }),
-    said({ type: 'text', text: 'All in.' }),
-    turnEnd,
-  ].join('\n'));
-  assert.deepEqual(th.items.map((i) => [i.t, i.out ? `to ${i.to}` : i.idle ? `idle ${i.from}` : i.from ?? '', i.text ?? '']), [
-    ['me', '', 'Build the badge.'],
-    ['ai', '', 'Asking the builder.'],
-    ['peer', 'to cart-badge builder', 'Start on item 2.'],
-    ['peer', 'cart-badge builder', 'Item 2 is done.'],
-    ['peer', 'cart-badge reviewer', 'Reviewing now.'],
-    ['peer', 'idle cart-badge builder', ''],
-    ['ai', '', 'All in.'],
-  ]);
-  assert.equal(th.working, false);
-});
-
-test('a message that could not be sent says so, and a send with no words stays a step', () => {
-  const th = parseThread([
-    user('Tell them.'),
-    said(use('s1', 'SendMessage', { to: 'nobody', message: 'Hello?' }), use('s2', 'SendMessage', { to: 'cart-badge builder' })),
-    result('s1', 'No session named nobody', { is_error: true }),
-    result('s2', 'ok'),
-    turnEnd,
-  ].join('\n'));
-  const sent = th.items.find((i) => i.t === 'peer');
-  assert.equal(sent.out, true);
-  assert.equal(sent.failed, 'No session named nobody');
-  assert.equal(th.items.filter((i) => i.t === 'peer').length, 1);
-  assert.ok(th.items.some((i) => i.t === 'steps'));
-  assert.match(peerHtml(sent), /Not delivered: No session named nobody/);
-});
 
 test('roles and names as a person reads them', () => {
   assert.equal(roleLabel('builder-2'), 'Builder 2');
@@ -157,20 +103,6 @@ test('the work list: how far, who has what, what waits; folded to its line; said
   const none = workListHtml({ ...TEAM, work: [] });
   assert.match(none, /The lead hasn’t written the work list yet\./);
   assert.doesNotMatch(none, /data-act/);
-});
-
-test('a message between sessions is drawn in place, a teammate by its part', () => {
-  const heard = peerHtml({ t: 'peer', from: 'cart-badge builder', text: 'Done <b>.' }, { team: TEAM, attrs: 'id="m-1"' });
-  assert.match(heard, /^<div class="msg peer" id="m-1" data-kind="peer">/);
-  assert.match(heard, /<b>Builder<\/b>/);
-  assert.match(heard, /Done &lt;b&gt;\./);
-  const sent = peerHtml({ t: 'peer', out: true, to: 'cart-badge lead', text: 'Hi' }, { team: TEAM });
-  assert.match(sent, /class="msg peer out"/);
-  assert.match(sent, /To <b>Lead<\/b>/);
-  assert.match(peerHtml({ t: 'peer', out: true, to: '#storefront', text: 'Hi' }, { team: TEAM }), /To <b>#storefront<\/b>/);
-  const idle = peerHtml({ t: 'peer', idle: true, from: 'cart-badge builder' }, { team: TEAM });
-  assert.match(idle, /class="notice"/);
-  assert.match(idle, /<b>Builder<\/b> is idle/);
 });
 
 test('what waits on you names a team’s member by its team, and only the lead’s replies are news', () => {

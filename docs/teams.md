@@ -93,7 +93,9 @@ Designed first in the mock ("Teams" section of the Channels Web App Mock).
 - Opening it shows the lead's conversation. The members are tabs across the top of the panel (the panel is too narrow
   for a column beside the conversation); each opens that member's full conversation, which can be read and messaged
   like any task's.
-- Messages between members appear in place in each conversation, marked with who sent them.
+- A message from a teammate appears in place in the conversation it reached, drawn as every message from another
+  session is and named by the teammate's part in the team ("Reviewer, a teammate"). What a member sent shows as a
+  "Messaged …" step in its own conversation.
 - The work list sits above the message box in every member's view.
 - Resolving the team resolves every member.
 
