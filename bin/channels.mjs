@@ -3054,6 +3054,83 @@ async function installWorker({ dir, deps, label = null }) {
   return `The session host for this computer's tasks: ${r.state}.${asleep}`;
 }
 
+// `channels list --json`'s answer. Cloud tasks' states come from the sessions list: looked up first when the last look
+// is older than a poll. `updates`: what the running chats are behind on, for the mod's updates toast.
+export async function listOf({ dir, deps, all = false, only = null }) {
+  if (cloudOn() && openCloudTasks(readStore(dir))) await cloudLook({ dir, deps });
+  const out = listChannels({ dir, home: deps.home, all, only, scans: await listScans({ dir, deps, only }), harnesses: await harnessList({ dir, deps }) });
+  out.updates = await updateStatus({ dir, deps });
+  return out;
+}
+
+// A far task's own files and requests, for the web app (bin/far.mjs asks, one line of JSON each): what the call there
+// answered. `stdin()` gives what came on stdin. A ref the store files under a machine is taken as one the backend
+// reaches; any other is checked against the backend's machines first (a round trip, so only when it has to be).
+export const FAR_ASKS = ['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live', 'task-output', 'task-web'];
+export async function farAsk({ dir, deps, sub, pos, opts = {}, stdin }) {
+  const usage = { transcript: 'transcript <task> [--from <byte>]', 'task-file': 'task-file <task> <path>', 'task-put': 'task-put <task> <name>   (the file on stdin)', 'task-shell': 'task-shell <task> -   (the command on stdin)', 'task-shell-live': 'task-shell-live <task> -   (one call about a running command, JSON on stdin)', 'task-output': 'task-output <task> -   (what its running work prints and does, asked as JSON on stdin)', 'task-web': 'task-web <task> -   (one request of the web app about it, as JSON on stdin)' }[sub];
+  if (!usage) fail(USAGE);
+  if (pos.length !== (sub === 'transcript' ? 1 : 2) || ((sub.startsWith('task-shell') || sub === 'task-output' || sub === 'task-web') && pos[1] !== '-')) fail(`channels ${usage}`);
+  const m = /^(\w[\w.-]*)\/(.+)$/.exec(`${pos[0]}`.trim());
+  const filed = m && m[1].toLowerCase() !== LOCAL && m[1].toLowerCase() !== CLOUD_MACHINE && SESSION.test(m[2]) ? remote.farFiled(dir, m[1].toLowerCase(), m[2]) : null;
+  const r = parseSessionRef(pos[0], filed ? new Set([m[1].toLowerCase()]) : await othersFor(deps, dir, pos[0]));
+  if (!r.remote) fail(`channels ${sub} is for a task on another computer: this one's files are here.`);
+  const id = (filed ?? remote.farFiled(dir, r.machine, r.id))?.task.session_id ?? r.id;
+  let op;
+  let args;
+  if (sub === 'transcript') { const from = opts.from == null ? 0 : Number(opts.from); if (!Number.isInteger(from) || from < 0) fail('--from is a byte offset.'); [op, args] = ['transcript', { id, from }]; }
+  else if (sub === 'task-file') [op, args] = ['file', { id, path: pos[1] }];
+  else if (sub === 'task-put') [op, args] = ['put', { name: pos[1], data: stdin().toString('base64') }];
+  else if (sub === 'task-shell') [op, args] = ['shell', { id, command: stdin().toString('utf8') }];
+  else if (sub === 'task-output' || sub === 'task-web') {
+    let what = null;
+    try { what = JSON.parse(stdin().toString('utf8')); } catch { fail(`channels ${usage}`); }
+    [op, args] = [sub === 'task-web' ? 'web' : 'output', { ...what, id }];
+  }
+  else {
+    let live = null;
+    try { live = JSON.parse(stdin().toString('utf8')); } catch { fail(`channels ${usage}`); }
+    [op, args] = ['shell', { id, live }];
+  }
+  return remote.callFar({ dir, deps, machine: r.machine, op, args, timeout: 140_000, what: sub });
+}
+
+// The store's own command, for a process that keeps running over this same store (the web app, `worker serve`): the
+// calls it makes over and over (the list, a far task's files and requests, a task read) are answered in this process,
+// as the command would answer them, so each costs neither a node start nor loading the backend again, and what this
+// process keeps between looks (a transcript's name, link and last words: bin/harness/claude.mjs) is kept. Everything
+// else is `run`, the command started anew. Answers as `run` does: { code, out, err }.
+export function inProcess({ dir, deps, run }) {
+  const said = (v) => ({ code: 0, out: `${JSON.stringify(v)}\n`, err: '' });
+  return async (args, o = {}) => {
+    const [sub, ...rest] = args;
+    // A message the page sends a task on another computer (`send <ref> --by user [--as-typed] [--later] -`).
+    const farSend = () => {
+      if (sub !== 'send' || rest.at(-1) !== '-' || rest.some((a) => a.startsWith('--') && !['--by', '--as-typed', '--later'].includes(a))) return false;
+      const m = /^(\w[\w.-]*)\/(.+)$/.exec(`${rest[0] ?? ''}`);
+      return Boolean(m && SESSION.test(m[2]) && remote.farFiled(dir, m[1].toLowerCase(), m[2]));
+    };
+    const own = (sub === 'list' && rest.length === 2 && rest.includes('--all') && rest.includes('--json'))
+      || (sub === 'read' && rest.length === 2 && rest[1] === '--json')
+      || FAR_ASKS.includes(sub) || farSend();
+    if (!own) return run(args, o);
+    try {
+      if (sub === 'list') return said(await listOf({ dir, deps, all: true }));
+      if (sub === 'read') return said(await read({ dir, deps, ref: rest[0], limit: 10 }));
+      const { opts, pos } = parseArgs(rest);
+      const input = o.input == null ? Buffer.alloc(0) : Buffer.isBuffer(o.input) ? o.input : Buffer.from(`${o.input}`);
+      if (sub === 'send') {
+        if (opts.by != null && opts.by !== 'chat' && opts.by !== 'user') fail('--by is chat (the default: the chat wrote it, it arrives marked as the chat\'s, and the chat hears how the turn ends) or user (the user sent it from the panel).');
+        const r = await send({ dir, deps, ref: pos[0], text: input.toString('utf8'), wake: null, by: opts.by ?? 'chat', asTyped: Boolean(opts.asTyped), later: Boolean(opts.later) });
+        return { code: 0, out: `${r.delivered_as === 'copy_started' ? r.note : `${r.delivered_as === 'queued' ? 'Queued for' : 'Sent to'} ${r.machine}/${r.id}. ${r.note}`}\n`, err: '' };
+      }
+      return said(await farAsk({ dir, deps, sub, pos, opts, stdin: () => input }));
+    } catch (err) {
+      return { code: 1, out: '', err: `${err?.message ?? err}` };
+    }
+  };
+}
+
 export async function channels(args, { deps: base = defaultDeps(), dir = channelsDir(base.home) } = {}) {
   // What the session host says of each session it runs, for whoever looks at a task (bin/harness/claude.mjs).
   const deps = { ...base, hosted: base.hosted ?? (() => readJournal(dir).sessions) };
@@ -3062,12 +3139,7 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
     const { opts, pos } = parseArgs(rest);
     if (sub === 'list') {
       if (pos.length > 1) fail('channels list [<channel>] [--all] [--json]');
-      // Cloud tasks' states come from the sessions list: looked up first when the last look is older than a poll.
-      if (cloudOn() && openCloudTasks(readStore(dir))) await cloudLook({ dir, deps });
-      const only = pos.length ? channelName(pos[0]) : null;
-      const out = listChannels({ dir, home: deps.home, all: opts.all, only, scans: await listScans({ dir, deps, only }), harnesses: await harnessList({ dir, deps }) });
-      // What the running chats are behind on, for the mod's updates toast.
-      out.updates = await updateStatus({ dir, deps });
+      const out = await listOf({ dir, deps, all: opts.all, only: pos.length ? channelName(pos[0]) : null });
       if (opts.json) console.log(JSON.stringify(out));
       else printList(out, opts.all);
       return 0;
@@ -3452,31 +3524,8 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       await remote.serveWorker({ dir, deps });
       return 0;
     }
-    if (['transcript', 'task-file', 'task-put', 'task-shell', 'task-shell-live', 'task-output', 'task-web'].includes(sub)) {
-      // A far task's own files, for the web app (bin/far.mjs asks, one line of JSON each).
-      const usage = { transcript: 'transcript <task> [--from <byte>]', 'task-file': 'task-file <task> <path>', 'task-put': 'task-put <task> <name>   (the file on stdin)', 'task-shell': 'task-shell <task> -   (the command on stdin)', 'task-shell-live': 'task-shell-live <task> -   (one call about a running command, JSON on stdin)', 'task-output': 'task-output <task> -   (what its running work prints and does, asked as JSON on stdin)', 'task-web': 'task-web <task> -   (one request of the web app about it, as JSON on stdin)' }[sub];
-      if (pos.length !== (sub === 'transcript' ? 1 : 2) || ((sub.startsWith('task-shell') || sub === 'task-output' || sub === 'task-web') && pos[1] !== '-')) fail(`channels ${usage}`);
-      const r = parseSessionRef(pos[0], await othersFor(deps, dir, pos[0]));
-      if (!r.remote) fail(`channels ${sub} is for a task on another computer: this one's files are here.`);
-      const stdin = () => readFileSync(0);
-      const id = remote.farFiled(dir, r.machine, r.id)?.task.session_id ?? r.id;
-      let op;
-      let args;
-      if (sub === 'transcript') { const from = opts.from == null ? 0 : Number(opts.from); if (!Number.isInteger(from) || from < 0) fail('--from is a byte offset.'); [op, args] = ['transcript', { id, from }]; }
-      else if (sub === 'task-file') [op, args] = ['file', { id, path: pos[1] }];
-      else if (sub === 'task-put') [op, args] = ['put', { name: pos[1], data: stdin().toString('base64') }];
-      else if (sub === 'task-shell') [op, args] = ['shell', { id, command: stdin().toString('utf8') }];
-      else if (sub === 'task-output' || sub === 'task-web') {
-        let what = null;
-        try { what = JSON.parse(stdin().toString('utf8')); } catch { fail(`channels ${usage}`); }
-        [op, args] = [sub === 'task-web' ? 'web' : 'output', { ...what, id }];
-      }
-      else {
-        let live = null;
-        try { live = JSON.parse(stdin().toString('utf8')); } catch { fail(`channels ${usage}`); }
-        [op, args] = ['shell', { id, live }];
-      }
-      console.log(JSON.stringify(await remote.callFar({ dir, deps, machine: r.machine, op, args, timeout: 140_000, what: sub })));
+    if (FAR_ASKS.includes(sub)) {
+      console.log(JSON.stringify(await farAsk({ dir, deps, sub, pos, opts, stdin: () => readFileSync(0) })));
       return 0;
     }
     if (sub === 'dismiss') {
@@ -3567,6 +3616,8 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
         if (opts.prompts && !resolve(opts.prompts).endsWith('/prompts')) fail('--prompts is the folder the chats\' held prompts are kept in, named prompts.');
       } else {
         if (opts.store != null || opts.prompts != null) fail('--store and --prompts go with --command.');
+        // This command's own store, here: what the app asks over and over is answered in this process (inProcess).
+        run = inProcess({ dir, deps, run });
         // Tasks on other computers, when a backend reaches any: their conversations and files, through this command.
         if (typeof (await backendOf(deps, dir)).call === 'function') {
           const { createFar, FAR_FEATURES } = await import('./far.mjs');

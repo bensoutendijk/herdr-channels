@@ -17,6 +17,7 @@ import * as C from './controls.js';
 import { channelKey, finished, hitRows, markOf, neighbour, pinnedFirst, taskKey } from './finding.js';
 import * as NT from './newtask.js';
 import { createKept, OFF_LINE } from './kept.js';
+import * as H from './hopes.js';
 import { createFiles, dialogHtml, rawSrc } from './files.js';
 import { createFind } from './find.js';
 import { copyReport, sessionHtml, statusHtml, statusSections } from './info.js';
@@ -33,7 +34,7 @@ import { ic, st } from './icons.js';
 import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
 import { jobsOf, workHtml as stripHtml } from './work.js';
 import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
-import { answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
+import { answeredHtml, answeredWords, answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
 import { joinWords, listen, listMics, openMic, unheard, WHY } from './voice.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -135,7 +136,7 @@ const taskByRef = (ref) => everyTask().find((t) => refOf(t) === ref) ?? null;
 // The tasks a channel's chat can speak of: its own, and every channel's for Everything.
 const tasksFor = (c) => (c?.everything ? everyTask() : (c?.tasks ?? []).map((t) => ({ ...t, channel: c.name })));
 const ringOf = (t) => (t.dismissed ? st.d : needs(t) ? st.n : t.standing === 'working' ? st.w : t.state === 'failed' ? st.f : st.r);
-const stateWords = (t) => (t.dismissed ? 'Resolved' : needs(t) ? 'Needs you' : t.standing === 'working' ? 'Working' : t.state === 'failed' ? 'Stopped' : t.unread ? 'New replies' : t.standing === 'ready' ? 'Ready for review' : 'Idle');
+const stateWords = (t) => (t.starting ? 'Starting…' : t.dismissed ? 'Resolved' : needs(t) ? 'Needs you' : t.standing === 'working' ? 'Working' : t.state === 'failed' ? 'Stopped' : t.unread ? 'New replies' : t.standing === 'ready' ? 'Ready for review' : 'Idle');
 const stateClass = (t) => (t.dismissed ? '' : needs(t) ? 'need-tx' : t.standing === 'working' ? 'acc-tx' : t.state === 'failed' ? 'warn-tx' : t.unread ? 'acc-tx' : t.standing === 'ready' ? 'ok-tx' : '');
 const machineIcon = (m) => (m === 'cloud' ? 'cloud' : (m === S.data?.machine) === !S.data?.web ? 'laptop' : 'server');
 
@@ -204,6 +205,24 @@ function trouble(text, { pan = false } = {}) {
   clearTimeout(trouble.timer);
   trouble.timer = setTimeout(() => { S.trouble = null; render(); }, 9000);
 }
+// The store's list as the server sent it (`S.base`, as text), with the changes made here that it doesn't show yet
+// (web/hopes.js) made on a fresh copy of it: that copy is `S.data`.
+const hopes = H.createHopes();
+function takeState(text) { S.base = text; return hopes.apply(JSON.parse(text)); }
+function restate() { if (S.base) S.data = hopes.apply(JSON.parse(S.base)); }
+// A change shown at once (`hope`: a put/done pair from web/hopes.js), then asked of the server: when it refuses, the
+// change is taken back and why is said (in a line, or by `fail`). Answers what the server said, or null.
+async function hoping(hope, path, data, { pan = false, fail = null } = {}) {
+  const h = hopes.add(hope);
+  restate();
+  render();
+  const r = await post(path, data, { quiet: true });
+  if (r.error) { hopes.drop(h); restate(); if (fail) fail(r.error); else trouble(r.error, { pan }); return null; }
+  hopes.took(h);
+  // A list that never shows it lets the server's word win after a while: drawn again then.
+  setTimeout(() => { restate(); render(); }, H.LATE + 50);
+  return r;
+}
 // A file of a task on another computer is brought whole before it is saved, so that when it can't be (too big, an
 // older channels there) the page says why, where it was asked for, instead of the browser reporting a failed download.
 function saveFar(link) {
@@ -245,11 +264,12 @@ function connect() {
   const src = new EventSource(`/api/events?${[...held, ...(S.hash ? [`state=${S.hash}`] : [])].join('&')}`);
   S.source = src;
   src.addEventListener('state', (e) => {
-    const next = JSON.parse(e.data);
+    const next = takeState(e.data);
     for (const name of finished(S.data, next)) if (name !== current()?.name || document.hidden) S.fresh.add(name);
     S.data = next;
     S.hash = e.lastEventId || '';
     K.prune(keptAlive);
+    for (const id of S.asks.keys()) if (!Object.values(next.chat_prompts ?? {}).some((p) => p?.id === id)) S.asks.delete(id);
     tellOutside();
     settle();
     connect();
@@ -1069,7 +1089,7 @@ function sideHtml() {
     const unseen = !n && (mark.unread || S.fresh.has(c.name) || liveTasks(c).some((t) => t.unread || markOf(S.data, taskKey(refOf(t))).unread));
     const busy = !n && !c.everything && (S.data?.hosted?.[c.chat?.session_id]?.working || liveTasks(c).some((t) => t.standing === 'working'));
     const draft = c.name !== sel && localStorage.getItem(`draft:${c.id}`);
-    return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}" title="${esc(c.everything ? 'Everything' : c.name)}" aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned">${ic('pin', 12)}</span>` : ''}${busy ? `<span class="busy" role="img" aria-label="Working" title="Working">${st.w}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
+    return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}" title="${esc(c.everything ? 'Everything' : c.name)}" aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned">${ic('pin', 12)}</span>` : ''}${busy ? `<span class="busy" role="img" aria-label="Working" title="Working">${st.w}</span>` : ''}${c.creating ? '<span style="color:var(--mut);font-size:12px">creating…</span>' : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
   };
   // The version the server runs (not the one installed: they differ for a moment while an update lands).
   const v = S.ver?.version ?? (S.ver ? null : S.data?.updates?.build?.version);
@@ -1120,6 +1140,7 @@ function chatParts() {
   const c = current();
   if (!S.data) return ['<div class="hero"><p>Opening…</p></div>'];
   if (!c) return [`<div class="hero"><h1>No channel here</h1><p>${S.route.channel ? `There is no #${esc(S.route.channel)}. It may have been renamed.` : 'Make your first channel: one for each stream of work.'}</p><button class="btn pri" data-act="new-channel">New channel</button></div>`];
+  if (c.creating) return [`<div class="hero">${chi(c, 44)}<h1>#${esc(c.name)}</h1><p role="status">Making the channel…</p></div>`];
   const th = c.chat?.session_id ? S.threads.get(c.chat.session_id) : null;
   const pending = S.pending.get(c.id) ?? [];
   if (!th?.items?.length && !pending.length) {
@@ -1134,7 +1155,7 @@ function chatParts() {
 
 function taskRow(t, { showChannel = false } = {}) {
   const ref = refOf(t);
-  const sub = t.dismissed ? '' : `<span class="${stateClass(t)}">${stateWords(t)}</span>${t.said?.text ? ` · ${esc(t.said.text.replace(/^asks: /, ''))}` : t.doing && t.standing === 'working' ? ` · ${esc(t.doing)}` : ''}`;
+  const sub = t.dismissed ? '' : t.starting ? '<span class="acc-tx">Starting…</span>' : `<span class="${stateClass(t)}">${stateWords(t)}</span>${t.said?.text ? ` · ${esc(t.said.text.replace(/^asks: /, ''))}` : t.doing && t.standing === 'working' ? ` · ${esc(t.doing)}` : ''}`;
   const mark = markOf(S.data, taskKey(ref));
   return `<a class="task${t.dismissed ? ' dim' : ''}" href="${esc(href({ pane: 'tasks', task: ref }))}" data-nav data-ref="${esc(ref)}" style="color:inherit;text-decoration:none">${ringOf(t)}
 <div class="bd"><span class="t">${esc(t.name || 'Task')}${(t.unread && !t.dismissed) || mark.unread ? '<span class="dot" aria-label="Not seen yet"></span>' : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned">${ic('pin', 12)}</span>` : ''}</span>${sub ? `<span class="s">${sub}</span>` : ''}<span class="m">${ic(machineIcon(t.machine), 12)}${esc(t.machine)}${showChannel ? ` · #${esc(t.channel)}` : ''}</span></div>
@@ -1166,8 +1187,13 @@ function stuckHtml(session, who, buttons) {
   return `<div class="dock" role="group" aria-label="${who} is waiting on something"><div class="dock-hd"><span style="color:var(--need-dot);display:inline-flex">${ic('shield', 16)}</span><span>${who} is waiting on something this page can’t show</span></div><div class="help">Claude Code says: ${esc(on)}. This page can’t draw that.</div><div class="btns">${buttons}</div></div>`;
 }
 
+// A task's prompt answered from here (`channels approve`, or words for its question), folded to what was answered until
+// the task says something new: task ref → { key, words, took }.
+const told = new Map();
 function promptHtml(t, summary) {
   const p = summary?.prompt;
+  const was = told.get(refOf(t));
+  if (was && was.key === (S.reads.get(refOf(t))?.key ?? null) && needs(t)) return answeredHtml(was.words, { sending: !was.took });
   if (!p) { const stuck = stuckHtml(t.session_id, 'This task', '<span class="help">Answer it where the task runs, in a terminal or the Claude app.</span>'); if (stuck) return stuck; }
   if (!p || (!needs(t) && !S.data?.web)) return ''; // a store on a server may not say a task needs you: its held prompt does
   const ref = refOf(t);
@@ -1212,11 +1238,21 @@ const heldAsk = (p, who) => askHtml(p, { who, state: S.asks.get(p.id), typed: S.
 const askOf = (id) => Object.values(S.data?.chat_prompts ?? {}).find((p) => p.id === id) ?? null;
 const taskAsk = (t) => (t?.session_id && !t.dismissed ? S.data?.chat_prompts?.[t.session_id] ?? null : null);
 const askStateOf = (id) => { if (!S.asks.has(id)) S.asks.set(id, askState()); return S.asks.get(id); };
-// An answer to a held request. What was picked and typed goes once it is taken.
+// An answer to a held request. Its card folds at once to what was answered, and takes no second answer; what was
+// picked and typed goes once the answer is taken. Refused, the card is back as it was (if it still waits), with why.
 async function reply(id, answer) {
-  if (!(await post('chat-answer', { id, ...answer }))) return;
-  S.asks.delete(id);
+  const p = askOf(id);
+  const state = askStateOf(id);
+  if (state.sent) return;
+  const t = S.route.task ? taskByRef(S.route.task) : null;
+  const pan = Boolean(t && taskAsk(t)?.id === id);
+  state.sent = { words: p ? answeredWords(p, answer) : 'Answered', took: false };
+  render();
+  const r = await post('chat-answer', { id, ...answer }, { quiet: true });
+  if (r.error) { state.sent = null; trouble(r.error, { pan }); return; }
+  state.sent.took = true;
   for (const k of Object.keys(S.typed)) if (k.startsWith(`${id}:`)) delete S.typed[k];
+  render();
 }
 const noteOf = (id) => `${S.typed[`${id}:note`] ?? ''}`.trim();
 // On a question's last step the answers go; before it, the next one shows.
@@ -1238,6 +1274,7 @@ function taskHtml() {
   const ref = refOf(t);
   const th = t.session_id ? S.threads.get(t.session_id) : null;
   const local = readable(t);
+  if (t.starting) return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;color:inherit">${ic('left', 17)}</a><div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl">${esc(t.name || 'Task')}</span><span style="font-size:12px" class="acc-tx">Starting…</span></div><span class="sp"></span><a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>`;
   return `<div class="pan-hd" style="padding-left:8px"><a class="ib" href="${esc(href({ pane: 'tasks' }))}" data-nav aria-label="Back to the task list" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('left', 17)}</a>
 <div style="display:flex;flex-direction:column;min-width:0;line-height:1.25"><span class="ttl"${t.dismissed ? ' style="color:var(--mut)"' : ''}>${esc(t.name || 'Task')}</span><span style="font-size:12px;color:var(--mut);display:flex;gap:6px;align-items:center"><span class="${stateClass(t)}">${stateWords(t)}</span>·${ic(machineIcon(t.machine), 12)}${esc(t.machine)}</span></div>
 <span class="sp"></span>${local ? outputsButton(t.session_id) : ''}<button class="ib" data-act="files" data-in="task" aria-label="Files in this task’s folder" title="Files in this task’s folder">${ic('repo', 17)}</button><button class="ib" data-act="task-menu" aria-label="More" aria-haspopup="menu">${ic('more', 17)}</button>${t.dismissed ? `<span class="ib" aria-label="Resolved" style="display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--tx);color:var(--bg)">${ic('check', 14)}</span>` : `<button class="ib" data-act="resolve" data-ref="${esc(ref)}" aria-label="Resolve">${ic('check', 17)}</button>`}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
@@ -1246,6 +1283,7 @@ ${t.said?.text ? `<div class="gist">${esc(t.said.text.replace(/^asks: /, ''))}</
 // A task's conversation, as the pieces its column holds.
 function taskParts(t) {
   if (!t) return ['<div class="notice">This task is gone. It may have been removed.</div>'];
+  if (t.starting) return [`<div class="notice late" role="status">${st.w}<span>Starting the task…</span></div>`];
   if (!readable(t)) return [`<div class="notice">This task runs on ${esc(t.machine)}. Its conversation shows on that computer.</div>`];
   const th = t.session_id ? S.threads.get(t.session_id) : null;
   // A task on another machine reads through the server: say so when that machine can't be reached.
@@ -1417,7 +1455,7 @@ function render() {
       S.tanchor = null;
     }
     S.panKey = S.route.task;
-    $('#pan-cmp').hidden = !t || !readable(t);
+    $('#pan-cmp').hidden = !t || !readable(t) || Boolean(t.starting);
     if (t) drawControls('tsay');
     $('#tstop').hidden = !(t && hostedHere(t) && !t.dismissed && taskBusy(t));
     $('#pan-cmp').classList.toggle('busy', Boolean(t && !t.dismissed && taskBusy(t)));
@@ -1470,7 +1508,7 @@ function routed() {
   const visit = `${c?.id ?? ''}|${S.route.task ?? ''}`;
   if (S.data && visit !== S.visited) {
     S.visited = visit;
-    for (const key of [c ? channelKey(c) : null, S.route.task ? taskKey(S.route.task) : null]) if (key && markOf(S.data, key).unread) post('mark', { key, unread: false });
+    for (const key of [c ? channelKey(c) : null, S.route.task ? taskKey(S.route.task) : null]) if (key && markOf(S.data, key).unread) mark(key, { unread: false });
   }
   const say = $('#say');
   // Only once the channel is known: before that there is no draft to find, and nothing typed to keep.
@@ -1484,7 +1522,7 @@ function routed() {
   const t = S.route.task ? taskByRef(S.route.task) : null;
   const tsay = $('#tsay');
   if (tsay.dataset.task !== (S.route.task ?? '')) { tsay.dataset.task = S.route.task ?? ''; tsay.value = S.route.task ? localStorage.getItem(`draft:t:${S.route.task}`) ?? '' : ''; grow(tsay); K.open('tsay', keyOf('tsay')); }
-  if (t?.unread) post('task-seen', { ref: refOf(t) });
+  if (t?.unread) hoping(H.seeing(refOf(t)), 'task-seen', { ref: refOf(t) });
   // What each conversation's session can run, for the / menu and the model button.
   if (S.data) { loadCommands('say'); loadCommands('tsay'); }
   if (S.mpick && (!hasBox(S.mpick.box) || keyOf(S.mpick.box) !== S.mpick.key)) S.mpick = null;
@@ -1874,7 +1912,11 @@ function msgItems(msg, target) {
 }
 // A chat's or a task's menu: under its title (`head`), or under the pointer on its row. The letter beside a line
 // picks it while the menu is open.
-const mark = (key, change) => post('mark', { key, ...change });
+const described = new Map(); // channel id → { description, notify }: what its settings said when last opened or saved
+// A task resolved, or renamed: the row and its header change at once.
+const resolveTask = (ref) => hoping(H.resolving(ref), 'task-dismiss', { ref }, { pan: Boolean(S.route.task) });
+const renameTask = (ref, name) => hoping(H.renaming(ref, name), 'task-rename', { ref, name }, { pan: Boolean(S.route.task) });
+const mark = (key, change) => hoping(H.marking(key, change), 'mark', { key, ...change });
 const markItems = (key) => {
   const m = markOf(S.data, key);
   return [
@@ -1899,7 +1941,7 @@ function channelItems(name, { head = false } = {}) {
     { sep: true },
     !c.everything && { icon: 'gear', label: 'Channel settings', run: () => { go({ channel: c.name }); ACTS['edit-channel'](); } },
     can('routines') && !gone && { icon: 'refresh', label: 'Routines', run: () => { go({ channel: c.name }); ACTS.routines(); } },
-    !c.everything && (gone ? can('restore') && { icon: 'refresh', label: 'Restore channel', run: () => post('channel-restore', { channel: c.name }) } : { icon: 'archive', label: 'Archive channel', key: 'A', run: () => { go({ channel: c.name }); ACTS.archive(); } }),
+    !c.everything && (gone ? can('restore') && { icon: 'refresh', label: 'Restore channel', run: () => hoping(H.archiving(c.name, false), 'channel-restore', { channel: c.name }) } : { icon: 'archive', label: 'Archive channel', key: 'A', run: () => { go({ channel: c.name }); ACTS.archive(); } }),
   ];
 }
 function taskItems(ref, { head = false } = {}) {
@@ -1909,7 +1951,7 @@ function taskItems(ref, { head = false } = {}) {
   const others = can('move-task') ? openChannels().filter((c) => c.name !== t.channel) : [];
   return [
     !head && { icon: 'out', label: 'Open in a new tab', run: () => window.open(url, '_blank', 'noopener') },
-    !t.dismissed && { icon: 'check', label: 'Resolve', key: 'A', run: () => post('task-dismiss', { ref }) },
+    !t.dismissed && { icon: 'check', label: 'Resolve', key: 'A', run: () => resolveTask(ref) },
     ...markItems(taskKey(ref)),
     { icon: 'pencil', label: 'Rename', key: 'R', run: () => ACTS['task-rename']({ dataset: { ref } }) },
     { icon: 'link', label: 'Copy link', key: 'C', run: () => copy(location.origin + url, 'Link copied') },
@@ -1991,13 +2033,23 @@ async function loadStartOptions() {
   const asked = (S.ntAsked = (S.ntAsked ?? 0) + 1);
   nt.loading = true;
   S.cmds.set('new', { how: null, why: null, commands: [], models: [], loading: true, at: Date.now() });
+  // The choices offered last time for this channel and folder show at once; the answer brought up to date replaces them.
+  const seenKey = `${nt.channel}|${folder}`;
+  const had = startSeen.get(seenKey);
+  if (had) { tookStartOptions(had, { loading: true }); render(); }
   const d = await fetch(`/api/start-options?channel=${encodeURIComponent(nt.channel)}&folder=${encodeURIComponent(folder)}`).then((r) => r.json()).catch(() => ({ basic: true, error: `Channels on ${where()} didn’t answer, so there are no choices to offer.` }));
   if (!S.nt || asked !== S.ntAsked) return;
-  S.nt = NT.settled({ ...S.nt, opts: d.error && !d.basic ? { basic: true, error: d.error } : d, loading: false });
-  const none = d.basic || !d.cwd;
-  S.cmds.set('new', { how: none ? 'none' : 'full', why: none ? 'The skills there can’t be listed from here. Type /name.' : null, commands: d.commands ?? [], models: d.models ?? [], loading: false, at: Date.now() });
+  if (d.error && had) { tookStartOptions(had); render(); return; }
+  if (!d.error) startSeen.set(seenKey, d);
+  tookStartOptions(d);
   render();
   if (S.slash?.box === 'nsay') drawSlash('nsay');
+}
+const startSeen = new Map(); // `${channel}|${folder}` → what /api/start-options said
+function tookStartOptions(d, { loading = false } = {}) {
+  S.nt = NT.settled({ ...S.nt, opts: d.error && !d.basic ? { basic: true, error: d.error } : d, loading });
+  const none = d.basic || !d.cwd;
+  S.cmds.set('new', { how: none ? 'none' : 'full', why: none ? 'The skills there can’t be listed from here. Type /name.' : null, commands: d.commands ?? [], models: d.models ?? [], loading, at: Date.now() });
 }
 function pickNewTask(name, value) {
   if (!S.nt) return;
@@ -2007,6 +2059,56 @@ function pickNewTask(name, value) {
   K.keepNt(S.nt);
   if (name === 'channel' || name === 'folder' || name === 'machine') loadStartOptions();
   render();
+}
+// A task being started shows at once: a row in its channel's list, "Starting…", with the brief's first words, that
+// becomes the task when the server says which one it made. Refused, the row goes and `fail` is told why.
+let startN = 0;
+const STARTS = 'channels:starts';
+const startsKept = () => { try { const l = JSON.parse(localStorage.getItem(STARTS) ?? '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
+const keepStarts = (list) => { try { if (list.length) localStorage.setItem(STARTS, JSON.stringify(list.slice(-10))); else localStorage.removeItem(STARTS); } catch { /* storage is off: a reload mid-start loses it */ } };
+// Starts the page was still making when it last went carry on; one left over a day goes back as the new task's draft.
+function resumeStarts() {
+  for (const s of startsKept()) {
+    const brief = `${s.body?.brief ?? ''}`;
+    const back = (error) => { if (brief && !K.get?.('draft:new') && !localStorage.getItem('draft:new')) K.put('draft:new', brief); trouble(`${error} The task’s words are kept in New task.`); };
+    if (Date.now() - s.at > 86_400_000) { keepStarts(startsKept().filter((x) => x.id !== s.id)); back('A task written over a day ago never started.'); } else startTask(s.channel, s.body, back);
+  }
+}
+async function startTask(channel, body, fail) {
+  const row = { id: `starting:${++startN}`, name: body.brief.split('\n').find((l) => l.trim())?.trim().slice(0, 80) ?? 'Task', at: new Date().toISOString(), machine: body.machine || '', ref: null };
+  const h = hopes.add(H.starting(channel, row));
+  restate();
+  render();
+  // The start is kept in this browser until the server has answered, and carries an id: with no answer it is tried
+  // again by itself, a reload carries on with it (resumeStarts), and the server starts it once.
+  const id = body.id ?? OB.newId();
+  body = { ...body, id };
+  keepStarts([...startsKept().filter((s) => s.id !== id), { id, channel, body, at: Date.now() }]);
+  let a = null;
+  for (let n = 1; ; n++) {
+    a = await OB.sendJson('task-start', body);
+    if (OB.outcome(a) !== 'retry') break;
+    await new Promise((done) => setTimeout(done, OB.backoff(n)));
+  }
+  keepStarts(startsKept().filter((s) => s.id !== id));
+  const r = OB.outcome(a) === 'accepted' ? a.body : { error: a.body?.error ?? 'That didn’t work.' };
+  if (r.error) {
+    hopes.drop(h);
+    restate();
+    if (S.route.task === row.id) go({ channel, pane: 'tasks' }, { replace: true });
+    fail(r.error);
+    render();
+    return null;
+  }
+  const made = NT.startedRef(r.said);
+  row.ref = made?.ref ?? null;
+  hopes.took(h);
+  setTimeout(() => { restate(); render(); }, H.LATE + 50);
+  restate();
+  // Opened while it started: the task itself opens in its place.
+  if (S.route.task === row.id) go({ channel, pane: 'tasks', task: row.ref }, { replace: true }); else render();
+  if (r.note) trouble(r.note);
+  return { ...r, made, row };
 }
 async function startNewTask({ stay = false } = {}) {
   const nt = S.nt;
@@ -2019,49 +2121,41 @@ async function startNewTask({ stay = false } = {}) {
   if (list.some((a) => a.busy)) { say('A file is still on its way. Start when it has arrived.'); return; }
   if (!brief) { say('Say what the task should do: it is all the session gets.'); ta.focus(); return; }
   const files = list.filter((a) => a.id).map((a) => a.id);
-  S.nt = { ...nt, busy: true, error: null, started: null };
-  S.slash = null;
-  drawSlash('nsay');
-  render();
-  // With an id kept with the brief, so a start tried again (no answer, a reload) can't start it twice. With no answer,
-  // it is tried again by itself while the dialog is open; the brief stays in the box till then.
-  const id = OB.startId(localStorage, 'new', brief);
-  let r = null;
-  for (let n = 1; !r; n++) {
-    const a = await OB.sendJson('task-start', { ...NT.startData(S.nt, { channel: nt.channel, brief, files }), id });
-    const how = OB.outcome(a);
-    if (how === 'accepted') r = a.body;
-    else if (how !== 'retry') { if (how === 'maybe') OB.startDone(localStorage, 'new'); say(a.body?.error ?? 'That didn’t work.'); return; }
-    else {
-      if (!S.nt?.busy) return;
-      S.nt = { ...S.nt, error: `Not started yet: Channels on ${where()} didn’t answer. Trying again…` };
-      render();
-      await new Promise((done) => setTimeout(done, OB.backoff(n)));
-      if (!S.nt?.busy) return;
-    }
-  }
-  OB.startDone(localStorage, 'new');
-  if (S.nt) S.nt = { ...S.nt, error: null };
-  NT.keepPicks(localStorage, nt.channel, nt);
+  const body = NT.startData(nt, { channel: nt.channel, brief, files });
+  // The dialog is done with at once (or, kept open, emptied for the next one); the words and files come back with why,
+  // in the dialog opened again, if the task can't start.
   K.setAtts('new', []);
   delete S.notes.nsay;
   K.put('draft:new', null);
-  const made = NT.startedRef(r.said);
-  S.data = await fetch('/api/state').then((x) => x.json()).catch(() => S.data);
-  const to = { channel: nt.channel, pane: 'tasks', task: made?.ref ?? null };
-  if (!S.nt) { render(); return; }
+  S.slash = null;
+  const fail = (error) => {
+    if (!S.nt) openNewTask({ channel: nt.channel, text: brief });
+    else if (!$('#nsay').value.trim()) { $('#nsay').value = brief; grow($('#nsay')); }
+    S.nt = { ...S.nt, ...(S.nt.channel === nt.channel ? { machine: nt.machine, folder: nt.folder, model: nt.model, mode: nt.mode, effort: nt.effort } : {}), busy: false, error, started: null };
+    if (list.length) K.setAtts('new', [...list, ...(S.atts.get('new') ?? [])]);
+    saveDraft('nsay');
+    render();
+  };
+  let going;
   if (stay) {
     ta.value = '';
     grow(ta);
-    S.nt = { ...S.nt, busy: false, started: { href: href(to), name: made?.name ?? 'the task', note: r.note ?? null } };
-    render();
+    saveDraft('nsay');
+    S.nt = { ...nt, busy: false, error: null, started: null };
+    drawSlash('nsay');
+    going = startTask(nt.channel, body, fail);
     ta.focus();
-    return;
+  } else {
+    closeNewTask();
+    going = startTask(nt.channel, body, fail);
+    go({ channel: nt.channel, pane: 'tasks', task: `starting:${startN}` });
   }
-  closeNewTask();
-  go(to);
-  if (r.note) trouble(r.note);
-  if (boxOpen('tsay')) $('#tsay').focus();
+  const r = await going;
+  if (!r) return;
+  NT.keepPicks(localStorage, nt.channel, nt);
+  const to = { channel: nt.channel, pane: 'tasks', task: r.made?.ref ?? null };
+  if (stay && S.nt) { S.nt = { ...S.nt, started: { href: href(to), name: r.made?.name ?? 'the task', note: r.note ?? null } }; render(); }
+  if (!stay && boxOpen('tsay') && document.activeElement === document.body) $('#tsay').focus();
 }
 
 // ---------- moving by key ----------
@@ -2377,11 +2471,13 @@ function shellMode(ta) {
 // when the menu opens on a list more than half a minute old.
 const SLASH = /^\/([\w:.-]*)$/;
 const cmdOf = (text) => { const m = /^\/([A-Za-z0-9_][\w:.-]*)(?:[ \t]+([\s\S]*))?$/.exec(`${text ?? ''}`.trim()); return m ? { name: m[1], args: (m[2] ?? '').trim() } : null; };
-const hasBox = (box) => (box === 'nsay' ? Boolean(S.nt) : box === 'say' ? Boolean(current()) && !current().archived_at : Boolean(S.route.task) && readable(taskByRef(S.route.task)));
+const hasBox = (box) => (box === 'nsay' ? Boolean(S.nt) : box === 'say' ? Boolean(current()) && !current().archived_at && !current().creating : Boolean(S.route.task) && readable(taskByRef(S.route.task)) && !taskByRef(S.route.task).starting);
 function loadCommands(box, { force = false } = {}) {
   if (box === 'nsay') return S.cmds.get('new') ?? null; // asked with the dialog's own choices
   const key = keyOf(box);
   if (!key || !hasBox(box)) return null;
+  // What the session had when this tab last asked (before a reload too) shows at once, and is asked again behind.
+  if (!S.cmds.has(key)) { try { const kept = JSON.parse(sessionStorage.getItem(`cmds:${key}`) ?? 'null'); if (kept?.how) S.cmds.set(key, { ...kept, loading: false, at: 0 }); } catch { /* asked */ } }
   const had = S.cmds.get(key);
   if (had && !force && (had.loading || Date.now() - had.at < 30_000)) return had;
   const entry = { how: null, why: null, commands: [], models: [], ...(had ?? {}), loading: true, at: had?.at ?? 0 };
@@ -2389,6 +2485,7 @@ function loadCommands(box, { force = false } = {}) {
   const q = box === 'say' ? `channel=${encodeURIComponent(current().name)}` : `ref=${encodeURIComponent(S.route.task)}`;
   fetch(`/api/commands?${q}`).then((r) => r.json()).then((d) => {
     S.cmds.set(key, d.error ? { ...entry, loading: false, at: Date.now() - 25_000 } : { at: Date.now(), loading: false, how: d.how ?? 'none', why: d.why ?? null, commands: d.commands ?? [], models: d.models ?? [] });
+    if (!d.error) try { sessionStorage.setItem(`cmds:${key}`, JSON.stringify({ how: d.how ?? 'none', why: d.why ?? null, commands: d.commands ?? [], models: d.models ?? [] })); } catch { /* full: asked next time */ }
     render();
   }).catch(() => { S.cmds.set(key, { ...entry, loading: false, at: Date.now() - 25_000 }); render(); });
   return entry;
@@ -2473,6 +2570,8 @@ function pickSlash(box, c) {
   ta.focus();
   ta.setSelectionRange(ta.value.length, ta.value.length);
 }
+// What a dialog filled from the server said last time, by what it was asked: it opens with that, brought up to date behind.
+const seenForms = new Map();
 // The page's own view of a command that draws a screen in a terminal. Answers whether it opened one.
 function openForm(box, form, arg = '') {
   const q = box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`;
@@ -2482,19 +2581,21 @@ function openForm(box, form, arg = '') {
   if (form === 'diff') { openDiff(box === 'say' ? current()?.chat?.session_id ?? null : taskByRef(S.route.task)?.session_id ?? null); return true; }
   if (form === 'model') { if (!canPick(box) && !canControl(box)) return false; openCtl(box, 'model'); return true; }
   if (form === 'mcp') {
-    S.overlay = { kind: 'mcp', box, loading: true, servers: [] };
+    const had = seenForms.get(`mcp:${q}`);
+    S.overlay = had ? { ...had, box } : { kind: 'mcp', box, loading: true, servers: [] };
     render();
-    fetch(`/api/mcp?${q}`).then((r) => r.json()).then((d) => { if (S.overlay?.kind === 'mcp') { S.overlay = { kind: 'mcp', box, loading: false, servers: d.servers ?? [], how: d.how, error: d.error ?? null }; render(); } }).catch(() => { if (S.overlay?.kind === 'mcp') { S.overlay = { kind: 'mcp', box, loading: false, servers: [], error: 'No answer.' }; render(); } });
+    fetch(`/api/mcp?${q}`).then((r) => r.json()).then((d) => { const now = { kind: 'mcp', box, loading: false, servers: d.servers ?? [], how: d.how, error: d.error ?? null }; if (!d.error) seenForms.set(`mcp:${q}`, now); if (S.overlay?.kind === 'mcp' && !(d.error && had)) { S.overlay = now; render(); } }).catch(() => { if (S.overlay?.kind === 'mcp' && !had) { S.overlay = { kind: 'mcp', box, loading: false, servers: [], error: 'No answer.' }; render(); } });
     return true;
   }
   if (form === 'usage') {
-    const o = { kind: 'usage', loading: true, limits: [], use: { loading: true } };
+    const had = seenForms.get(`use:${q}`);
+    const o = { kind: 'usage', loading: !S.usage, limits: S.usage?.limits ?? [], error: S.usage?.error ?? null, use: had ?? { loading: true } };
     S.overlay = o;
     render();
     // The plan's limits and the session's own figures, each shown as it arrives.
     const got = (patch) => { Object.assign(o, patch); if (S.overlay === o) render(); };
     fetch('/api/usage').then((r) => r.json()).then((d) => got({ loading: false, limits: d.limits ?? [], error: d.error ?? null }), () => got({ loading: false, error: 'No answer.' }));
-    fetch(`/api/session-usage?${q}`).then((r) => r.json()).then((d) => got({ use: { session: d.session ?? null, why: d.error ?? null } }), () => got({ use: { why: 'No answer.' } }));
+    fetch(`/api/session-usage?${q}`).then((r) => r.json()).then((d) => { const use = { session: d.session ?? null, why: d.error ?? null }; if (!d.error) seenForms.set(`use:${q}`, use); if (!(d.error && had)) got({ use }); }, () => { if (!had) got({ use: { why: 'No answer.' } }); });
     return true;
   }
   return false;
@@ -2531,17 +2632,18 @@ async function pageDo(box, { what, args }) {
   }
   if (what === 'rename') {
     if (inTask) {
-      if (args) await post('task-rename', { ref: S.route.task, name: args });
+      if (args) renameTask(S.route.task, args);
       else ACTS['task-rename']({ dataset: { ref: S.route.task } });
       return;
     }
     if (!c || c.everything) { trouble('Everything can’t be renamed.'); return; }
     if (!args) { const opening = ACTS['edit-channel'](); $('#ec-name')?.select(); await opening; return; }
     const name = args.toLowerCase();
-    if (await post('channel-rename', { channel: c.name, name })) {
-      S.data = await fetch('/api/state').then((x) => x.json()).catch(() => S.data);
-      go({ channel: name }, { replace: true });
-    }
+    // Shown under its new name at once; refused, it is back under the old one, with why.
+    const h = H.channelSet(c.id, { name });
+    h.put(S.data);
+    go({ channel: name }, { replace: true });
+    hoping(h, 'channel-rename', { channel: c.name, name }, { fail: (error) => { if (S.route.channel === name) go({ channel: c.name }, { replace: true }); trouble(error); } });
     return;
   }
   loadCommands(box);
@@ -2580,8 +2682,38 @@ function canControl(box) {
   if (s.hosted) return Boolean(s.info);
   return box === 'say' && Boolean(current()) && !s.sid && canPick(box);
 }
+// Picks made here (mode, model, effort) that the session's host hasn't said back yet: shown as made, from the click on.
+// `${box key}|${what}` → { value, took }. The host's word wins once it says the same, or a while after it said yes.
+const chosen = new Map();
+function chosenOf(box, info) {
+  const key = keyOf(box);
+  let out = info;
+  for (const what of ['mode', 'picked', 'effort']) {
+    const c = key && chosen.get(`${key}|${what}`);
+    if (!c) continue;
+    if (c.took && (Date.now() - c.took > H.LATE || info?.[what] === c.value)) { chosen.delete(`${key}|${what}`); continue; }
+    out = { ...(out ?? {}), [what]: c.value, saving: out?.saving || !c.took };
+  }
+  return out;
+}
+// A pick, shown at once and then sent: when it is refused, what was there before is back, and why is said.
+async function choose(box, path, more) {
+  const key = keyOf(box);
+  const [what, value] = 'model' in more ? ['picked', more.model] : Object.entries(more)[0];
+  const id = `${key}|${what}`;
+  const mine = { value, took: null };
+  chosen.set(id, mine);
+  render();
+  const r = await post(path, { ...boxTarget(box), ...more }, { quiet: true });
+  if (chosen.get(id) !== mine) return !r.error;
+  if (r.error) { chosen.delete(id); trouble(r.error, { pan: box === 'tsay' }); return false; }
+  mine.took = Date.now();
+  setTimeout(render, H.LATE + 50);
+  render();
+  return true;
+}
 function modelsNow(box) {
-  const { info } = boxSession(box);
+  const info = chosenOf(box, boxSession(box).info);
   const models = S.cmds.get(keyOf(box))?.models ?? [];
   const th = boxThread(box);
   const current_ = C.currentModel(models, { picked: info?.picked, id: info?.model, name: th?.model });
@@ -2592,14 +2724,16 @@ function openCtl(box, menu) {
   const key = keyOf(box);
   if (!key) return;
   S.slash = null;
-  const P = S.mpick = { box, menu, key, busy: false, error: null, data: menu === 'usage' ? S.usage : null };
+  const sid = boxSession(box).sid;
+  const P = S.mpick = { box, menu, key, busy: false, error: null, data: menu === 'usage' ? S.usage : menu === 'context' && sid ? ctxSeen.get(sid) ?? null : null };
   if (menu === 'model') loadCommands(box);
   if (menu === 'usage') loadUsage(true);
   if (menu === 'context') {
     fetch(`/api/context?${contextQuery(box)}`).then((r) => r.json()).catch(() => ({ error: 'No answer.' })).then((d) => {
       const sid = boxSession(box).sid;
-      if (sid && !d.error && d.max && keyOf(box) === key) askedContext.set(sid, { percentage: d.percentage, stale: false });
-      if (S.mpick === P) P.data = d;
+      if (sid && !d.error && d.max && keyOf(box) === key) { askedContext.set(sid, { percentage: d.percentage, stale: false }); ctxSeen.set(sid, d); }
+      // An answer that failed leaves what was last shown in place.
+      if (S.mpick === P && !(d.error && P.data)) P.data = d;
       render();
     });
   }
@@ -2613,23 +2747,16 @@ function ctlHtml(box) {
   if (P.menu === 'mode') return C.modeMenu({ box, what: boxWhat(box), mode: info?.mode, busy: P.busy, error: P.error });
   return C.modelMenu({ box, what: boxWhat(box), models, current: model, effort, canEffort: canControl(box), busy: P.busy, held: !canControl(box) && boxBusy(box), error: P.error });
 }
-// Sends a pick, and closes the menu once it has taken: the menu stays, saying why, when it didn't.
-async function setPick(box, path, more) {
-  const P = S.mpick;
-  if (!P || P.busy) return;
-  P.busy = true;
-  P.error = null;
-  render();
-  const r = await post(path, { ...boxTarget(box), ...more }, { quiet: true });
-  if (S.mpick !== P) return;
-  if (r.error) { P.busy = false; P.error = r.error; render(); return; }
+// A pick from a control's menu: the menu closes and the button says the new value at once.
+function setPick(box, path, more) {
+  if (!S.mpick) return;
   S.mpick = null;
-  render();
+  choose(box, path, more);
   $(`#${box}`).focus();
 }
-// "/plan", and "/plan what to do": plan mode, then the words.
+// "/plan", and "/plan what to do": plan mode (shown at once), then the words, once the mode has taken.
 async function planFirst(box, words) {
-  if (!(await post('session-set', { ...boxTarget(box), mode: 'plan' })) || !words) return;
+  if (!(await choose(box, 'session-set', { mode: 'plan' })) || !words) return;
   if (box === 'say') say(words, []); else tell(S.route.task, words, []);
 }
 function loadUsage(now = false) {
@@ -2645,6 +2772,7 @@ function warnHtml(box) {
   return C.warnings({ limits: S.usage?.limits, limit: info?.limit, context: info?.context }).map((w) => `<div class="hostline" role="status">${esc(w)}</div>`).join('');
 }
 const askedContext = new Map(); // session → { percentage?, stale }
+const ctxSeen = new Map(); // session → what its context menu last said, shown at once the next time it opens
 const contextQuery = (box) => (box === 'say' ? `channel=${encodeURIComponent(current()?.name ?? '')}` : `ref=${encodeURIComponent(S.route.task ?? '')}`);
 function contextAsked(box, sid, info) {
   let had = askedContext.get(sid);
@@ -2668,14 +2796,18 @@ function drawControls(box) {
   const { sid, hosted } = boxSession(box);
   const { models, current: model, effort, info, th } = modelsNow(box);
   const can = canControl(box);
-  set(`${box}-mode`, `<span>${esc(C.modeName(info?.mode))}</span>${ic('down', 13)}`, !can, 'mode').classList.toggle('plan', info?.mode === 'plan');
+  const mode = set(`${box}-mode`, `<span>${esc(C.modeName(info?.mode))}</span>${ic('down', 13)}`, !can, 'mode');
+  mode.classList.toggle('plan', info?.mode === 'plan');
+  mode.classList.toggle('saving', Boolean(info?.saving));
   const context = info?.context ?? (sid && info ? contextAsked(box, sid, info) : null);
   set(`${box}-ctx`, context ? `${C.ring(context.percentage)}<span>${context.percentage}%</span>` : '<span>Context</span>', !(hosted && sid && info), 'context').title = context ? `Context ${context.percentage}% full` : 'How full the context is';
   const top = C.headline(S.usage?.limits);
   set(`${box}-use`, top ? `${C.ring(top.percent)}<span class="opt">${top.percent}%</span>` : '', !top, 'usage').title = top ? `${top.label}: ${top.percent}% used` : 'Usage limits';
   const pick = canPick(box);
   const label = C.modelLabel(models, { picked: info?.picked, name: model?.name ?? th?.model, effort }) || (can && pick ? 'Model' : '');
-  set(box === 'say' ? 'model' : 'tmodel', label ? `<span>${esc(label)}</span>${pick ? ic('down', 13) : ''}` : '', !label, 'model').disabled = !pick;
+  const mb = set(box === 'say' ? 'model' : 'tmodel', label ? `<span>${esc(label)}</span>${pick ? ic('down', 13) : ''}` : '', !label, 'model');
+  mb.disabled = !pick;
+  mb.classList.toggle('saving', Boolean(info?.saving));
 }
 const SERVER_WORDS = { connected: (s) => `${s.tools} tool${s.tools === 1 ? '' : 's'}`, pending: () => 'Connecting…', off: () => 'Off', 'sign-in': (s) => (s.where === 'claude.ai' ? 'Needs sign-in on claude.ai' : 'Needs sign-in, from a terminal'), failed: (s) => s.error || 'Didn’t connect' };
 function formsHtml(o) {
@@ -3123,17 +3255,25 @@ const ACTS = {
     S.overlay = { ...S.overlay, busy: false };
     if (ok) loadClaude(); else render();
   },
-  'update-now': async () => { await post('update-now', {}); },
+  // The button says it was taken at once; the foot then follows the update as the list tells it.
+  'update-now': async (el) => { el.disabled = true; el.textContent = 'Starting…'; if (!(await post('update-now', {}))) { el.disabled = false; el.textContent = 'Try again'; } },
   routines: () => { const c = current(); if (!c) return; S.overlay = { kind: 'routines', channel: c.name }; render(); },
   'routine-new': () => openRoutine(null),
   'routine-edit': (el) => { const r = channelNamed(S.overlay.channel)?.routines.find((x) => x.name === el.dataset.name); if (r) openRoutine(r); },
   'routine-back': () => { S.overlay = { ...S.overlay, form: null, error: null }; render(); },
-  'routine-switch': (el) => routineDo('routine-switch', { name: el.dataset.name, on: el.getAttribute('aria-checked') !== 'true' }),
+  // The switch flips at once; refused, it flips back and the dialog says why.
+  'routine-switch': (el) => {
+    const { name } = el.dataset;
+    const on = el.getAttribute('aria-checked') !== 'true';
+    const channel = S.overlay.channel;
+    hoping(H.switching(channel, name, on), 'routine-switch', { channel, name, on }, { fail: (error) => { if (S.overlay?.kind === 'routines') { S.overlay = { ...S.overlay, error }; render(); } else trouble(error); } });
+  },
+  // "Queued" at once; refused, the button is back with why.
   'routine-run': async (el) => {
     const name = el.dataset.name;
-    if (!(await routineDo('routine-run', { name }))) return;
-    S.overlay = { ...S.overlay, ran: name };
+    S.overlay = { ...S.overlay, ran: name, error: null };
     render();
+    if (!(await routineDo('routine-run', { name }))) { if (S.overlay?.ran === name) { S.overlay = { ...S.overlay, ran: null }; render(); } return; }
     if (S.overlay.history === name) loadRuns(name);
     setTimeout(() => { if (S.overlay?.ran === name) { S.overlay = { ...S.overlay, ran: null }; render(); } }, 4000);
   },
@@ -3259,19 +3399,31 @@ const ACTS = {
   fold: (el) => { const id = el.dataset.id; if (S.open.has(id)) S.open.delete(id); else S.open.add(id); render(); },
   pill: (el) => say(el.dataset.text),
   archived: () => { S.archivedOpen = !S.archivedOpen; render(); },
-  restore: async () => { const c = current(); if (c) await post('channel-restore', { channel: c.name }); },
+  restore: () => { const c = current(); if (c) hoping(H.archiving(c.name, false), 'channel-restore', { channel: c.name }); },
   'edit-channel': async () => {
     const c = current();
     if (!c) return;
     loadPush();
-    S.overlay = { kind: 'edit-channel', was: c.name, name: c.name, icon: c.icon ?? '', description: '', loading: true };
+    // What it said when last opened shows at once (and can be edited); what the server says now replaces it, unless
+    // it was edited meanwhile.
+    const had = described.get(c.id);
+    S.overlay = { kind: 'edit-channel', was: c.name, name: c.name, icon: c.icon ?? '', description: had?.description ?? '', loading: !had, ...(had ? { had: had.description, notify: had.notify, notifyWas: had.notify } : {}) };
     render();
-    const d = await fetch(`/api/describe?channel=${encodeURIComponent(c.name)}`).then((r) => r.json()).catch(() => ({}));
-    const n = can('notify') ? await fetch(`/api/notify?channel=${encodeURIComponent(c.name)}`).then((r) => r.json()).catch(() => ({})) : {};
-    if (S.overlay?.kind !== 'edit-channel' || S.overlay.was !== c.name) return;
-    S.overlay = { ...S.overlay, loading: false, description: (d.text ?? '').trimEnd(), had: (d.text ?? '').trimEnd(), notify: n.text ?? '', notifyWas: n.text ?? '' };
+    if (had) $('#ec-desc')?.focus();
+    const [d, n] = await Promise.all([
+      fetch(`/api/describe?channel=${encodeURIComponent(c.name)}`).then((r) => r.json()).catch(() => ({})),
+      can('notify') ? fetch(`/api/notify?channel=${encodeURIComponent(c.name)}`).then((r) => r.json()).catch(() => ({})) : {},
+    ]);
+    if (S.overlay?.kind !== 'edit-channel' || S.overlay.was !== c.name || S.overlay.busy) return;
+    const now = { description: (d.text ?? '').trimEnd(), notify: n.text ?? '' };
+    if (d.text == null && had) return;
+    described.set(c.id, now);
+    const desc = $('#ec-desc');
+    const note = $('#ec-notify');
+    if (had && ((desc && desc.value !== had.description) || (note && note.value !== had.notify))) return;
+    S.overlay = { ...S.overlay, loading: false, description: now.description, had: now.description, notify: now.notify, notifyWas: now.notify };
     render();
-    $('#ec-desc')?.focus();
+    if (!had) $('#ec-desc')?.focus();
   },
   resolved: () => { S.resolvedOpen = !S.resolvedOpen; render(); },
   'new-channel': () => { S.overlay = { kind: 'new-channel' }; render(); $('#nc-name')?.focus(); },
@@ -3284,9 +3436,22 @@ const ACTS = {
   pages: () => { S.overlay = S.overlay?.kind === 'pages' ? null : { kind: 'pages' }; render(); if (S.overlay) loadArts(); },
   // A click on the dimmed ground closes a dialog; a drag that began inside it and ended outside doesn't.
   'close-overlay': (el, e) => { if (el.dataset.force != null || (e.target === el && S.pressedGround)) { S.overlay = null; render(); } },
-  archive: async () => { const c = current(); S.overlay = null; if (c && (await post('channel-archive', { channel: c.name }))) go({ channel: (everything() ?? openChannels().find((x) => x.name !== c.name))?.name ?? c.name }); },
-  resolve: async (el) => { await post('task-dismiss', { ref: el.dataset.ref }); },
-  approve: async (el) => { await post('task-approve', { ref: el.dataset.ref, decision: el.dataset.decision }); },
+  // The page moves on at once; a refused archive puts the channel back in the list, and says why.
+  archive: () => { const c = current(); S.overlay = null; if (!c) return; const h = H.archiving(c.name); h.put(S.data); go({ channel: (everything() ?? openChannels().find((x) => x.name !== c.name))?.name ?? c.name }); hoping(h, 'channel-archive', { channel: c.name }); },
+  resolve: (el) => resolveTask(el.dataset.ref),
+  approve: async (el) => {
+    const { ref, decision } = el.dataset;
+    if (told.has(ref) && told.get(ref).key === (S.reads.get(ref)?.key ?? null)) return;
+    const p = S.reads.get(ref)?.summary?.prompt;
+    const mine = { key: S.reads.get(ref)?.key ?? null, words: p ? answeredWords({ ...p, kind: p.plan ? 'permission' : p.kind }, { decision }) : decision === 'allow' ? 'Allowed' : 'Denied', took: false };
+    told.set(ref, mine);
+    render();
+    const r = await post('task-approve', { ref, decision }, { quiet: true });
+    if (told.get(ref) !== mine) return;
+    if (r.error) { told.delete(ref); trouble(r.error, { pan: true }); return; }
+    mine.took = true;
+    render();
+  },
   choose: (el) => {
     const ref = el.dataset.ref;
     const qs = questionsOf(S.reads.get(ref)?.summary);
@@ -3305,7 +3470,13 @@ const ACTS = {
     if (!p.answers[p.step]?.length) return;
     if (p.step + 1 < qs.length) { p.step++; S.picks.set(ref, p); render(); return; }
     const said = p.answers.map((a) => (Array.isArray(a) ? a.join(', ') : a));
-    await tell(ref, qs.length > 1 ? said.map((a, i) => `${i + 1}. ${a}`).join('\n') : said[0]);
+    const words = qs.length > 1 ? said.map((a, i) => `${i + 1}. ${a}`).join('\n') : said[0];
+    const mine = { key: S.reads.get(ref)?.key ?? null, words: `You answered: ${said.join(' · ')}`, took: false };
+    told.set(ref, mine);
+    await tell(ref, words);
+    // A refused message is put back in the box: then the question is back too.
+    if (told.get(ref) === mine) { if (S.route.task === ref && $('#tsay').value === words) told.delete(ref); else mine.took = true; }
+    render();
   },
   'ask-allow': (el) => reply(el.dataset.id, { decision: 'allow' }),
   'ask-always': (el) => reply(el.dataset.id, { decision: 'always' }),
@@ -3337,7 +3508,8 @@ const ACTS = {
   'ask-next': async (el) => { const p = askOf(el.dataset.id); if (!p) return; const state = askStateOf(p.id); if (!answerOf(p, state, S.typed, state.step)) return; state.skipped[state.step] = false; await stepOn(p, state); },
   'task-menu': (el) => menuUnder(el, taskItems(S.route.task, { head: true })),
   'task-rename': (el) => { const t = taskByRef(el.dataset.ref); S.overlay = { kind: 'rename-task', ref: el.dataset.ref, name: t?.name ?? '' }; render(); const i = $('#rt-name'); i?.focus(); i?.select(); },
-  'task-move': async (el) => { const ref = el.dataset.ref; S.overlay = null; if (await post('task-move', { ref, channel: el.dataset.channel })) go({ channel: el.dataset.channel, pane: 'tasks', task: ref }, { replace: true }); },
+  // The task shows in the channel it goes to at once; if the move is refused, it is back where it was, and so is the page.
+  'task-move': (el) => { const { ref, channel } = el.dataset; const h = H.moving(ref, channel); S.overlay = null; h.put(S.data); go({ channel, pane: 'tasks', task: ref }, { replace: true }); hoping(h, 'task-move', { ref, channel }, { pan: true }); },
   'task-stop': () => { if (S.route.task) post('task-stop', { ref: S.route.task }); },
   stop: () => { const c = current(); if (c) post('chat-stop', { channel: c.name }); },
   'q-now': (el) => { el.disabled = true; post('queue-now', { session: el.dataset.sid, uuid: el.dataset.uuid }).then((ok) => { if (!ok) el.disabled = false; }); },
@@ -3407,6 +3579,15 @@ function start() {
     wantOlder();
     tplacing ??= setTimeout(() => { tplacing = null; keepPlace(S.route.task ? taskByRef(S.route.task)?.session_id : null, $('#tfeed')); }, 150);
   }, { passive: true });
+  // A conversation not held yet is asked for as the pointer goes down on its channel or task, so it is often there by
+  // the time the click lands; until it is, its column says it is opening (never the conversation shown before).
+  app.addEventListener('pointerdown', (e) => {
+    const a = e.target.closest?.('a[data-channel], a.task[data-ref]');
+    if (!a) return;
+    const t = a.dataset.ref ? taskByRef(a.dataset.ref) : null;
+    const sid = a.dataset.channel ? channelNamed(a.dataset.channel)?.chat?.session_id : readable(t) ? t.session_id : null;
+    if (sid && !S.threads.has(sid)) loadRun(sid);
+  }, { passive: true });
   app.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target.dataset.form;
@@ -3421,17 +3602,13 @@ function start() {
       const c = current();
       const inp = e.target.elements.brief;
       const v = inp.value.trim();
-      if (!c || !v || inp.disabled) return;
-      inp.disabled = true; // one task for one Enter, and the words stay until it has started
-      // The same words started again after no answer are the same start: the server makes it once.
-      const a = await OB.sendJson('task-start', { channel: c.name, brief: v, id: OB.startId(localStorage, `add:${c.id}`, v) });
-      inp.disabled = false;
-      const how = OB.outcome(a);
-      if (how === 'accepted' || how === 'maybe') OB.startDone(localStorage, `add:${c.id}`);
-      if (how === 'accepted') { inp.value = ''; addDraft('', c); } else trouble(how === 'retry' ? `Not started yet: Channels on ${where()} didn’t answer. Press Enter to try again: it won’t start twice.` : a.body?.error ?? 'That didn’t work.');
+      if (!c || !v) return;
+      // The box empties at once and the task's row shows "Starting…"; refused, the words are back, with why.
+      inp.value = '';
       inp.focus();
+      startTask(c.name, { channel: c.name, brief: v }, (error) => { const now = $('#addbox input'); if (now && !now.value) now.value = v; trouble(error); });
     }
-    if (form === 'rename-task') { const ref = S.overlay?.ref; const name = e.target.elements.name.value.trim(); S.overlay = null; render(); if (ref && name) await post('task-rename', { ref, name }); }
+    if (form === 'rename-task') { const ref = S.overlay?.ref; const name = e.target.elements.name.value.trim(); S.overlay = null; render(); if (ref && name) renameTask(ref, name); }
     if (form === 'claude-rule') {
       const [scope, list] = e.target.elements.as.value.split(' ');
       const value = e.target.elements.value.value.trim();
@@ -3478,37 +3655,45 @@ function start() {
       const description = f.description.value.trimEnd();
       const notify = f.notify ? f.notify.value.trim() : null;
       if (o.busy || o.loading) return;
-      // The dialog stays, with what was typed, until all of it is saved: what goes wrong is said inside it.
-      const now = { ...o, name, icon, description, ...(notify == null ? {} : { notify }), busy: true, error: null };
-      S.overlay = now;
-      render();
-      const fail = (error) => { if (S.overlay === now || S.overlay?.busy) { S.overlay = { ...now, busy: false, error }; render(); } };
-      // The name goes last: the other two are filed under the old one.
+      // The dialog closes at once and the sidebar and header show the new name and icon; what was typed is saved behind.
+      // If any of it is refused, the dialog opens again with what was typed and why (what did save stays saved).
+      const now = { ...o, name, icon, description, ...(notify == null ? {} : { notify }), busy: false, error: null };
+      const c = channelNamed(o.was);
+      const change = { ...(icon !== (o.iconWas ?? o.icon ?? '') ? { icon: icon || null } : {}), ...(name && name !== o.was ? { name } : {}) };
+      const h = c && Object.keys(change).length ? hopes.add(H.channelSet(c.id, change)) : null;
+      S.overlay = null;
+      if (h) restate();
+      if (change.name) go({ channel: name }, { replace: true }); else render();
+      const fail = (error) => {
+        if (h) { hopes.drop(h); restate(); }
+        if (change.name && S.route.channel === name) go({ channel: o.was }, { replace: true });
+        if (!S.overlay) S.overlay = { ...now, error };
+        render();
+      };
+      // The name goes last: the others are filed under the old one.
       if (icon !== (now.iconWas ?? o.icon ?? '')) { const r = await post('channel-icon', { channel: o.was, icon }, { quiet: true }); if (r.error) return fail(r.error); now.iconWas = icon; }
       if (description !== (now.had ?? '')) { const r = await post('channel-describe', { channel: o.was, text: description }, { quiet: true }); if (r.error) return fail(r.error); now.had = description; }
       if (notify != null && notify !== (now.notifyWas ?? '')) { const r = await post('channel-notify', { channel: o.was, text: notify }, { quiet: true }); if (r.error) return fail(r.error); now.notifyWas = notify; }
-      if (name && name !== o.was) {
+      if (change.name) {
         const r = await post('channel-rename', { channel: o.was, name }, { quiet: true });
         if (r.error) return fail(r.error);
-        S.data = await fetch('/api/state').then((x) => x.json()).catch(() => S.data);
-        S.overlay = null;
-        go({ channel: name }, { replace: true });
-        return;
       }
-      S.overlay = null;
-      render();
+      if (c) described.set(c.id, { description, notify: notify ?? described.get(c.id)?.notify ?? '' });
+      if (h) { hopes.took(h); setTimeout(() => { restate(); render(); }, H.LATE + 50); }
     }
     if (form === 'new-channel') {
       if (S.overlay?.busy) return;
       const name = e.target.elements.name.value.trim().toLowerCase();
       const description = e.target.elements.description.value.trim();
-      S.overlay = { kind: 'new-channel', name, description, busy: true };
-      render();
-      const r = await post('channel-create', { name, description }, { quiet: true });
-      if (r.error) { if (S.overlay?.kind === 'new-channel') { S.overlay = { kind: 'new-channel', name, description, error: r.error }; render(); $('#nc-name')?.focus(); } return; }
-      S.overlay = null;
-      S.data = await fetch('/api/state').then((x) => x.json()).catch(() => S.data);
+      // The dialog closes and the channel shows at once, "creating…"; refused, the dialog is back with the words and why.
+      const from = location.pathname + location.search;
+      const h = H.creating(name);
+      h.put(S.data);
       go({ channel: name });
+      hoping(h, 'channel-create', { name, description }, { fail: (error) => {
+        if (S.route.channel === name) go(from, { replace: true });
+        if (!S.overlay) { S.overlay = { kind: 'new-channel', name, description, error }; render(); $('#nc-name')?.focus(); } else trouble(error);
+      } });
     }
   });
   // On the document: Escape works wherever the keyboard is, and when it is nowhere.
@@ -3773,7 +3958,7 @@ function start() {
   let came = null;
   try { came = JSON.parse(document.getElementById('boot')?.textContent || 'null'); } catch { /* it asks instead */ }
   if (came?.state) {
-    S.data = came.state;
+    S.data = takeState(JSON.stringify(came.state));
     S.hash = came.hash ?? '';
     for (const t of came.threads ?? []) { S.threads.set(t.session, t); sawArts(t, false); }
     // A chat that was being read further back opens where it was, not at its end.
@@ -3800,6 +3985,7 @@ function start() {
   for (const e of old) putBack(e, null);
   if (old.length) trouble(`${old.length === 1 ? 'A message' : `${old.length} messages`} written over a day ago never went, so ${old.length === 1 ? 'it is' : 'they are'} back in the message box, not sent.`);
   syncPending();
+  if (S.data) resumeStarts();
   connect();
   routed();
   reopenNt();

@@ -5,7 +5,7 @@ import { esc } from './text.js';
 import { ic } from './icons.js';
 
 export const SKIPPED = '(The user skipped this question.)';
-export const askState = () => ({ step: 0, answers: [], skipped: [], note: false });
+export const askState = () => ({ step: 0, answers: [], skipped: [], note: false, sent: null });
 
 // Whether typed words answer what is asked: a tool server's request is answered by its own buttons, and a `!` line
 // is a command to run. And the answer they are.
@@ -103,9 +103,23 @@ function elicitationHtml(p, { mod }) {
   return `<div class="dock" role="group" aria-label="A tool server asks for something">${head('shield', `${esc(p.tool)} asks for something`, more(p))}<div>${esc((p.lines ?? []).join('\n'))}</div>${how}<div class="btns">${yes}${button('ask-deny', p, 'Decline')}</div></div>`;
 }
 
+// What an answer says it did, in a few words, for the card it folds to the moment it is given.
+export function answeredWords(p, a) {
+  const quote = (w) => `“${`${w}`.trim().replace(/\s+/g, ' ').slice(0, 140)}”`;
+  if (a.answers) return `You answered: ${a.answers.map((x) => (x === SKIPPED ? 'skipped' : x)).join(' · ')}`;
+  if (p.kind === 'question' && a.said) return `You answered: ${quote(a.said)}`;
+  if (a.decision === 'always') return 'Always allowed';
+  if (a.decision === 'allow') return p.plan ? 'Starting on the plan' : p.kind === 'elicitation' ? 'Sent' : 'Allowed';
+  const no = p.plan ? 'Keep planning' : p.kind === 'elicitation' ? 'Declined' : p.kind === 'question' ? 'Skipped' : 'Denied';
+  return a.said ? `${no}: ${quote(a.said)}` : no;
+}
+// The card a request folds to once it is answered: what was answered, and "Sending…" until the session has it.
+export const answeredHtml = (words, { sending = true } = {}) => `<div class="dock done" role="status"><div class="dock-hd"><span style="display:inline-flex;color:var(--mut)">${ic('check', 16)}</span><span style="flex:1">${esc(words)}</span>${sending ? '<span class="help" style="font-weight:400">Sending…</span>' : ''}</div></div>`;
+
 // `who` names the session ("The chat", "This task"); `md` draws markdown; `mod` is the keyboard's command key.
 export function askHtml(p, { who, state = askState(), typed = {}, md = esc, mod = '⌘' }) {
   const o = { who, state, typed, md, mod };
+  if (state.sent) return answeredHtml(state.sent.words, { sending: !state.sent.took });
   if (p.kind === 'elicitation') return elicitationHtml(p, o);
   if (p.plan) return planHtml(p, o);
   if (p.kind === 'question' && p.questions?.length) return questionHtml(p, o);

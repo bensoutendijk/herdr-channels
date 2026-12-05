@@ -228,7 +228,8 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
     const env = { ...process.env, CHANNELS_DIR: dir, CHANNELS_PROJECTS: deps.projects };
     return createApp({
       dir, home: deps.home, host: client, log,
-      run: (args, o = {}) => deps.run(self[0], [...self.slice(1), ...args], { ...o, env }),
+      // The list it reads for each request is read in this process, which keeps running (C.inProcess).
+      run: C.inProcess({ dir, deps, run: (args, o = {}) => deps.run(self[0], [...self.slice(1), ...args], { ...o, env }) }),
       ask: (cwd, wants) => askClaude(deps.claude, cwd, wants, { env: C.cleanEnv(process.env) }),
     });
   })();
@@ -241,14 +242,16 @@ export function workerOps({ dir, deps, log = (m) => console.error(m), client = h
       return { task: t };
     },
     read: async (a) => { seen(a); return C.read({ dir, deps, ref: ref(a), limit: a.limit }); },
-    send: async (a) => { seen(a); const out = await C.send({ dir, deps, ref: ref(a), text: `${a.text ?? ''}`, by: a.by === 'user' ? 'user' : 'chat', answer: Boolean(a.answer), asTyped: Boolean(a.asTyped), native: false, id: C.sendId(a.id) }); await settle(); return { ...out, rec: mirrored(dir, out.id) }; },
+    // The upkeep a message may call for (the task moving to the host, what waits being handed over) follows the
+    // answer: the caller has it as soon as the message is taken.
+    send: async (a) => { seen(a); const out = await C.send({ dir, deps, ref: ref(a), text: `${a.text ?? ''}`, by: a.by === 'user' ? 'user' : 'chat', answer: Boolean(a.answer), asTyped: Boolean(a.asTyped), native: false, id: C.sendId(a.id) }); settle(); return { ...out, rec: mirrored(dir, out.id) }; },
     approve: async (a) => { seen(a); return C.approve({ dir, deps, ref: ref(a), decision: a.decision, said: a.said ?? '' }); },
     rename: async (a) => { seen(a); return C.renameTask({ dir, deps, ref: ref(a), name: C.taskName(a.name) }); },
     dismiss: async (a) => {
       seen(a);
       const t = mirrored(dir, a.id);
       if (t && !t.dismissed_at) C.dismiss({ dir, ref: ref(a), by: a.by ?? null });
-      await settle();
+      settle();
       return { ok: true };
     },
     // A session here, to be filed as a task there.

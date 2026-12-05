@@ -271,3 +271,23 @@ they run is pull request 140, so it has no row.
 | 63 | A send whose outcome nobody knows | Not measured. | Where sending again could send twice (the server died mid-send to something that keeps no ids), the page says "This may already have been sent: check the conversation", with Send again and Take back. A message found unsent after a day goes back in the box, unsent, with a line saying so. | closed |
 | 64 | Files attached to a message being written, across a reload or a closed tab | Lost: the chips are gone after a reload. | Kept with the box (chat, task, new task): chips and thumbnails are back, a file still uploading carries on from the browser’s own copy, a failed upload tries again by itself, and a file the server no longer has is named in a line. Tried in a chat and the new-task dialog; the task box by test. | closed |
 | 65 | The rest of a half-written message across a reload | The words and the focus are kept. | The reply strip, the quick add box’s words, and the new-task dialog (open again with its words, files and picks) are kept; when the browser’s storage is full or off, a line by the box says drafts aren’t being kept. | closed |
+
+## How fast each action answers
+
+The rule: the screen shows a click or key was taken within about a tenth of a second, even when the work behind it
+takes longer; when the server refuses, the screen goes back and says why. Timed from the input to the first change on
+screen, against the Claude app's Claude Code screen (which acknowledges Stop at 50 ms). One line per fix.
+
+| What | Before | Now |
+|---|---|---|
+| Picking a mode, model or effort; `/plan` | The menu stayed open, busy, until the server answered; the label changed with the next list. | The menu closes and the button shows the pick at once (2 ms); refused, the old value is back with the reason. |
+| Allowing, denying or answering a prompt | The card stayed until the answer and the next list (about 2 s). | It folds to "Allowed" or "You answered: …" at once (4 ms) and can't be pressed twice; refused, it comes back with why. |
+| Resolving, renaming, moving, pinning a task; marking read or unread | Waited for the server, then the list (resolve 1.6 s). | At once (2–5 ms; a moved task opens in its new channel at 47 ms). |
+| Archiving, restoring a channel; saving its settings; New channel | The dialog said "Saving…" or "Creating…" through every request. | The page moves on at once (4–16 ms); a new channel shows as "creating…"; refused, the dialog reopens with what was typed. |
+| Starting a task | The box or dialog stayed busy until the server answered. | A "Starting…" row with the brief shows at once (10 ms) and becomes the task; refused, the brief is put back with why. |
+| Menus that fetch (context, models, slash list, usage, tool servers, files, New task's choices) | "Loading…" each time (context 2.8 s). | They open with what they said last time (4 ms) and refresh behind. |
+| A conversation not yet held | Asked for on click. | Asked for when the pointer goes down on its row. |
+| The list behind every update, on a server with its own store | `channels list` run as a new process, reading every transcript whole: 730 ms. | Read inside the server, each transcript only from where the last look stopped: 13–20 ms. |
+| A task on another computer: slash list, model menu, context | 1.2–4.1 s at every opening. | 2 ms after the first; kept and refreshed behind. |
+| A task on another computer: any action's answer | Waited for a second round trip (reading the conversation back) before answering, and each call started a new process at each end's list (about 1 s there). | Answered as soon as the other computer has; the read-back follows. Its end reads its list in 10 ms. |
+| A task on another computer: the reply as it streams | 220 ms a call. | 115–130 ms. |
