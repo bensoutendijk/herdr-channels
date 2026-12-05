@@ -907,7 +907,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'info') {
       out.push(`<div class="notice" ${mark}><span>${esc(it.text)}</span></div>`);
     } else if (it.t === 'error') {
-      const last = items.slice(0, idx).findLast((i) => i.t === 'me' || i.t === 'relay');
+      const last = items.slice(0, idx).findLast((i) => i.t === 'me' || (i.t === 'relay' && i.via !== 'chat'));
       const hint = ERROR_HINTS[it.kind] ?? '';
       const key = task ? `task:${refOf(task)}` : chat ? `chat:${chat.name}` : null;
       const open = idx === items.length - 1 && !pending.length && !th.working;

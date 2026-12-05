@@ -1693,8 +1693,12 @@ test('a task that answered the chat in a message of its own is seen to have, by 
   const file = join(dir, 't.jsonl');
   const use = (at, id, to) => JSON.stringify({ type: 'assistant', timestamp: at, message: { content: [{ type: 'tool_use', id, name: 'SendMessage', input: { to, message: 'done' } }] } });
   const res = (at, id, ok = true) => JSON.stringify({ type: 'user', timestamp: at, toolUseResult: { success: ok }, message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'x', ...(ok ? {} : { is_error: true }) }] } });
-  writeFileSync(file, [use('2026-01-05T10:01:00.000Z', 'a', 'uds:/tmp/cc-socks/7.sock'), res('2026-01-05T10:01:01.000Z', 'a'), use('2026-01-05T10:02:00.000Z', 'b', 'reviewer'), res('2026-01-05T10:02:01.000Z', 'b'), use('2026-01-05T10:03:00.000Z', 'c', '#design [3fa9c1]'), res('2026-01-05T10:03:01.000Z', 'c', false)].join('\n'));
+  writeFileSync(file, [use('2026-01-05T10:01:00.000Z', 'a', 'uds:/tmp/cc-socks/7.sock'), res('2026-01-05T10:01:01.000Z', 'a')].join('\n'));
   assert.equal(toldPeer(file, ['#design', 'uds:/tmp/cc-socks/7.sock']), true);
-  assert.equal(toldPeer(file, ['#design', 'uds:/tmp/cc-socks/7.sock'], Date.parse('2026-01-05T10:01:30.000Z')), false, 'the later one to the chat was refused, and the one to another session is not to the chat');
+  assert.equal(toldPeer(file, ['#design']), false, 'to the chat’s address, which this caller did not name');
+  writeFileSync(file, [use('2026-01-05T10:01:00.000Z', 'a', '#design [3fa9c1]'), res('2026-01-05T10:01:01.000Z', 'a')].join('\n'));
+  assert.equal(toldPeer(file, ['#design']), true, 'by name');
+  writeFileSync(file, [use('2026-01-05T10:01:00.000Z', 'a', 'uds:/tmp/cc-socks/7.sock'), res('2026-01-05T10:01:01.000Z', 'a'), use('2026-01-05T10:02:00.000Z', 'b', 'reviewer'), res('2026-01-05T10:02:01.000Z', 'b'), use('2026-01-05T10:03:00.000Z', 'c', '#design [3fa9c1]'), res('2026-01-05T10:03:01.000Z', 'c', false)].join('\n'));
+  assert.equal(toldPeer(file, ['#design', 'uds:/tmp/cc-socks/7.sock']), false, 'it worked on after telling the chat (a message to another session, one the chat refused): its close is still news');
   assert.equal(toldPeer(file, ['#other']), false);
 });

@@ -233,19 +233,25 @@ export function toldPeer(file, to, sinceMs = 0) {
       text = buf.toString('utf8');
     } finally { closeSync(fd); }
   } catch { return false; }
+  // Only its closing word counts: a message it sent and then worked on after ("on it") tells the chat nothing of
+  // how the turn ended.
   const sent = new Set();
+  let told = false;
   for (const line of text.split('\n')) {
-    if (!line.includes('SendMessage') && !line.includes('tool_result')) continue;
+    if (!line.includes('tool_use') && !line.includes('tool_result')) continue;
     let r;
     try { r = JSON.parse(line); } catch { continue; }
     if (!r || r.isSidechain || !Array.isArray(r.message?.content)) continue;
     const at = Date.parse(r.timestamp ?? '');
     for (const b of r.message.content) {
-      if (b?.type === 'tool_use' && b.name === 'SendMessage' && Number.isFinite(at) && at > sinceMs && to.includes(`${b.input?.to ?? ''}`.replace(/ \[[0-9a-f]+\]$/, ''))) sent.add(b.id);
-      if (b?.type === 'tool_result' && sent.has(b.tool_use_id) && !b.is_error && r.toolUseResult?.success !== false) return true;
+      if (b?.type === 'tool_use') {
+        if (b.name === 'SendMessage' && Number.isFinite(at) && at > sinceMs && to.includes(`${b.input?.to ?? ''}`.replace(/ \[[0-9a-f]+\]$/, ''))) sent.add(b.id);
+        else told = false;
+      }
+      if (b?.type === 'tool_result' && sent.has(b.tool_use_id) && !b.is_error && r.toolUseResult?.success !== false) told = true;
     }
   }
-  return false;
+  return told;
 }
 
 // When the session's latest turn that started after `sinceMs` started (an ISO time), or null: a resolved task comes

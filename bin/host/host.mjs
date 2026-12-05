@@ -454,7 +454,7 @@ export function createHost({ dir, home, env = () => process.env, query, log = ()
           else if (set && EFFORTS.includes(set[2])) r.effort = set[2];
           else if (set?.[2] === 'auto') delete r.effort;
         }
-        r.queue.push({ uuid, text, from, at: new Date().toISOString(), ...(later && from === 'person' ? { later: true } : {}) });
+        r.queue.push({ uuid, text, from, at: new Date().toISOString(), ...(later && direct(from) ? { later: true } : {}) });
         rt(id).suggestion = null;
         // The person or the chat writing again is a new try at a session that had been given up.
         if (direct(from)) { r.failed = null; r.recoveries = 0; r.stalled = false; r.off = false; rt(id).heldSince = null; }

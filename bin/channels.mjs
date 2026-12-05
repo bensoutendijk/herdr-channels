@@ -1779,8 +1779,14 @@ export async function send({ dir, deps, ref, text, wake = null, by = 'chat', ans
     const channelRow = channelOf(readStore(dir), filed.channel);
     // Who asked is kept before the message goes: the task may ask something within the second, and the listener
     // must find the ask there by then.
-    if (asked) updateStore(dir, (store) => { for (const c of store.channels) for (const t of c.tasks) if (t.machine === LOCAL && t.session_id === filed.task.session_id) t.asked = asked; });
-    try { await hosted.sendTask({ dir, deps, channel: channelRow, task: filed.task, text: asTyped ? text.trim() : line, from: fromOf(kind), later }); } catch (err) { fail(`${ref0} didn't get the message: ${err.message}. Nothing was sent.`); }
+    const mine = (t) => t.machine === LOCAL && t.session_id === filed.task.session_id;
+    const before = filed.task.asked ?? null;
+    if (asked) updateStore(dir, (store) => { for (const c of store.channels) for (const t of c.tasks) if (mine(t)) t.asked = asked; });
+    try { await hosted.sendTask({ dir, deps, channel: channelRow, task: filed.task, text: asTyped ? text.trim() : line, from: fromOf(kind), later }); } catch (err) {
+      // Nothing went: the ask is taken back, or the task's next turn would be read as this caller's.
+      if (asked) updateStore(dir, (store) => { for (const c of store.channels) for (const t of c.tasks) if (mine(t) && t.asked?.at === asked.at) { if (before) t.asked = before; else delete t.asked; } });
+      fail(`${ref0} didn't get the message: ${err.message}. Nothing was sent.`);
+    }
     sent = { delivered_as: 'channel_event', job: null };
   } else if (filed) {
     const cant = cantReach({ deps, filed, job });
