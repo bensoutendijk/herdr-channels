@@ -70,7 +70,8 @@ test('only the lead reports: a teammate’s finish is quiet, its permission prom
   assert.equal(T.gateFor(member, { kind: 'prompt', viewing: true }).do, 'quiet');
   assert.equal(T.gateFor(member, { kind: 'done', failed: true }), null, 'a failure is told as any task’s');
   assert.equal(T.gateFor(lead, { kind: 'done', last: 'Waiting on the builder for item 3.' }).do, 'quiet');
-  assert.equal(T.gateFor(lead, { kind: 'done', last: 'Done: the badge follows the cart.' }), null);
+  assert.deepEqual(T.gateFor(lead, { kind: 'done', last: 'Done: the badge follows the cart.' }), { do: 'wake', why: T.REPORTS }, 'the report is told by rule');
+  assert.equal(T.gateFor({ team: { ...lead.team, reported: '2026-01-01T00:00:00Z' } }, { kind: 'done', last: 'Nothing new.' }), null, 'what follows the report is the gate’s');
   assert.equal(T.gateFor(lead, { kind: 'needs', last: 'Waiting on you: which colour?' }), null);
 });
 
@@ -247,4 +248,18 @@ test('a team is resolved whole and comes back whole; a teammate that was let go 
   assert.equal(sent.length, 1);
   assert.equal(sent[0][2].from, 'other');
   assert.match(sent[0][2].text, /^\[from channels, not the user\] Your team is active again/);
+});
+
+test('a lead’s report survives a late word after it', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { leadSaid } = await import('../bin/harness/claude.mjs');
+  const say = (text) => JSON.stringify({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
+  const peer = JSON.stringify({ type: 'user', isMeta: true, origin: { kind: 'peer' }, message: { content: 'a teammate’s message' } });
+  const file = join(mkdtempSync(join(tmpdir(), 'hc-lead-')), 't.jsonl');
+  writeFileSync(file, [say('An old report.'), peer, say('Waiting on the reviewer.'), peer, say('The badge counts quantities.'), peer, say('Nothing new from that notice.')].join('\n') + '\n');
+  assert.equal(leadSaid('/nowhere', 'x', file), 'The badge counts quantities.\n\nNothing new from that notice.');
+  writeFileSync(file, [say('A report.'), JSON.stringify({ type: 'user', message: { content: 'And the tests?' } }), say('They pass.')].join('\n') + '\n');
+  assert.equal(leadSaid('/nowhere', 'x', file), 'They pass.', 'a typed message starts a new answer');
 });

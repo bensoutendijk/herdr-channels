@@ -137,9 +137,16 @@ export function gateFor(t, { kind, failed = false, viewing = false, last = null 
     if (failed) return null;
     return { do: 'quiet', why: 'a teammate reports to its lead' };
   }
-  if (kind === 'done' && !failed && WAITING.test(`${last ?? ''}`.trim())) return { do: 'quiet', why: 'the lead is waiting on its team' };
+  if (kind !== 'done' || failed) return null;
+  if (isWaiting(last)) return { do: 'quiet', why: 'the lead is waiting on its team' };
+  // The team's report is what the chat started the team for: it is told by rule, once. What the lead says after it
+  // (an answer to the chat, a late word) goes through the channel's ordinary gate.
+  if (!t.team.reported) return { do: 'wake', why: REPORTS };
   return null;
 }
+export const REPORTS = 'the team’s lead reports';
+// A lead's turn that ended only to wait for its team.
+export const isWaiting = (text) => WAITING.test(`${text ?? ''}`.trim());
 
 // ---------- the shared work list ----------
 //

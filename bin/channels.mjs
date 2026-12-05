@@ -2385,6 +2385,7 @@ async function listenOnce({ dir, home, deps = { home }, channelId, deliver, look
       const text = repeat ? null : noticeText({ ...facts, why: reg?.why, failed });
       const said = now.last || now.result;
       queueNotice({ dir, channelId, t, mark: now.mark, repeat, reg, ref, name, at, text, used, gate: d,
+        ...(d.why === T.REPORTS ? { keep: (task) => { if (task.team) task.team.reported = at; } } : {}),
         judging: { task: ref, name, at, ask: t.asked?.text ?? null, result: said ? `${said}`.slice(0, G.GATE.chars.result) : null, text } });
       if (!repeat) out.push({ level: gateLevel(d), task: ref, text, why: d.why });
       continue;
