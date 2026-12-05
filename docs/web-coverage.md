@@ -267,3 +267,14 @@ they run is pull request 140, so it has no row.
 | 59 | An empty channel | The new-session screen lists what is waiting on you. | New task, and the tasks that need you or are working, each a click away. | closed |
 | 60 | Pinning a message | Pin under the message makes a chapter you can jump to. | Pin on a message puts a heading over it and lists it under "N pinned"; kept in this browser only. Tried pinning in a chat; jumping not tried. | closed |
 | 61 | Hearing a reply | Read aloud under the message. | Read aloud under a reply, in the browser’s own voice. Button seen; sound not tried. | closed |
+
+## Truthful state: what the screen says against what the session is doing
+
+Measured by sampling the page several times a second against the session's own state. One line per fix.
+
+- A turn's first moment: the clock counted from the previous turn ("Working 2m 56s" for 0.4 s). Now it counts from the send.
+- The message that starts a turn: captioned "Not read yet" and "Waiting its turn" in passing. Now "Sending", then nothing.
+- A task just started: listed under Ready for review as "Idle" for 3 s. Now "Starting…"; one whose state never came is "State unknown".
+- Ages in the task list: "1m" from 30 s. Now from 60 s.
+- A session host that is restarting: "isn't running, install again" flashed. Now said only after 5 s down.
+- The version in the corner: stayed at the one the server started with after an update that changed only the page (4.5.0 shown for 6 h on 4.5.1). Now the one running, with a line when a newer one is installed and why it waits, and when the session host is still on older code.
