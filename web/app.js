@@ -840,7 +840,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
   let edits = [];
   const changed = () => { const html = changedHtml(th, edits); if (html) out.push(html); edits = []; };
   items.forEach((it, idx) => {
-    if ((it.t === 'me' && !`${it.id}`.endsWith('-a')) || it.t === 'relay' || it.t === 'routine' || it.t === 'notice') changed();
+    if ((it.t === 'me' && !`${it.id}`.endsWith('-a')) || it.t === 'relay' || it.t === 'peer' || it.t === 'routine' || it.t === 'notice') changed();
     const at = Date.parse(it.at ?? '');
     if (Number.isFinite(at) && at - lastAt > 15 * 60_000) out.push(`<div class="day">${esc(dayLine(it.at))}</div>`);
     if (Number.isFinite(at)) lastAt = at;
@@ -851,6 +851,11 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     if (it.t === 'me') {
       if (idx === first) { out.push(`<div class="brief" ${mark}><span style="display:flex;gap:8px;align-items:center">${ic('file', 14)}<b>Brief</b></span><span>${bubbles(it.text, links).map((b) => b.html).join('')}</span></div>`); return; }
       out.push(mineHtml(it, { cls: hl, attrs: `${mark} data-mid="${esc(it.id)}"`, sid: th.session }));
+    } else if (it.t === 'peer' || (it.t === 'relay' && it.via === 'chat')) {
+      // Another session's words, never yours: the channel's chat writing to its task, or a session that messaged
+      // this one by itself.
+      const who = it.t === 'peer' ? (it.name ? `${esc(it.name)}, another session` : 'Another session') : `${it.channel ? `The #${esc(it.channel)} chat` : 'The chat'}, another session`;
+      out.push(`<div class="msg other${hl}" ${mark} data-mid="${esc(it.id)}" data-kind="other"><span class="cap">${ic('chat', 12)}${who} · not your words</span><div class="bub">${bubbles(it.text, links).map((b) => b.html).join('')}</div>${actbar(it.at, { sid: th.session, id: it.id })}</div>`);
     } else if (it.t === 'relay') {
       // What you typed into the task is your message, plain. What the chat passed on says so.
       out.push(mineHtml(it, { sid: th.session, cls: `${it.via === 'panel' ? '' : ' relay'}${hl}`,attrs: `${mark} data-mid="${esc(it.id)}"`, cap: it.via === 'panel' ? '' : `<span class="cap">${ic('chat', 12)}You, passed on by ${it.channel ? `the #${esc(it.channel)} chat` : 'the chat'}</span>` }));
@@ -902,7 +907,7 @@ function feedHtml(th, { chat = null, task = null, pending = [] } = {}) {
     } else if (it.t === 'info') {
       out.push(`<div class="notice" ${mark}><span>${esc(it.text)}</span></div>`);
     } else if (it.t === 'error') {
-      const last = items.slice(0, idx).findLast((i) => i.t === 'me' || i.t === 'relay');
+      const last = items.slice(0, idx).findLast((i) => i.t === 'me' || (i.t === 'relay' && i.via !== 'chat'));
       const hint = ERROR_HINTS[it.kind] ?? '';
       const key = task ? `task:${refOf(task)}` : chat ? `chat:${chat.name}` : null;
       const open = idx === items.length - 1 && !pending.length && !th.working;

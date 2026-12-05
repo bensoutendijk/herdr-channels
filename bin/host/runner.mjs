@@ -129,7 +129,8 @@ export function createRunner({ query, options, on = {}, autoAllow = () => false 
     get partial() { return partial; },
     get progress() { return progress.now; },
     requests: () => [...requests.values()].map((r) => r.record),
-    // `from` says how the message is labelled: the person's own words, or not.
+    // `from` says how the message is labelled: only the person's own words go in as a human's. The chat's and
+    // channels' own carry no such mark, so nothing but the person can stand for them.
     push({ uuid, text, from }) {
       queue.push({ type: 'user', uuid, message: { role: 'user', content: text }, parent_tool_use_id: null, ...(from === 'person' ? { origin: { kind: 'human' } } : {}) });
       wake?.();

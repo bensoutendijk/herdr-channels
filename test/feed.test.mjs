@@ -90,8 +90,11 @@ test('a message left for a task is pushed by its feed server as one channel even
 test('a message reaches its task as one plain line: where it came from, then the words, with no speaker label', () => {
   const names = ['the user', 'user', 'me', 'Sam'];
   for (const said of ['Sam: check the footer', 'the user: check the footer', 'From Sam — check the footer', 'User said: check the footer', 'check the footer']) {
-    assert.equal(relayLine('#reviews chat', plainWords(said, names)), '#reviews chat — check the footer', said);
+    assert.equal(relayLine('reviews', 'answer', plainWords(said, names)), '#reviews answer (your user\'s own words, passed on by the chat) — check the footer', said);
   }
+  // What the chat writes itself says so in the line, and what the user typed in the panel names nobody.
+  assert.equal(relayLine('reviews', 'chat', 'check the footer'), '#reviews chat (another session, not your user) — check the footer');
+  assert.equal(relayLine('reviews', 'panel', 'check the footer'), '#reviews panel — check the footer');
   // Only a label before the words goes: words that merely open with a word and a colon stay as they are.
   for (const said of ['Note: keep it', 'Sam:', 'Samuel: hi', 'ask Sam: why']) assert.equal(plainWords(said, names), said);
 });

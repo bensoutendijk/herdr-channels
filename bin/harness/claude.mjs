@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promptSettings } from '../prompts.mjs';
+import { NATIVE_SETTINGS } from '../relay.mjs';
 import { feedFlags } from '../feed.mjs';
 import { termJob, termJobOf } from './leftover.mjs';
 
@@ -143,7 +144,7 @@ export function readLive(home, { starts = procStarts, ticks = procTicks } = {}) 
   for (const s of liveRecords(home, starts, ticks)) {
     // Another process can hold the same session (someone has it open in a terminal): the job's own process wins.
     if (out.get(s.sessionId)?.job && !s.jobId) continue;
-    out.set(s.sessionId, { pid: s.pid, status: s.status ?? null, waitingFor: s.waitingFor ?? null, name: s.name ?? '', nameSource: s.nameSource ?? null, job: s.jobId ?? null, cwd: s.cwd ?? null, bridge: s.bridgeSessionId ?? null, version: s.version ?? null, kind: s.kind ?? null, startedAt: Number.isFinite(s.startedAt) ? s.startedAt : null, verified: s.verified, touchedAt: s.touchedAt });
+    out.set(s.sessionId, { pid: s.pid, socket: typeof s.messagingSocketPath === 'string' ? s.messagingSocketPath : null, status: s.status ?? null, waitingFor: s.waitingFor ?? null, name: s.name ?? '', nameSource: s.nameSource ?? null, job: s.jobId ?? null, cwd: s.cwd ?? null, bridge: s.bridgeSessionId ?? null, version: s.version ?? null, kind: s.kind ?? null, startedAt: Number.isFinite(s.startedAt) ? s.startedAt : null, verified: s.verified, touchedAt: s.touchedAt });
   }
   return out;
 }
@@ -182,6 +183,75 @@ export function turnEnd(file) {
     if (r.type === 'user' || r.type === 'assistant') return { ended: false, at: null, touchedAt };
   }
   return { ...none, touchedAt };
+}
+
+// The last message another session sent this one with Claude Code's own messaging (SendMessage), from the session
+// named `name`, after `sinceMs`: { at, text }, or null. Read from the transcript's tail: such a message is recorded
+// with `origin.kind: "peer"` and its sender's name, as a line of its own or, taken in mid-turn, as an attachment.
+const PEER_TAIL = 1024 * 1024;
+export function peerAsked(file, name, sinceMs = 0) {
+  if (!file) return null;
+  let text;
+  try {
+    const st = statSync(file);
+    if (st.mtimeMs <= sinceMs) return null;
+    const tail = Math.min(st.size, PEER_TAIL);
+    const fd = openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(tail);
+      readSync(fd, buf, 0, tail, st.size - tail);
+      text = buf.toString('utf8');
+    } finally { closeSync(fd); }
+  } catch { return null; }
+  let hit = null;
+  for (const line of text.split('\n')) {
+    if (!line.includes('"kind":"peer"')) continue;
+    let r;
+    try { r = JSON.parse(line); } catch { continue; }
+    if (!r || r.isSidechain) continue;
+    const o = r.origin?.kind === 'peer' ? r.origin : r.attachment?.origin?.kind === 'peer' ? r.attachment.origin : null;
+    const at = Date.parse(r.timestamp ?? r.attachment?.timestamp ?? '');
+    if (!o || o.name !== name || !Number.isFinite(at) || at <= sinceMs) continue;
+    hit = { at: new Date(at).toISOString(), text: typeof o.body === 'string' ? o.body : '' };
+  }
+  return hit;
+}
+
+// Whether the session itself sent a message, after `sinceMs`, to one of `to` (a session's name, or its inbox
+// address as a reply is addressed: "uds:<socket>"), with Claude Code's own messaging, and it was taken.
+export function toldPeer(file, to, sinceMs = 0) {
+  if (!file || !to.length) return false;
+  let text;
+  try {
+    const st = statSync(file);
+    if (st.mtimeMs <= sinceMs) return false;
+    const tail = Math.min(st.size, PEER_TAIL);
+    const fd = openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(tail);
+      readSync(fd, buf, 0, tail, st.size - tail);
+      text = buf.toString('utf8');
+    } finally { closeSync(fd); }
+  } catch { return false; }
+  // Only its closing word counts: a message it sent and then worked on after ("on it") tells the chat nothing of
+  // how the turn ended.
+  const sent = new Set();
+  let told = false;
+  for (const line of text.split('\n')) {
+    if (!line.includes('tool_use') && !line.includes('tool_result')) continue;
+    let r;
+    try { r = JSON.parse(line); } catch { continue; }
+    if (!r || r.isSidechain || !Array.isArray(r.message?.content)) continue;
+    const at = Date.parse(r.timestamp ?? '');
+    for (const b of r.message.content) {
+      if (b?.type === 'tool_use') {
+        if (b.name === 'SendMessage' && Number.isFinite(at) && at > sinceMs && to.includes(`${b.input?.to ?? ''}`.replace(/ \[[0-9a-f]+\]$/, ''))) sent.add(b.id);
+        else told = false;
+      }
+      if (b?.type === 'tool_result' && sent.has(b.tool_use_id) && !b.is_error && r.toolUseResult?.success !== false) told = true;
+    }
+  }
+  return told;
 }
 
 // When the session's latest turn that started after `sinceMs` started (an ISO time), or null: a resolved task comes
@@ -605,6 +675,8 @@ export function withSettings(flags, extra, user = null) {
 export const TASK_STYLE = 'Proactive';
 // The --settings every Claude Code task starts with: its output style, and the PermissionRequest hook (bin/prompts.mjs).
 export const taskSettings = (deps) => ({ outputStyle: TASK_STYLE, ...(promptSettings(deps.bin) ?? {}) });
+// A task takes what another session sends it (bin/relay.mjs), unless the settings it was started with say otherwise.
+export const withNative = (user) => ({ ...NATIVE_SETTINGS, ...(user ?? {}) });
 export async function start({ deps, cwd, brief, name, model = null, mode = null, launch: given = null }) {
   checkStart({ mode, launch: given });
   const launch = launchRecord({ mode, model, given });
@@ -614,7 +686,7 @@ export async function start({ deps, cwd, brief, name, model = null, mode = null,
   // from the channel's chat. Claude Code keeps a background session's flags for every resume.
   const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
   if (codeMode(launch)) fail(`Code Mode can't run as a background session: start it without ${CODE_MODE_ENV}.`);
-  const flags = withSettings(feed, taskSettings(deps), userSettings(launch));
+  const flags = withSettings(feed, taskSettings(deps), withNative(userSettings(launch)));
   const args = ['--bg', ...(remoteFor(launch) ? ['--remote-control', name] : []), '-n', name, ...(mode ? ['--permission-mode', mode] : []), ...(model ? ['--model', model] : []), ...extraArgs(launch), ...flags, brief];
   const r = await deps.run(deps.claude, args, { cwd, env: cleanEnv(), timeout: 90_000 });
   const said = `${r.out}\n${r.err}`;
@@ -1150,7 +1222,7 @@ export function respawnWith(flags, owned) {
 // flags aren't owned: the job keeps them as they are.
 export function bgOptions(deps, launch = null) {
   const feed = feedFlags(deps.home, deps.feedApproved ? { approved: deps.feedApproved() } : {});
-  return [...(remoteFor(launch) ? ['--remote-control'] : []), ...withSettings(feed, taskSettings(deps), userSettings(launch)).filter((f) => f !== '--')];
+  return [...(remoteFor(launch) ? ['--remote-control'] : []), ...withSettings(feed, taskSettings(deps), withNative(userSettings(launch))).filter((f) => f !== '--')];
 }
 
 // A job's flags with the task's own (`launch`: its permission mode, model and other claude flags) added where they're

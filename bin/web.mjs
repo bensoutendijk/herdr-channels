@@ -48,6 +48,7 @@ import { middle, startShell } from './shell.mjs';
 import { createShellRuns } from './web-shell.mjs';
 import { createPush } from './web-push.mjs';
 import { FAR } from './far.mjs';
+import { relayOf as lineOf } from './relay.mjs';
 // `listMs` and `threadMs` are how often the list and the open conversations are looked at while a page is open;
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
@@ -110,6 +111,7 @@ export function stepOf(name, input = {}) {
     case 'Agent': case 'Task': return { kind: 'agent', verb: 'Asked a helper to', what: oneLine(input.description, 60) };
     case 'Workflow': return { kind: 'workflow', verb: 'Ran the workflow', what: oneLine(input.name || /name:\s*['"]([^'"]+)['"]/.exec(`${input.script ?? ''}`)?.[1] || 'workflow', 60) };
     case SEND_TOOL: return { kind: 'send', verb: 'Sent', what: oneLine([input.files].flat().map((f) => file(f).split('/').pop()).join(', '), 90) };
+    case 'SendMessage': return { kind: 'message', verb: 'Messaged', what: oneLine(`${input.to ?? input.recipient ?? ''}`.startsWith('uds:') ? `another session${input.summary ? `: ${input.summary}` : ''}` : `${input.to ?? ''}${input.summary ? `: ${input.summary}` : ''}`, 90) };
     case 'AskUserQuestion': return { kind: 'ask', verb: 'Asked', what: oneLine(input.questions?.map((q) => q.question).join(' '), 90) };
     case 'Artifact': if ((input.action ?? 'publish') === 'publish' && !input.asset) return { kind: 'write', verb: 'Published', what: file(input.file_path) || oneLine(input.title, 60) || 'an artifact' };
     // falls through
@@ -209,20 +211,14 @@ export function stepResult(step, name, input, tr, { detail = false } = {}) {
 // A tool's answer as a person reads it, without the tags Claude Code wraps some in for the model.
 const answerText = (s) => clean(s).replace(/<\/?(tool_use_error|persisted-output)>/g, '').trim();
 
-// A message that reached a task from its channel carries a line saying how: "#storefront panel — words" or
-// "#storefront chat — words" (the feed's line), or "From the user via #storefront's tasks panel: words". Answers
-// { via: 'panel' | 'chat', channel, text } with that line taken off, or null for any other message.
+// A message that reached a task from its channel opens with a line saying whose words it is (bin/relay.mjs):
+// "#storefront panel — words" (typed in the task's view), "#storefront answer (…) — words" (the person's answer,
+// passed on by the chat) or "#storefront chat (another session, not your user) — words" (the chat's own). Answers
+// { via: 'panel' | 'answer' | 'chat', channel, text } with that line taken off, or null for any other message.
 // A skill sent to a task that has no terminal of its own goes as words, with this line after it; the page shows the
 // command alone.
 export const AS_SKILL = '(A slash command from the web app: run that skill now with the Skill tool, with the words after its name as its arguments.)';
-export function relayOf(words) {
-  const s = `${words ?? ''}`.replace(`\n\n${AS_SKILL}`, '');
-  let m = /^(?:#([\w.-]+) )?(chat|panel) — ([\s\S]*)$/.exec(s);
-  if (m) return { via: m[2], channel: m[1] ?? null, text: m[3].trim() };
-  m = /^From the user via (?:#([\w.-]+)'s|an?) (tasks panel|chat|channel chat): ([\s\S]*)$/.exec(s);
-  if (m) return { via: m[2] === 'tasks panel' ? 'panel' : 'chat', channel: m[1] ?? null, text: m[3].trim() };
-  return null;
-}
+export const relayOf = (words) => lineOf(`${words ?? ''}`.replace(`\n\n${AS_SKILL}`, ''));
 
 // A file the person attached to a message is kept in the store's uploads folder under a name that opens with twelve
 // hex digits, and the message says where it is in a line of its own at its end: "[Attached image: <path>]". Claude
@@ -290,7 +286,9 @@ const STARTED = /^Started ((?:[\w.-]+)\/(?:job:)?[0-9a-f-]{8,64}) in #([\w.-]+)/
 //   { t: 'started', id, at, ref, channel }     a task this session started (`channels start`)
 //   { t: 'notice', id, at, task, text }        a task event the listener told a chat
 //   { t: 'routine', id, at, name, why, text }  a routine's run, delivered to the chat: `text` is the routine's prompt
-//   { t: 'relay', id, at, via, text }          the person's words, passed on to a task by a chat or the panel
+//   { t: 'relay', id, at, via, text }          what reached a task from its channel: the person's words from the panel
+//                                              ('panel') or passed on by the chat ('answer'), or the chat's own ('chat')
+//   { t: 'peer', id, at, name, text }          a message another Claude Code session sent it by itself: never the person's
 //   { t: 'asked', id, at, questions }          a question the session put with its question tool
 //   { t: 'stopped', id, at }                   the person stopped the turn here
 //   { t: 'me', …, cmd: { name, args } }        a slash command the person ran ("/compact", "/release-notes v2")
@@ -524,6 +522,14 @@ export function threadReader({ detail = false, side = false } = {}) {
     const rel = relayOf(raw);
     if (rel) push({ t: 'relay', id, at, via: rel.via, channel: rel.channel, text: rel.text }); else push({ t: 'me', id, at, text: raw });
   };
+  // What another session sent this one with Claude Code's own messaging: shown as that session's, by its name.
+  const PEER = /<cross-session-message\b[^>]*>([\s\S]*?)<\/cross-session-message>/;
+  const peer = (origin, words, id, at) => {
+    const text = `${typeof origin?.body === 'string' && origin.body.trim() ? origin.body : PEER.exec(words)?.[1] ?? ''}`.trim();
+    if (!text) return;
+    working = true;
+    push({ t: 'peer', id, at, name: oneLine(`${origin?.name ?? ''}`, 80), text });
+  };
   const take = (lines) => { for (const line of lines) {
     if (!line || line.length > 2_000_000) continue;
     // Lines the page never draws are skipped before they are parsed: a transcript is mostly these.
@@ -555,7 +561,8 @@ export function threadReader({ detail = false, side = false } = {}) {
       const kind = a.origin?.kind;
       if (a.commandMode === 'task-notification') noted(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt), a.timestamp ?? r.timestamp);
       const words = typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt);
-      if (a.commandMode === 'prompt' && !a.isMeta && (kind === 'human' || kind === 'channel' || (!kind && (TASK_NOTICE.test(words) || words.startsWith(FROM_CHANNELS))))) said(clean(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt)), kind, r.uuid || `${items.length}`, a.timestamp ?? r.timestamp ?? null);
+      if (kind === 'peer') peer(a.origin, words, r.uuid || `${items.length}`, a.timestamp ?? r.timestamp ?? null);
+      else if (a.commandMode === 'prompt' && !a.isMeta && (kind === 'human' || kind === 'channel' || (!kind && (TASK_NOTICE.test(words) || words.startsWith(FROM_CHANNELS) || relayOf(clean(words)))))) said(clean(typeof a.prompt === 'string' ? a.prompt : textOf(a.prompt)), kind, r.uuid || `${items.length}`, a.timestamp ?? r.timestamp ?? null);
     }
     if ((r.type !== 'user' && r.type !== 'assistant') || (r.isSidechain && !side)) continue;
     if (typeof r.cwd === 'string' && r.cwd) cwd = r.cwd;
@@ -618,6 +625,7 @@ export function threadReader({ detail = false, side = false } = {}) {
       if (kind !== 'channel' && ran(textOf(content), id, at, r)) continue;
       const raw = clean(textOf(content));
       if (kind === 'channel' || raw.startsWith('<channel ')) { said(raw, 'channel', id, at); continue; }
+      if (kind === 'peer') { peer(r.origin, textOf(content), id, at); continue; }
       if (r.isMeta || r.isCompactSummary || r.isVisibleInTranscriptOnly || (kind && kind !== 'human')) continue;
       said(raw, kind, id, at);
       continue;
