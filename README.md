@@ -559,19 +559,13 @@ channels web --port 5000
   <img src="docs/web-permissions.png" width="720" alt="The web app with a dialog open over the #cafe chat, titled Claude Code in this chat, with tabs Status, Permissions, Memory, Hooks and Plugins, Permissions picked. Three boxes of rules: This folder, only you, with Bash(npm test:*) allow, Bash(git push:*) ask and a folder; This folder, shared, with Read(.env) deny; Everywhere, with WebSearch allow. Each has a cross to remove it. Under them a field for a rule or folder, a list to say how to add it, and an Add button.">
 
   <img src="docs/web-slash.png" width="720" alt="The #storefront chat in the web app with /co typed in the message box. Above the box a list of commands, each with what it is for: /code-review, lit, then /compact, /config, /context, /usage, and others whose names hold co, one of them marked synced. Its foot says arrows to move, Enter or tab to pick, esc to close. The message box has a / button, lit, and the model, Sonnet 5.5, with a small arrow.">
-- **Talking.** Hold Space in an empty message box (or with the keyboard nowhere) and talk; let go
-  to finish, Escape throws it away. The microphone button does the same by clicks. The words are
-  made by the browser's own speech recognition (in Chrome that is the browser maker's service, so
-  the sound leaves the computer), and nothing is sent until you press Enter.
-
-  The arrow beside the microphone button picks which microphone is listened to, and the browser
-  remembers it. A microphone that gives no sound at all (a closed laptop's own, say) is named as you
-  talk and after. Chrome can be handed a microphone this way; Safari only listens to the system's
-  default, and the menu says so.
-
-  <img src="docs/web-voice.png" width="720" alt="The message box of the #storefront chat while listening: a chip for a pasted image waiting to be sent, the words does the banner still overlap the card button as they are heard, and under them moving bars, Listening, the name of the microphone, Fake Default Audio Input, and Let go of Space to finish, esc throws it away. The microphone button is lit, with a small arrow beside it.">
-
-  <img src="docs/web-mic.png" width="720" alt="The message box of the #storefront chat while listening, spoken words in it, with Listening, the name of the microphone listened to, Fake Default Audio Input, and how to finish. A menu titled Microphone is open above the arrow beside the lit microphone button: System default (Fake Default Audio Input), ticked, then Fake Audio Input 1 and Fake Audio Input 2.">
+- **Talking.** Dictation here is Claude Code's own (the service and sign-in of its `/voice`): the
+  browser only records, and a Claude Code on the computer that serves the page writes the words down.
+  Claude Code doesn't yet answer that for an app like this one (2.1.337 keeps it for its own apps), so
+  for now there is no microphone button, and ⌘/ says why under Talk. Each new Claude Code version is
+  asked by itself; the day one answers, the microphone button, hold Space to talk (let go to finish,
+  Escape throws it away) and the arrow that picks a microphone are back without an update of
+  Channels. The browser's own speech recognition is not used.
 - **Getting around.** ⌘K (Ctrl K) opens a box to go to any channel, task or page by typing part
   of its name; the ones that need you come first. ⌘. opens and closes the tasks, Escape in the message
   box stops what is running, and ⌘/ lists every key. When you have scrolled up, a button brings

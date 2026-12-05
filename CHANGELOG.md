@@ -2,6 +2,12 @@
 
 Every release of herdr-channels, newest first. Each one is a GitHub Release too: https://github.com/bensoutendijk/herdr-channels/releases
 
+## [4.6.0](https://github.com/bensoutendijk/herdr-channels/compare/v4.5.1...v4.6.0) (2026-12-05)
+
+### Features
+
+* Dictation goes through Claude Code's own system, and is off until Claude Code opens it to this app ([#161](https://github.com/bensoutendijk/herdr-channels/issues/161)) ([ced7451](https://github.com/bensoutendijk/herdr-channels/commit/ced74515adfcfe75389fdad5b44c0bfc0ded9fe6))
+
 ## [4.5.1](https://github.com/bensoutendijk/herdr-channels/compare/v4.5.0...v4.5.1) (2026-12-04)
 
 ### Bug Fixes
