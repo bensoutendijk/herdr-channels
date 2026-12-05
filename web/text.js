@@ -446,3 +446,39 @@ export function took(ms) {
   const s = Math.max(1, Math.round(ms / 1000));
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
+
+// What is known of where a task stands, and from where. A task on this computer (or in the cloud) is known as it is.
+// One on another computer is known as that computer last said: `down` while the list says the computer can't be
+// reached (its standing is as of `heard`, the last time it answered for the task), `old` once that answer is older
+// than `KNOWN.oldMs`. `here` is the computer that serves the page, `machines` what the list says of the others
+// ({ name, connected }); a task's own `reach` (channels list) says it for the task.
+export const KNOWN = { oldMs: 150_000 };
+export function knownOf(t, { here = null, machines = [], now = Date.now() } = {}) {
+  if (!t?.machine || !here || t.machine === here || t.machine === 'cloud') return { far: false, down: false, old: false, heard: null, machine: t?.machine ?? null };
+  const m = (machines ?? []).find((x) => x?.name === t.machine);
+  const connected = typeof t.reach?.connected === 'boolean' ? t.reach.connected : typeof m?.connected === 'boolean' ? m.connected : null;
+  const heard = t.reach?.heard_at ?? null;
+  const at = Date.parse(heard ?? '');
+  return { far: true, machine: t.machine, down: connected === false, old: Number.isFinite(at) && now - at > KNOWN.oldMs, heard };
+}
+// "3m ago", "just now".
+export function ago(iso, now = Date.now()) {
+  const a = age(iso, now);
+  return !a ? '' : a === 'now' ? 'just now' : `${a} ago`;
+}
+// How a task stands: its words, the class they are drawn in, its ring (icons.js `st`), and whether it counts as
+// working now (`busy`). One whose computer can't be reached doesn't: it reads "Can’t reach mac2 · was working 3m ago",
+// with a still ring. One whose computer's last word about it is old says so.
+export function standOf(t, k = { far: false }, now = Date.now()) {
+  if (t.dismissed) return { words: 'Resolved', cls: '', ring: 'd', busy: false };
+  const asOf = k.far && k.old && k.heard ? ` · as of ${ago(k.heard, now)}` : '';
+  if (t.standing === 'needs') return { words: `Needs you${asOf}`, cls: 'need-tx', ring: 'n', busy: false };
+  if (t.standing === 'working') {
+    if (k.down) return { words: `Can’t reach ${k.machine} · was working${k.heard ? ` ${ago(k.heard, now)}` : ''}`, cls: '', ring: 'a', busy: false, away: true };
+    return { words: `Working${asOf}`, cls: 'acc-tx', ring: 'w', busy: true };
+  }
+  if (t.state === 'failed') return { words: `Stopped${asOf}`, cls: 'warn-tx', ring: 'f', busy: false };
+  if (t.unread) return { words: `New replies${asOf}`, cls: 'acc-tx', ring: 'r', busy: false };
+  if (t.standing === 'ready') return { words: `Ready for review${asOf}`, cls: 'ok-tx', ring: 'r', busy: false };
+  return { words: `Idle${asOf}`, cls: '', ring: 'r', busy: false };
+}

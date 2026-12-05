@@ -32,8 +32,8 @@ const oneLine = (s, n = 300) => `${s ?? ''}`.replace(/\s+/g, ' ').trim().slice(0
 export function readRemoteCache(dir) {
   try {
     const c = JSON.parse(readFileSync(cacheFile(dir), 'utf8'));
-    return { machines: Array.isArray(c.machines) ? c.machines : [], tasks: c.tasks ?? {}, at: c.at ?? {}, looked_at: c.looked_at ?? null };
-  } catch { return { machines: [], tasks: {}, at: {}, looked_at: null }; }
+    return { machines: Array.isArray(c.machines) ? c.machines : [], tasks: c.tasks ?? {}, at: c.at ?? {}, looked_at: c.looked_at ?? null, errors: c.errors ?? {} };
+  } catch { return { machines: [], tasks: {}, at: {}, looked_at: null, errors: {} }; }
 }
 function writeCache(dir, cache) {
   const tmp = `${cacheFile(dir)}.${process.pid}.tmp`;
@@ -107,6 +107,13 @@ export async function refreshRemote({ dir, deps, maxAgeMs = REMOTE.staleMs, now 
     writeCache(dir, next);
     return next;
   } finally { rmSync(lockFile(dir), { force: true }); }
+}
+
+// Whether a far task's computer answered at the last look, and when it last told where the task stands (from that
+// look's cache): { connected, heard_at }. `connected` is null before any look; `heard_at` null when it never told.
+export function reachOf(cache, t) {
+  const m = cache.machines.find((x) => x.name === t.machine);
+  return { connected: m ? Boolean(m.connected) && !cache.errors?.[t.machine] : null, heard_at: cache.tasks[farKey(t)] ? cache.at[t.machine] ?? null : null };
 }
 
 // The snap (docs/harnesses.md §2) of a far task, from the last look, or null when it hasn't been seen.

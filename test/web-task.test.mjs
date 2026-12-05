@@ -117,12 +117,17 @@ before(async () => {
   const hub = side('studio');
   const far = side('far');
   const adapter = join(root, 'adapter.mjs');
+  // The other computer can't be reached while the file DOWN is there.
+  const down = join(root, 'DOWN');
   writeFileSync(adapter, `import { connect } from 'node:net';
+import { existsSync } from 'node:fs';
+const down = () => existsSync(${JSON.stringify(down)});
 export default function createBackend({ machine }) {
   return {
     id: 'fake', features: ['machines'],
-    async machines() { return [{ name: machine, connected: true }, { name: 'far', connected: true }]; },
+    async machines() { return [{ name: machine, connected: true }, { name: 'far', connected: !down() }]; },
     call(name, op, args) {
+      if (down()) return Promise.reject(new Error(name + ' is offline'));
       return new Promise((done, fail) => {
         const s = connect(${JSON.stringify(relaySock)});
         let buf = '';
@@ -199,7 +204,7 @@ export default function createBackend({ machine }) {
   const get = async (path) => { const r = await fetch(`${at}/api/${path}`); const text = await r.text(); let body = text; if (`${r.headers.get('content-type')}`.startsWith('application/json')) body = JSON.parse(text); return { status: r.status, body, headers: r.headers }; };
   const post = async (path, data) => { const r = await fetch(`${at}/api/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: at }, body: JSON.stringify(data) }); return { status: r.status, body: await r.json() }; };
   Object.assign(rig, {
-    at, get, post, turns: () => turn.asked, older: (is) => { turn.older = is; },
+    at, get, post, turns: () => turn.asked, older: (is) => { turn.older = is; }, down, hubRun, hub,
     kinds: [
       { kind: 'here', ref: `studio/${NEAR}`, id: NEAR, side: hub, h: hosts.near, where: 'studio', file: join(hub.home, '.claude', 'projects', 'p', `${NEAR}.jsonl`) },
       { kind: 'on another computer', ref: `far/${AWAY}`, id: AWAY, side: far, h: hosts.away, where: 'far', file: join(far.home, '.claude', 'projects', 'p', `${AWAY}.jsonl`) },
@@ -401,6 +406,36 @@ both('a picture in its folder is drawn, and what runs beside it is told, a helpe
   assert.equal(jobs.unseen, undefined);
   assert.equal((await post('job-stop', { session: k.id, job: 'bg9' })).status, 200);
   assert.deepEqual(k.h.said('stopJob').at(-1), [k.id, 'bg9']);
+});
+
+test('a task whose computer can’t be reached is said so: never read from this computer’s disk by that one’s paths', async () => {
+  const { get, down, hubRun, hub } = rig;
+  const away = rig.kinds[1];
+  const row = async () => (await get('state')).body.channels.flatMap((c) => c.tasks).find((t) => t.session_id === away.id);
+  rmSync(join(hub.dir, 'remote.json'), { force: true });
+  assert.equal((await hubRun(['look-far'])).code, 0);
+  const was = await row();
+  assert.equal(was.reach.connected, true);
+  assert.ok(was.reach.heard_at);
+  writeFileSync(down, '');
+  try {
+    rmSync(join(hub.dir, 'remote.json'), { force: true });
+    assert.equal((await hubRun(['look-far'])).code, 0);
+    const now = await row();
+    assert.equal(now.reach.connected, false);
+    // What runs beside it there isn't asked for (the list says it is away), and its output files, which name paths
+    // on that computer, are not read here: the page is told it can't see them.
+    const jobs = (await get(`jobs?session=${away.id}&open=bg1`)).body;
+    assert.equal(jobs.unseen, 'far');
+    assert.equal(jobs.jobs.bg1, undefined);
+    assert.equal(jobs.jobs.h1, undefined);
+  } finally { rmSync(down, { force: true }); }
+  rmSync(join(hub.dir, 'remote.json'), { force: true });
+  assert.equal((await hubRun(['look-far'])).code, 0);
+  assert.equal((await row()).reach.connected, true);
+  // Back: it is asked again, and answers.
+  const jobs = await until(async () => { const d = (await get(`jobs?session=${away.id}`)).body; return d.unseen ? null : d; });
+  assert.equal(jobs.jobs.bg1?.out, undefined);
 });
 
 both('moved to another channel, it is still the same session', async (k) => {

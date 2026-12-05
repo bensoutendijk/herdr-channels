@@ -3,9 +3,9 @@
 // in Node.
 import { ic, st } from './icons.js';
 import { tokenWords } from './stream.js';
-import { esc, modelName, running, took } from './text.js';
+import { ago, esc, modelName, running, took } from './text.js';
 
-export const WORK = { keepMs: 12 * 3600 * 1000, finished: 20, todosOpen: 8 };
+export const WORK = { keepMs: 12 * 3600 * 1000, finished: 20, todosOpen: 8, startMs: 10_000 };
 export const KINDS = { agent: 'Helper', command: 'Command', workflow: 'Workflow' };
 
 // The conversation's jobs as they stand: one seen to have ended (`live`) is ended, whether or not the conversation
@@ -33,14 +33,26 @@ export function headline(jobs) {
   return [say(n('agent'), 'helper', 'helpers', 'working'), say(n('command'), 'command', 'commands', 'running'), say(n('workflow'), 'workflow', 'workflows', 'running')].filter(Boolean).join(', ');
 }
 
-// What one of them is on, in its line: never "Starting" for one that has taken steps, or that can't be read.
-export function jobLine(j, f, unseen) {
+// What one of them is on, in its line: "Starting" only in a helper's first seconds (`WORK.startMs`); never for one
+// that has taken steps, that can't be read, or that has said nothing for longer than that.
+export function jobLine(j, f, unseen, now = Date.now()) {
   if (f?.doing) return j.kind === 'agent' && f.steps > 1 ? `${f.doing} · ${f.steps} steps` : f.doing;
   if (unseen) return `${unseen} isn’t sending what it does`;
   if (j.kind === 'workflow') return j.summary ?? '';
   if (!f) return '';
   if (j.kind === 'command') return 'Nothing printed yet';
-  return f.steps ? `Thinking · ${f.steps} step${f.steps === 1 ? '' : 's'}` : 'Starting';
+  if (f.steps) return `Thinking · ${f.steps} step${f.steps === 1 ? '' : 's'}`;
+  return now - Date.parse(j.at ?? '') < WORK.startMs ? 'Starting' : 'No word from it yet';
+}
+
+// The strip's head while the session's computer can't be reached: "Can’t reach mac2 · as last seen 2m ago, 1 helper
+// and 1 command were running".
+export function awayLine(jobs, { machine, heard = null }, now = Date.now()) {
+  const n = (k) => jobs.filter((j) => j.kind === k).length;
+  const say = (c, one, many) => (c ? `${c} ${c === 1 ? one : many}` : '');
+  const what = [say(n('agent'), 'helper', 'helpers'), say(n('command'), 'command', 'commands'), say(n('workflow'), 'workflow', 'workflows')].filter(Boolean);
+  const list = what.length > 1 ? `${what.slice(0, -1).join(', ')} and ${what.at(-1)}` : what[0] ?? '';
+  return `Can’t reach ${machine} · as last seen${heard ? ` ${ago(heard, now)}` : ''}, ${list} ${jobs.length === 1 ? 'was' : 'were'} running`;
 }
 
 const lasted = (j) => took(Date.parse(j.ended ?? '') - Date.parse(j.at ?? ''));
@@ -69,7 +81,9 @@ function openHtml(j, f, { unseen, md }) {
 }
 
 // `open` is what the person opened or shut, by `<session>:<key>`; `stoppable(job)` whether it can be stopped here.
-export function workHtml({ sid, th, live = {}, open = {}, unseen = null, cleared = 0, stoppable = () => false, md = (s) => `<p>${esc(s)}</p>`, now = Date.now() }) {
+// `away` ({ machine, heard }) is set while the session's computer can't be reached: what runs is drawn as it was last
+// seen there, still, with no clocks counting.
+export function workHtml({ sid, th, live = {}, open = {}, unseen = null, away = null, cleared = 0, stoppable = () => false, md = (s) => `<p>${esc(s)}</p>`, now = Date.now() }) {
   if (!sid || !th) return '';
   const todos = th.todos ?? [];
   const left = todos.filter((t) => t.state !== 'completed');
@@ -90,20 +104,20 @@ export function workHtml({ sid, th, live = {}, open = {}, unseen = null, cleared
     const done = j.state !== 'running';
     const shown = isOpen(j.id);
     const model = j.kind === 'agent' ? modelName(f.model ?? j.model) : '';
-    const doing = done ? [model, j.state === 'failed' ? 'Failed' : j.state === 'stopped' ? 'Stopped' : ''].filter(Boolean).join(' · ') : [model, jobLine(j, live[j.id], unseen)].filter(Boolean).join(' · ');
-    const mark = !done ? st.w : j.state === 'failed' ? st.f : j.state === 'stopped' ? st.d : st.r;
-    const time = done ? `<span class="e">${esc(lasted(j))}</span>` : j.at ? `<span class="e" data-since="${esc(j.at)}">${running(j.at, now)}</span>` : '';
+    const doing = done ? [model, j.state === 'failed' ? 'Failed' : j.state === 'stopped' ? 'Stopped' : ''].filter(Boolean).join(' · ') : [model, away && !live[j.id]?.doing ? '' : jobLine(j, live[j.id], unseen, now)].filter(Boolean).join(' · ');
+    const mark = !done ? (away ? st.a : st.w) : j.state === 'failed' ? st.f : j.state === 'stopped' ? st.d : st.r;
+    const time = done ? `<span class="e">${esc(lasted(j))}</span>` : j.at && !away ? `<span class="e" data-since="${esc(j.at)}">${running(j.at, now)}</span>` : '';
     const row = toggle(j.id, shown, ' job', `${mark}<span class="who"><span class="top"><span class="n">${esc(j.name)}</span><span class="k">${KINDS[j.kind] ?? 'Job'}</span></span>${doing ? `<span class="d">${esc(doing)}</span>` : ''}</span>${time}`);
     out.push(!done && stoppable(j) ? `<div class="work-line">${row}<button type="button" class="ib work-stop" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(j.id)}" aria-label="Stop ${esc(j.name)}" title="Stop this"><span class="sq"></span></button></div>` : row);
     if (shown) out.push(openHtml(j, f, { unseen, md }));
     // A helper's own background commands, under it.
     if (!done) for (const s of f.subs ?? []) {
-      const sub = `<div class="work-row job sub">${st.w}<span class="who"><span class="top"><span class="n" title="${esc(s.command ?? s.name)}">${esc(s.name)}</span><span class="k">${KINDS.command}</span></span>${s.doing ? `<span class="d">${esc(s.doing)}</span>` : ''}</span>${s.at ? `<span class="e" data-since="${esc(s.at)}">${running(s.at, now)}</span>` : ''}</div>`;
+      const sub = `<div class="work-row job sub">${away ? st.a : st.w}<span class="who"><span class="top"><span class="n" title="${esc(s.command ?? s.name)}">${esc(s.name)}</span><span class="k">${KINDS.command}</span></span>${s.doing ? `<span class="d">${esc(s.doing)}</span>` : ''}</span>${s.at && !away ? `<span class="e" data-since="${esc(s.at)}">${running(s.at, now)}</span>` : ''}</div>`;
       out.push(`<div class="work-line sub">${sub}${stoppable(j) ? `<button type="button" class="ib work-stop" data-act="job-stop" data-sid="${esc(sid)}" data-job="${esc(s.id)}" aria-label="Stop ${esc(s.name)}" title="Stop this"><span class="sq"></span></button>` : ''}</div>`);
     }
   };
   if (going.length) {
-    out.push(`<div class="work-cap">${headline(going)}</div>`);
+    out.push(`<div class="work-cap">${away ? esc(awayLine(going, away, now)) : headline(going)}</div>`);
     going.forEach(job);
   }
   if (finished.length) {

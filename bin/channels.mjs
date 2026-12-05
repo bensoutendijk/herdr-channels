@@ -445,6 +445,8 @@ function showTask(scans, t, cache = null, far = null) {
   const there = t.machine !== LOCAL ? far?.tasks[remote.farKey(t)]?.row : null;
   if (there) Object.assign(r, there, { name: there.name || r.name }, t.dismissed_at ? { standing: null } : {});
   const row = taskRow(t, r.session_id, r.name, r.remote_url);
+  // How fresh that is: whether its computer answers now, and when it last said where the task stands.
+  if (t.machine !== LOCAL && far) row.reach = remote.reachOf(far, t);
   // Where it stands, reconciled with what runs (issue #65): the panel groups it by `standing`, and shows an idle task
   // whose background command still runs (`background`, since `ended_at`) as idle, not working.
   const where = { standing: r.standing ?? null, state: r.state ?? null, doing: r.doing ?? null, ended_at: r.ended_at ?? null, background: r.background ?? null, stale: Boolean(r.stale), since: r.since ?? null };
@@ -493,7 +495,7 @@ function taskRow(t, sessionId, name, remote = null) {
 
 // Channels in the user's order. A channel's position (1 is the top) counts the channels that aren't archived; an
 // archived channel has none. The herdr mod moves a channel with that number.
-export const FEATURES = ['seen', 'routines', 'rename-task', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'send-by', 'gate', 'move-task', 'everything', 'start-options'];
+export const FEATURES = ['seen', 'routines', 'rename-task', 'update', 'routine-edit-on', 'routine-manual', 'routine-dry-run', 'routine-status', 'routine-by', 'routine-runs', 'harnesses', 'send-by', 'gate', 'move-task', 'everything', 'start-options', 'look-far'];
 
 // The harnesses this command can run tasks on, for the mod and the chat: each one's id, label, whether it is on here,
 // its version when installed, and what it offers (caps). Claude Code first.
@@ -2838,7 +2840,7 @@ export function parseArgs(args) {
 
 const readStdin = () => readFileSync(0, 'utf8');
 const when = (iso) => (iso ? iso.slice(0, 16).replace('T', ' ') : '-');
-const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] | answered <session> | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start-options [<channel>] --json | start <channel> [--machine <name>] [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--effort <level>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | listen <channel> --once | pending <channel> [--hook] | host [status|move <channel>] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | tick';
+const USAGE = 'usage: channels [list [<channel>] [--all] [--json]] | harness <channel> [--tasks claude|codex] | answered <session> | approve <session> allow|deny [--note <text>] | create <name> [--icon <text>] [--description <text>] | archive <name> | restore <name> | move <channel> <position> | rename <channel> <new-name> | icon <channel> <text> | describe <name> [--set <text>|-] | chat <channel> | read <session> [--limit <n>] [--json] | send <session> [--wake-on <on>] <text|-> | start-options [<channel>] --json | start <channel> [--machine <name>] [--harness claude|codex] [--cloud] [--repo <project>] [--name <name>] [--model <model>] [--effort <level>] [--permission-mode <mode>] [--env KEY=VALUE]... [--settings <file|json>] [--claude-arg <arg>]... [--no-remote-control] [--wake-on <on>] [--run <run id>] <brief|-> | file <channel> <session> [--harness claude|codex] [--name <name>] [--folder <path>] | watch <session> --wake-on finish|question|any|none [--why <text>] | seen <session> | viewing <session>|--none | notify <channel> [--set <text>|-] | why <session> | link <session> [--open] [--json] | rename-task <session> <new-name> | move-task <session> <channel> | dismiss <session> [--by <who>] | listen <channel> --once | pending <channel> [--hook] | host [status|move <channel>] | routine list|add|edit|rm|run|on|off|runs|report|preview|help ... | update [--check] [--bg] [--json] | web [--port <n>] [--open] [--stop] [--command <words> --store <dir> [--prompts <dir>]] [--origin <url>] | look-far | tick';
 const ROUTINE_USAGE = R.routineUsage(WORDS);
 
 async function routineCommand({ dir, deps, pos, opts }) {
@@ -3005,6 +3007,15 @@ export async function channels(args, { deps: base = defaultDeps(), dir = channel
       out.updates = await updateStatus({ dir, deps });
       if (opts.json) console.log(JSON.stringify(out));
       else printList(out, opts.all);
+      return 0;
+    }
+    if (sub === 'look-far') {
+      // Where the tasks on other computers stand, looked at again when the last look is older than a few seconds:
+      // the web app asks while a page is open, more often than the tick does.
+      if (pos.length) fail('channels look-far');
+      const far = readStore(dir).channels.some((c) => c.tasks.some((t) => t.machine !== LOCAL && !isCloud(t) && !t.dismissed_at));
+      const got = far ? await remote.refreshRemote({ dir, deps }) : remote.readRemoteCache(dir);
+      console.log(JSON.stringify({ looked_at: got.looked_at, machines: got.machines }));
       return 0;
     }
     if (sub === 'create') {

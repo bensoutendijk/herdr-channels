@@ -66,4 +66,6 @@ export const st = {
   d: `<svg aria-hidden="true" class="st st-d" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"></circle><path d="m5.4 8.2 1.8 1.8 3.4-3.6"></path></svg>`,
   f: `<span class="st" style="color: var(--warn); display: inline-flex">${ic('warn', 16)}</span>`,
   i: `<span class="st" style="color: var(--ico); display: inline-flex">${ic('term', 16)}</span>`,
+  // Was working, as last seen: the working ring, still, for one whose computer can't be reached.
+  a: `<svg aria-hidden="true" class="st st-a" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"></circle></svg>`,
 }

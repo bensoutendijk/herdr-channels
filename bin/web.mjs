@@ -52,7 +52,7 @@ import { FAR } from './far.mjs';
 // `idleMs` how often the list is while none is, so the next page to open starts from one that is seconds old at
 // most (`staleMs`: older than that, a page waits for a new one); `bootMs` how long a page's first answer waits for
 // what isn't ready yet before it goes without; `window` how much of a conversation a page is first given.
-export const WEB = { commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, pushMs: 5000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
+export const WEB = { farMs: 10_000, commandsMs: 60_000, usageMs: 120_000, port: 4780, codeMs: 5000, updateMs: 60_000, updateAgainMs: 15 * 60_000, listMs: 2000, threadMs: 250, idleMs: 20_000, pushMs: 5000, staleMs: 45_000, bootMs: 350, window: THREADS.window, pagesMs: 300, keep: 400, pingMs: 25_000, bodyMax: 256 * 1024, uploadMax: 25 * 1024 * 1024, uploadDays: 30 };
 const CODE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(CODE, 'web');
 // What a server exits with to be started again on the code that is installed now (see `web` below).
@@ -840,14 +840,17 @@ export function jobsLive(file, thread, open = null) {
 
 // What a session on this computer has under way, for a page served elsewhere (the `task-output` far call): the output
 // of the calls it waits on, and each background job as `jobsLive` tells it.
-export function outputOf(home, { id, calls = [], taken = [], open = null }) {
+// `ask` names the jobs the page still thinks are running: one that has ended here says so (`state`), though the page's
+// copy of the transcript doesn't have that yet.
+export function outputOf(home, { id, calls = [], taken = [], open = null, ask = [] }) {
   const file = SESSION.test(`${id}`) ? findTranscript(home, id) : null;
   if (!file) return { calls: {}, jobs: {} };
   const th = parseThread(readFileSync(file, 'utf8'));
   const was = new Set(th.jobs.filter((j) => j.state === 'running').map((j) => j.id));
   settleJobs(th.jobs, runOf(home, id));
   const jobs = jobsLive(file, th, open);
-  for (const j of th.jobs) if (was.has(j.id) && j.state !== 'running') jobs[j.id] = { ...jobs[j.id], state: j.state };
+  const asked = new Set(Array.isArray(ask) ? ask : []);
+  for (const j of th.jobs) if ((was.has(j.id) || asked.has(j.id)) && j.state !== 'running') jobs[j.id] = { ...jobs[j.id], state: j.state };
   return { calls: liveOutputs(id, calls, { taken }), jobs };
 }
 
@@ -1378,6 +1381,17 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
   };
   // Tasks on other machines, by session: { machine, ref, stamp } (the stamp changes when the list says the task did).
   const elsewhere = new Map();
+  // The other computers the list last said can't be reached.
+  let downs = new Set();
+  // While a page is open, where the tasks on other computers stand is looked at every `WEB.farMs`, not only at the
+  // timer's minute: what a page says of one is never older than that, and a computer gone away is said so soon.
+  let farLook = null;
+  let farLookAt = 0;
+  function lookFar() {
+    if (farLook || !clients.size || !far?.reads || !elsewhere.size || !can('look-far') || Date.now() - farLookAt < WEB.farMs) return;
+    farLookAt = Date.now();
+    farLook = run(['look-far']).then((r) => { if (r.code === 0) lookList(); else log(`look-far: ${oneLine(r.err || r.out, 200)}`); }, (err) => log(`look-far: ${err.message}`)).finally(() => { farLook = null; farLookAt = Date.now(); });
+  }
   let indexed = false;
   const index = (data) => {
     elsewhere.clear();
@@ -1496,6 +1510,10 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     let held = [];
     try { held = promptDir ? P.pendingPrompts(promptDir) : []; } catch { /* none readable: the list alone */ }
     const data = JSON.parse(text);
+    // The other computers the list says can't be reached; one that is back has its tasks asked again at once.
+    const down = new Set((data.machines ?? []).filter((m) => m?.name && m.connected === false).map((m) => m.name));
+    for (const m of downs) if (!down.has(m) && (data.machines ?? []).some((x) => x?.name === m)) far?.wake?.(m);
+    downs = down;
     hostedIds.clear();
     hostedChats.clear();
     for (const c of data.channels ?? []) {
@@ -1592,6 +1610,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     if (hostedIds.has(session) || hosted.has(session)) where.working = workingOf(hosted.get(session));
     // On another machine, its own host says so, with the transcript's bytes.
     else if (away && far.workingOf(away.ref) !== undefined) where.working = far.workingOf(away.ref);
+    // One whose computer isn't answering isn't known to be working: what it last said is shown as that.
+    if (where.unreached) where.working = false;
     if (!file) return { session, away, where, th: null, file: null };
     const th = threads.get(file);
     await th.refresh();
@@ -1649,7 +1669,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
     const releases = clients.size || keepUpdating;
     if (releases && !releaseTimer) { releaseTimer = setInterval(lookRelease, WEB.updateMs); releaseTimer.unref?.(); lookRelease(); }
     if (!releases && releaseTimer) { clearInterval(releaseTimer); releaseTimer = null; }
-    if (!listTimer && (clients.size || warm)) { listTimer = setInterval(() => { if (clients.size || Date.now() - listAt >= (pushes?.watching() ? WEB.pushMs : WEB.idleMs)) lookList(); }, WEB.listMs); listTimer.unref?.(); }
+    if (!listTimer && (clients.size || warm)) { listTimer = setInterval(() => { if (clients.size || Date.now() - listAt >= (pushes?.watching() ? WEB.pushMs : WEB.idleMs)) lookList(); lookFar(); }, WEB.listMs); listTimer.unref?.(); }
     if (clients.size && !threadTimer) { threadTimer = setInterval(lookThreads, WEB.threadMs); threadTimer.unref?.(); }
     if (!clients.size && threadTimer) { clearInterval(threadTimer); threadTimer = null; }
     if (!clients.size && listTimer && !warm) { clearInterval(listTimer); listTimer = null; }
@@ -1938,7 +1958,7 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       // One folded run of work, opened: its steps with what each did in full.
       const session = url.searchParams.get('session') ?? '';
       if (!SESSION.test(session)) return send(res, 400, { error: 'No such conversation.' });
-      const { th, file } = await conv(session);
+      const { th, file, away } = await conv(session);
       const id = url.searchParams.get('id');
       const run = th?.items.find((i) => i.t === 'steps' && i.id === id) ?? null;
       // Only the lines the run came from are read again, in full this time; when those can't be told (the run was
@@ -1952,10 +1972,11 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       // A helper's step opens onto what the helper did, and what it reported.
       for (const s of group?.steps ?? []) {
         const job = s.job ? whole.jobs.find((j) => j.id === s.job) : null;
-        // A command left running printed to a file of its own: what the call answered with says only that.
-        if (job?.kind === 'command') { s.detail = { ...s.detail, out: job.out && /\/tasks\/[\w-]+\.output$/.test(job.out) ? plainOutput(tailOf(job.out, OUT_MAX)).trim() : '' }; continue; }
+        // A command left running printed to a file of its own: what the call answered with says only that. The file
+        // of a session on another computer is there, never read here by its path.
+        if (job?.kind === 'command') { s.detail = { ...s.detail, out: !away && job.out && /\/tasks\/[\w-]+\.output$/.test(job.out) ? plainOutput(tailOf(job.out, OUT_MAX)).trim() : '' }; continue; }
         if (job?.kind === 'workflow') { s.detail = { ...s.detail, command: job.summary || s.detail?.command, out: '' }; continue; }
-        if (job?.kind !== 'agent') continue;
+        if (job?.kind !== 'agent' || away) continue;
         const f = jobsLive(file, { jobs: [job] }, job.id)[job.id] ?? {};
         const lines = (f.items ?? []).filter((i) => i.t === 'steps').flatMap((g) => g.steps.map((x) => `${x.verb} ${x.what}`.trim()));
         s.detail = { ...s.detail, did: lines.filter((l) => l !== `Used ${HANDBACK}`).slice(-60), out: f.said ?? '' };
@@ -2004,7 +2025,8 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
       const local = !cv.away;
       const was = new Set(th.jobs.filter((j) => j.state === 'running').map((j) => j.id));
       if (local) settleJobs(th.jobs, runOf(home, session));
-      const jobs = jobsLive(file, th, url.searchParams.get('open'));
+      // The files of a session on another computer are there, never read here by that computer's paths.
+      const jobs = local ? jobsLive(file, th, url.searchParams.get('open')) : {};
       for (const j of th.jobs) if (was.has(j.id) && j.state !== 'running') jobs[j.id] = { ...jobs[j.id], state: j.state };
       // What the commands it waits on have printed so far: from this computer's files, or asked of the task's.
       const waited = (th.running ?? []).filter((c) => c.tool === 'Bash' && !c.background).map(({ use, at }) => ({ use, at }));
@@ -2016,7 +2038,9 @@ export function createApp({ dir = null, run, home, port = WEB.port, root = ROOT,
         // The files are on the task's computer: it is asked, and what can't be had is said, never left as "Starting".
         try {
           if (!far?.can('task-output')) throw new Error('its store has no task-output');
-          const d = await far.output(cv.away.ref, { calls: waited, taken, open: url.searchParams.get('open') });
+          // One the list says can't be reached isn't asked: the answer would only be late.
+          if (downs.has(cv.away.machine)) throw new Error('it can’t be reached');
+          const d = await far.output(cv.away.ref, { calls: waited, taken, open: url.searchParams.get('open'), ask: [...was] });
           calls = d.calls;
           for (const [id, f] of Object.entries(d.jobs)) jobs[id] = { ...jobs[id], ...f };
         } catch (err) { unseen = cv.away.machine; log(`far output of ${cv.away.ref}: ${err.message}`); }

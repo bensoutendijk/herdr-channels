@@ -30,7 +30,7 @@ import { highlight } from './highlight.js';
 import { ic, st } from './icons.js';
 import { createPacer, tidyPartial, tokenWords, turnLine } from './stream.js';
 import { jobsOf, workHtml as stripHtml } from './work.js';
-import { age, blockHtml, blocksOf, dayLine, doingWords, esc, gained, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, took, waitsOf } from './text.js';
+import { age, ago, blockHtml, blocksOf, dayLine, doingWords, esc, gained, knownOf, linker, modelName, promptOptions, quoted, quoteOf, routineSlug, running, scheduleParts, scheduleSpec, standOf, took, waitsOf } from './text.js';
 import { answerOf, answersAsk, answersOf, askHtml, askState, formValues, saidAnswer } from './ask.js';
 import { joinWords, listen, listMics, openMic, unheard, WHY } from './voice.js';
 
@@ -119,7 +119,13 @@ const HERE = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const farHosted = (t) => (t?.session_id && S.data?.machine && t.machine !== S.data.machine ? S.data.hosted?.[t.session_id] ?? null : null);
 const hostedHere = (t) => t?.runs_on === 'host' && (!S.data?.machine || t.machine === S.data.machine || Boolean(farHosted(t) && !farHosted(t).old));
 // For a task on another computer, its host there says whether it is working, sooner than the list does.
-const taskBusy = (t) => { const h = farHosted(t); return h && !h.old && !h.down ? Boolean(h.working) : t?.standing === 'working'; };
+// One whose computer can't be reached isn't (knownOf).
+const taskBusy = (t) => { if (knownTask(t).down) return false; const h = farHosted(t); return h && !h.old && !h.down ? Boolean(h.working) : t?.standing === 'working'; };
+// What is known of a task where it stands, and from where (text.js knownOf): every place that draws it asks this.
+const knownTask = (t) => knownOf(t, { here: S.data?.machine, machines: S.data?.machines });
+const stand = (t) => standOf(t, knownTask(t));
+// Working, as far as anyone can know now: not one whose computer is out of reach.
+const working = (t) => stand(t).busy;
 const where = () => (HERE ? 'this computer' : S.data?.machine || 'the server');
 const liveTasks = (c) => (c?.tasks ?? []).filter((t) => !t.dismissed && !t.superseded_by);
 const needs = (t) => t.standing === 'needs';
@@ -130,9 +136,9 @@ const everyTask = () => allChannels().flatMap((c) => (c.tasks ?? []).map((t) => 
 const taskByRef = (ref) => everyTask().find((t) => refOf(t) === ref) ?? null;
 // The tasks a channel's chat can speak of: its own, and every channel's for Everything.
 const tasksFor = (c) => (c?.everything ? everyTask() : (c?.tasks ?? []).map((t) => ({ ...t, channel: c.name })));
-const ringOf = (t) => (t.dismissed ? st.d : needs(t) ? st.n : t.standing === 'working' ? st.w : t.state === 'failed' ? st.f : st.r);
-const stateWords = (t) => (t.dismissed ? 'Resolved' : needs(t) ? 'Needs you' : t.standing === 'working' ? 'Working' : t.state === 'failed' ? 'Stopped' : t.unread ? 'New replies' : t.standing === 'ready' ? 'Ready for review' : 'Idle');
-const stateClass = (t) => (t.dismissed ? '' : needs(t) ? 'need-tx' : t.standing === 'working' ? 'acc-tx' : t.state === 'failed' ? 'warn-tx' : t.unread ? 'acc-tx' : t.standing === 'ready' ? 'ok-tx' : '');
+const ringOf = (t) => st[stand(t).ring];
+const stateWords = (t) => stand(t).words;
+const stateClass = (t) => stand(t).cls;
 const machineIcon = (m) => (m === 'cloud' ? 'cloud' : (m === S.data?.machine) === !S.data?.web ? 'laptop' : 'server');
 
 // ---------- addresses ----------
@@ -243,6 +249,9 @@ function connect() {
   src.addEventListener('state', (e) => {
     const next = JSON.parse(e.data);
     for (const name of finished(S.data, next)) if (name !== current()?.name || document.hidden) S.fresh.add(name);
+    // A computer that is back is asked at once what runs there, not at the next round.
+    const away = new Set((S.data?.machines ?? []).filter((m) => m.connected === false).map((m) => m.name));
+    if ((next.machines ?? []).some((m) => m.connected && away.has(m.name))) setTimeout(() => pollWork({ now: true }), 0);
     S.data = next;
     S.hash = e.lastEventId || '';
     tellOutside();
@@ -1023,7 +1032,7 @@ function sideHtml() {
     const n = c.everything ? total : needCount(c);
     const mark = markOf(S.data, channelKey(c));
     const unseen = !n && (mark.unread || S.fresh.has(c.name) || liveTasks(c).some((t) => t.unread || markOf(S.data, taskKey(refOf(t))).unread));
-    const busy = !n && !c.everything && (S.data?.hosted?.[c.chat?.session_id]?.working || liveTasks(c).some((t) => t.standing === 'working'));
+    const busy = !n && !c.everything && (S.data?.hosted?.[c.chat?.session_id]?.working || liveTasks(c).some(working));
     const draft = c.name !== sel && localStorage.getItem(`draft:${c.id}`);
     return `<a class="row${c.name === sel ? ' sel' : ''}${unseen ? ' unseen' : ''}" href="${esc(pathOf(c.name))}" data-nav data-channel="${esc(c.name)}" title="${esc(c.everything ? 'Everything' : c.name)}" aria-label="${esc(c.everything ? 'Everything' : c.name)}${n ? `, ${n} need you` : ''}">${chi(c)}<span class="nm">${c.everything ? 'Everything' : esc(c.name)}</span><span class="tail" style="display:inline-flex;gap:6px;align-items:center">${draft ? `<span style="display:inline-flex" aria-label="Unsent draft">${ic('pencil', 13)}</span>` : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned">${ic('pin', 12)}</span>` : ''}${busy ? `<span class="busy" role="img" aria-label="Working" title="Working">${st.w}</span>` : ''}${n ? `<span class="badge">${n}</span>` : unseen ? '<span class="dot" aria-label="Unread"></span>' : ''}</span></a>`;
   };
@@ -1082,7 +1091,7 @@ function chatParts() {
     if (shellsOf(`chat:${c.name}`, th).length) return [];
     // A conversation not read yet isn't an empty channel.
     if (c.chat?.session_id && !th) return ['<div class="hero"><p role="status">Opening the conversation…</p></div>'];
-    const waiting = c.archived_at ? [] : tasksFor(c).filter((t) => !t.dismissed && !t.superseded_by && (needs(t) || t.standing === 'working')).sort((x, y) => Number(needs(y)) - Number(needs(x))).slice(0, 5);
+    const waiting = c.archived_at ? [] : tasksFor(c).filter((t) => !t.dismissed && !t.superseded_by && (needs(t) || working(t))).sort((x, y) => Number(needs(y)) - Number(needs(x))).slice(0, 5);
     return [`<div class="hero">${chi(c, 44)}<h1>${c.everything ? 'Everything' : `#${esc(c.name)}`}</h1><p>${c.archived_at ? 'This channel is archived. Restore it to carry on here.' : c.everything ? 'One chat across all your channels: ask what needs you, or how something is going.' : 'Talk an idea through here. When it turns into work, the chat writes a brief and starts a task, then brings you what it finds or asks.'}</p>${c.archived_at ? (can('restore') ? '<button class="btn" data-act="restore">Restore</button>' : '') : `<button type="button" class="btn" data-act="new-task">New task</button>${waiting.map((t) => `<a class="hero-task" href="${esc(href({ channel: c.everything ? c.name : t.channel, pane: 'tasks', task: refOf(t) }))}" data-nav>${ringOf(t)}<span class="${stateClass(t)}">${stateWords(t)}</span><span class="n">${esc(t.name || 'Task')}</span></a>`).join('')}`}</div>`];
   }
   return feedHtml(th, { chat: c, pending });
@@ -1090,7 +1099,7 @@ function chatParts() {
 
 function taskRow(t, { showChannel = false } = {}) {
   const ref = refOf(t);
-  const sub = t.dismissed ? '' : `<span class="${stateClass(t)}">${stateWords(t)}</span>${t.said?.text ? ` · ${esc(t.said.text.replace(/^asks: /, ''))}` : t.doing && t.standing === 'working' ? ` · ${esc(t.doing)}` : ''}`;
+  const sub = t.dismissed ? '' : `<span class="${stateClass(t)}">${stateWords(t)}</span>${t.said?.text ? ` · ${esc(t.said.text.replace(/^asks: /, ''))}` : t.doing && working(t) ? ` · ${esc(t.doing)}` : ''}`;
   const mark = markOf(S.data, taskKey(ref));
   return `<a class="task${t.dismissed ? ' dim' : ''}" href="${esc(href({ pane: 'tasks', task: ref }))}" data-nav data-ref="${esc(ref)}" style="color:inherit;text-decoration:none">${ringOf(t)}
 <div class="bd"><span class="t">${esc(t.name || 'Task')}${(t.unread && !t.dismissed) || mark.unread ? '<span class="dot" aria-label="Not seen yet"></span>' : ''}${mark.pinned ? `<span class="pinned" role="img" aria-label="Pinned">${ic('pin', 12)}</span>` : ''}</span>${sub ? `<span class="s">${sub}</span>` : ''}<span class="m">${ic(machineIcon(t.machine), 12)}${esc(t.machine)}${showChannel ? ` · #${esc(t.channel)}` : ''}</span></div>
@@ -1108,7 +1117,7 @@ function listHtml() {
   const opts = { showChannel: Boolean(c?.everything) };
   const done = all.filter((t) => t.dismissed);
   const body = open.length || done.length
-    ? `${group('Pinned', pinned, opts)}${group('Needs you', live.filter(needs), opts)}${group('Working', live.filter((t) => t.standing === 'working'), opts)}${group('Ready for review', live.filter((t) => !needs(t) && t.standing !== 'working'), opts)}
+    ? `${group('Pinned', pinned, opts)}${group('Needs you', live.filter(needs), opts)}${group('Working', live.filter(working), opts)}${group('Out of reach', live.filter((t) => stand(t).away), opts)}${group('Ready for review', live.filter((t) => !needs(t) && t.standing !== 'working'), opts)}
 ${done.length ? `<button class="grp" data-act="resolved" style="background:none;border:0;cursor:pointer">${ic(S.resolvedOpen ? 'down' : 'right', 12)}Resolved · ${done.length}</button>${S.resolvedOpen ? done.slice(-40).reverse().map((t) => taskRow(t, opts)).join('') : ''}` : ''}`
     : '<div class="empty" style="padding:40px 24px;text-align:center;color:var(--mut)">No tasks yet. Ask the chat for something, or add one below.<br><button type="button" class="btn" data-act="new-task" style="margin-top:12px">New task</button></div>';
   return `<div class="pan-hd"><span class="ttl">Tasks${c && !c.everything ? ` in #${esc(c.name)}` : ''}</span><span class="sp"></span>${c && !c.archived_at ? `<button type="button" class="ib" data-act="new-task" aria-label="New task" title="New task">${ic('plus', 16)}</button>` : ''}<a class="ib" href="${esc(href({}))}" data-nav aria-label="Close tasks" style="display:inline-grid;place-items:center;width:30px;height:30px;border-radius:8px;color:inherit">${ic('x', 16)}</a></div>
@@ -2252,7 +2261,11 @@ const clearedAt = (sid) => { try { return Number(localStorage.getItem(`cleared:$
 function workHtml(sid, th) {
   // The host that runs a session can end one of these; one running anywhere else is stopped there.
   const here = S.data?.hosted?.[sid] && !S.data.hosted[sid].down && !S.data.hosted[sid].old;
-  return stripHtml({ sid, th, live: S.live.get(sid) ?? {}, open: S.workOpen, unseen: S.unseen.get(sid) ?? null, cleared: clearedAt(sid), stoppable: (j) => Boolean(here) && !j.fg, md: (text) => bubbles(text, (x) => x).map((b) => b.html).join('') });
+  // A task's whose computer can't be reached is drawn as it was last seen, with no clocks running.
+  const t = th?.away ? everyTask().find((x) => x.session_id === sid) : null;
+  const k = t ? knownTask(t) : null;
+  const away = k?.down ? { machine: k.machine, heard: k.heard } : th?.away && th.unreached ? { machine: th.away, heard: null } : null;
+  return stripHtml({ sid, th, live: S.live.get(sid) ?? {}, open: S.workOpen, unseen: S.unseen.get(sid) ?? null, away, cleared: clearedAt(sid), stoppable: (j) => Boolean(here) && !j.fg && !away, md: (text) => bubbles(text, (x) => x).map((b) => b.html).join('') });
 }
 // The conversations on screen that have something running are asked how it is going: every second for a command the
 // turn waits on (every few for one on another computer), every three for what runs beside it.
@@ -2282,6 +2295,8 @@ async function pollWork({ now = false } = {}) {
       const d = await r.json();
       if (waits && JSON.stringify(d.calls ?? {}) !== JSON.stringify(S.outputs.get(sid) ?? {})) { S.outputs.set(sid, d.calls ?? {}); changed = true; }
       if (d.unseen) S.unseen.set(sid, d.unseen); else S.unseen.delete(sid);
+      // Its computer didn't answer: what was last seen of each stays, as last seen.
+      if (d.unseen) d.jobs = { ...(S.live.get(sid) ?? {}), ...d.jobs };
       if (old && unread) d.jobs[open] = d.jobs[open]?.items || d.jobs[open]?.phases || d.jobs[open]?.command !== undefined ? d.jobs[open] : { ...d.jobs[open], gone: true };
       else if (had) d.jobs[open] = had;
       if (!jobs && !old) { if (S.live.delete(sid)) changed = true; return; }
@@ -3723,6 +3738,8 @@ function start() {
   loadUsage();
   setInterval(() => { if (!document.hidden) loadUsage(); }, 120_000);
   setInterval(pollWork, 1000);
+  // "was working 3m ago" grows older while nothing else changes.
+  setInterval(() => { if (!document.hidden && everyTask().some((t) => !t.dismissed && (knownTask(t).down || knownTask(t).old))) render(); }, 30_000);
   setInterval(() => { for (const el of document.querySelectorAll('[data-since]')) el.textContent = elapsed(el.dataset.since); }, 1000);
   setInterval(() => { settlePending(); render(); }, 5000); // ages move on, and a message that never landed stops waiting
 }

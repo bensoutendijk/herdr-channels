@@ -127,6 +127,8 @@ export function createFar({ dir, run, features = [], log = () => {}, now = Date.
       s.busy = pull(ref).then(() => { s.trouble = null; s.ok = true; }, (err) => { s.trouble = err.message; log(`far ${ref}: ${err.message}`); }).finally(() => { s.at = now(); s.busy = null; });
       return s.busy;
     },
+    // A machine that is back: its tasks that didn't answer are asked again at once, not after their rest.
+    wake(machine) { for (const [ref, s] of state) if (s.trouble && ref.startsWith(`${machine}/`)) s.at = 0; },
     // Whether `sync` would ask the task's machine now, rather than answer at once.
     due(ref, { ms = FAR.syncMs } = {}) { const s = of(ref); return !s.busy && now() - s.at >= (s.trouble ? Math.max(ms, FAR.restMs) : ms); },
     // Whether the mirror has been brought up to date at least once since this started: until then it is the

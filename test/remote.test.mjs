@@ -82,6 +82,13 @@ test('a task on another computer is filed, listed where it stands, read, and its
   assert.equal(row.state, 'done');
   assert.equal(row.job, 'aaaa0001');
   assert.equal(store().channels[0].tasks[0].job, 'aaaa0001');
+  // How fresh that is: its computer answers, and said where the task stands at the last look.
+  assert.equal(row.reach.connected, true);
+  assert.ok(Date.now() - Date.parse(row.reach.heard_at) < 60_000);
+  // The web app's own look, more often than the tick: an answer of when it was taken.
+  const looked = JSON.parse(ok(['look-far']));
+  assert.ok(looked.looked_at);
+  assert.deepEqual(looked.machines, [{ name: 'far', connected: true }, { name: 'off', connected: false }]);
 
   const read = JSON.parse(ok(['read', `far/${ID}`, '--json']));
   assert.equal(read.summary.machine, 'far');
